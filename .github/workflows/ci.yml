@@ -117,6 +117,9 @@ jobs:
       - name: Clippy (wasm32, all features)
         run: cargo clippy --target wasm32-unknown-unknown --workspace --all-targets --all-features --locked -- -D warnings
 
+      - name: Clippy (wasm32, no default features)
+        run: cargo clippy --target wasm32-unknown-unknown -p game-toolkit --all-targets --no-default-features --locked -- -D warnings
+
       - name: Clippy (wasm32, compute without gfx)
         run: cargo clippy --target wasm32-unknown-unknown -p game-toolkit-compute --no-default-features --locked -- -D warnings
 
@@ -129,6 +132,26 @@ jobs:
       - name: Build the web example
         working-directory: examples/13_web
         run: trunk build --release --locked
+
+  # `default-features = false` must build without the ALSA, D-Bus and udev headers, so this job
+  # installs no system packages on purpose.
+  no-system-libs:
+    name: no audio / gamepad (no system libs)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy (no default features)
+        run: cargo clippy -p game-toolkit --all-targets --no-default-features --locked -- -D warnings
+
+      - name: Clippy (no default features, every optional feature)
+        run: cargo clippy -p game-toolkit --all-targets --no-default-features --features ui,aseprite,ecs,vector,crt,indexed,compute --locked -- -D warnings
 
   msrv:
     name: MSRV (rust-version)

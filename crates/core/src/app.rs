@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
 
@@ -270,6 +270,7 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
         };
         // The first key, click or touch is the user gesture browsers require before audio may
         // play. Natively the device is already open and this is a no-op.
+        #[cfg(feature = "audio")]
         if is_user_gesture(&event) {
             state.ctx.start_audio();
         }
@@ -335,10 +336,13 @@ fn alpha(accumulator: Duration, step: Duration) -> f32 {
     (accumulator.as_secs_f64() / step.as_secs_f64()).clamp(0.0, 1.0) as f32
 }
 
+#[cfg(feature = "audio")]
 fn is_user_gesture(event: &WindowEvent) -> bool {
     match event {
-        WindowEvent::KeyboardInput { event, .. } => event.state == ElementState::Pressed,
-        WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
+        WindowEvent::KeyboardInput { event, .. } => {
+            event.state == winit::event::ElementState::Pressed
+        }
+        WindowEvent::MouseInput { state, .. } => *state == winit::event::ElementState::Pressed,
         WindowEvent::Touch(_) => true,
         _ => false,
     }
@@ -372,6 +376,7 @@ impl<G: Game> AppRunner<G> {
         // click on the canvas: `G::init` then sees `is_started()` and music plays at once
         // (Chromium). Where the browser takes a moment to tell (Firefox, WebKit), the probe
         // keeps going and `frame` starts the audio once it knows.
+        #[cfg(feature = "audio")]
         ctx.start_audio_if_allowed();
         let game = match G::init(&mut ctx) {
             Ok(g) => g,
@@ -384,11 +389,16 @@ impl<G: Game> AppRunner<G> {
         ctx.window.request_redraw();
         #[cfg(target_arch = "wasm32")]
         let canvas_watch = {
-            let audio = ctx
-                .audio
-                .as_ref()
-                .map(game_toolkit_audio::Audio::detach_handle);
-            crate::web::CanvasWatch::new(&ctx.window, audio)
+            #[cfg(feature = "audio")]
+            let watch = crate::web::CanvasWatch::new(
+                &ctx.window,
+                ctx.audio
+                    .as_ref()
+                    .map(game_toolkit_audio::Audio::detach_handle),
+            );
+            #[cfg(not(feature = "audio"))]
+            let watch = crate::web::CanvasWatch::new(&ctx.window);
+            watch
                 .inspect_err(|e| log::warn!("not watching the canvas for detach: {e:?}"))
                 .ok()
         };
@@ -405,10 +415,11 @@ impl<G: Game> AppRunner<G> {
             return;
         };
         state.ctx.time.tick();
+        #[cfg(feature = "gamepad")]
         state.ctx.input.poll_gamepads();
         // The game may have changed the virtual resolution or scale mode last frame.
         state.ctx.sync_pointer_mapping();
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", feature = "audio"))]
         state.ctx.poll_autoplay();
         #[cfg(target_arch = "wasm32")]
         if let Some(watch) = &state.canvas_watch {

@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Result;
+#[cfg(feature = "audio")]
 use game_toolkit_audio::SoundId;
 use game_toolkit_gfx::TextureId;
 use winit::event_loop::ActiveEventLoop;
@@ -22,14 +23,16 @@ pub enum GameEvent {
     /// Web only: the host page took the game's canvas out of the document (`false`: an SPA
     /// route change, a component unmounting) or put it back (`true`). The browser sends no
     /// frames to a detached canvas, so both arrive together, on the first frame after it
-    /// returns; the audio output is already suspended in between (see
-    /// [`Audio::suspend`](game_toolkit_audio::Audio::suspend) to keep it paused, e.g. behind a
-    /// pause menu). Also see [`Context::canvas_attached`].
+    /// returns; with the `audio` feature the audio output is already suspended in between
+    /// (see `Audio::suspend` to keep it paused, e.g. behind a pause menu). Also see
+    /// [`Context::canvas_attached`].
     CanvasAttached(bool),
 }
 
 pub struct Context {
     pub gfx: game_toolkit_gfx::Graphics,
+    /// The audio output (feature `audio`); `None` when the device couldn't be opened.
+    #[cfg(feature = "audio")]
     pub audio: Option<game_toolkit_audio::Audio>,
     pub input: game_toolkit_input::Input,
     pub assets: game_toolkit_assets::Assets,
@@ -39,7 +42,7 @@ pub struct Context {
     pub(crate) quit_requested: bool,
     pub(crate) canvas_attached: bool,
     /// Waiting for the browser to say whether audio may start without a gesture.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", feature = "audio"))]
     pub(crate) autoplay: Option<crate::web::AutoplayProbe>,
 }
 
@@ -104,6 +107,7 @@ async fn open_assets(config: &AppConfig) -> Result<game_toolkit_assets::Assets> 
 
 impl Context {
     pub(crate) fn from_parts(window: Arc<Window>, parts: Parts, config: &AppConfig) -> Self {
+        #[cfg(feature = "audio")]
         let audio = match game_toolkit_audio::Audio::new() {
             Ok(a) => Some(a),
             Err(e) => {
@@ -115,6 +119,7 @@ impl Context {
         input.set_touch_emulates_mouse(config.touch_emulates_mouse);
         Self {
             gfx: parts.gfx,
+            #[cfg(feature = "audio")]
             audio,
             input,
             assets: parts.assets,
@@ -123,7 +128,7 @@ impl Context {
             window,
             quit_requested: false,
             canvas_attached: true,
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(all(target_arch = "wasm32", feature = "audio"))]
             autoplay: None,
         }
     }
@@ -216,7 +221,8 @@ impl Context {
     }
 
     /// Load a sound (wav/ogg/flac/mp3) from the asset root. `Ok(None)` when audio is muted
-    /// because the backend failed to initialize.
+    /// because the backend failed to initialize. Feature `audio`.
+    #[cfg(feature = "audio")]
     pub fn load_sound(&mut self, rel: impl AsRef<Path>) -> Result<Option<SoundId>> {
         let Some(audio) = self.audio.as_mut() else {
             return Ok(None);
@@ -228,6 +234,7 @@ impl Context {
     /// Open the audio device on the first user gesture, or at startup on the web if the page
     /// already had one. Browsers keep audio suspended until then; natively the device is
     /// already open and this is a no-op.
+    #[cfg(feature = "audio")]
     pub(crate) fn start_audio(&mut self) {
         if let Some(audio) = self.audio.as_mut()
             && !audio.is_started()
@@ -246,7 +253,8 @@ impl Context {
     /// On the web it asks the browser and, if the answer is yes, starts the audio right away
     /// or within about 1.5 s (Firefox and WebKit take a moment to say so). Otherwise audio
     /// keeps waiting for the first key press, click or touch on the canvas. Natively the
-    /// device is open from the start and this does nothing.
+    /// device is open from the start and this does nothing. Feature `audio`.
+    #[cfg(feature = "audio")]
     pub fn start_audio_if_allowed(&mut self) {
         #[cfg(target_arch = "wasm32")]
         if self.audio.as_ref().is_some_and(|a| !a.is_started()) && self.autoplay.is_none() {
@@ -256,7 +264,7 @@ impl Context {
     }
 
     /// Act on the autoplay probe's answer, if there is one yet.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", feature = "audio"))]
     pub(crate) fn poll_autoplay(&mut self) {
         use crate::web::Autoplay;
         let Some(probe) = &self.autoplay else {

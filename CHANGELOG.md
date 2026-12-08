@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Default features `audio` and `gamepad` on `game-toolkit` (forwarded through
+  `game-toolkit-core`; `gamepad` also on `game-toolkit-input`). With `default-features = false`
+  the toolkit builds without the ALSA, D-Bus and udev headers on Linux, for tools and CI jobs that
+  need only a window, the painter, keyboard, mouse and touch. Without `audio`, `Context::audio`,
+  `Context::load_sound`, `Context::start_audio_if_allowed` and the audio prelude items are
+  compiled out; without `gamepad`, `Gamepad`, `GamepadId`, `Button`, `Axis` and the gamepad
+  methods on `Input` are. `synth` now turns on `audio` (#109).
+
 ### Changed
 
 - **Breaking:** `synthie` 0.8 → 0.11 (re-exported by the `synth` feature). `AudioEvent` gained

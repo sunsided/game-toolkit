@@ -66,9 +66,11 @@ uninlined_format_args = "warn"
 [workspace.dependencies]
 # `version` (matching workspace.package.version) lets these path deps publish to crates.io;
 # the path is used in-workspace, the version when packaged. Keep both in sync on a bump.
-game-toolkit-core     = { path = "crates/core", version = "0.11.5" }
+# core and input have default features (audio, gamepad); members opt in through the
+# umbrella crate, so the workspace entries start without them.
+game-toolkit-core     = { path = "crates/core", version = "0.11.5", default-features = false }
 game-toolkit-gfx      = { path = "crates/gfx", version = "0.11.5" }
-game-toolkit-input    = { path = "crates/input", version = "0.11.5" }
+game-toolkit-input    = { path = "crates/input", version = "0.11.5", default-features = false }
 game-toolkit-audio    = { path = "crates/audio", version = "0.11.5" }
 game-toolkit-assets   = { path = "crates/assets", version = "0.11.5" }
 game-toolkit-aseprite = { path = "crates/aseprite", version = "0.11.5" }

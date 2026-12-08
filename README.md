@@ -160,7 +160,7 @@ template-specific commands and conventions.
 | `game-toolkit-ecs` | Small glue (component data, command queue) for the `sillyecs` compile-time archetype ECS. |
 | `game-toolkit-ui` | egui overlay integration for debug tooling (feature-gated). |
 | `game-toolkit-compute` | GPU compute helpers (feature `compute`): WGSL kernels dispatched over a grid, ping-pong storage buffers, non-blocking read-back ring, storage textures drawn by the `Painter`. |
-| `game-toolkit` | Umbrella crate - depend on this one and `use game_toolkit::prelude::*;`. Features: `ui`, `aseprite`, `ecs`, `synth`, `vector`, `compute`. |
+| `game-toolkit` | Umbrella crate - depend on this one and `use game_toolkit::prelude::*;`. Default features: `audio`, `gamepad` (drop with `default-features = false` to build without ALSA, D-Bus and udev on Linux). Optional: `ui`, `aseprite`, `ecs`, `synth`, `vector`, `crt`, `indexed`, `compute`. |
 
 The dependency direction is one-way: `game-toolkit-aseprite` and `game-toolkit-compute` depend on
 `game-toolkit-gfx`, never the reverse, so the renderer stays unaware of asset formats and compute.

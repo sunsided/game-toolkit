@@ -408,6 +408,17 @@ All optional features and what they add to the prelude:
 
 Enable in `Cargo.toml`: `game-toolkit = { ..., features = ["ui", "aseprite"] }`.
 
+Two features are on by default:
+
+| Feature | Adds | Needs on Linux |
+|---------|------|----------------|
+| `audio` | `ctx.audio`, `ctx.load_sound`, `ctx.start_audio_if_allowed`, `Audio`, `SoundId`, `PlayOptions`, streams, `kira` | `libasound2-dev`, `libdbus-1-dev` |
+| `gamepad` | `Gamepad`, `GamepadId`, `Button`, `Axis`, `input.gamepads()` / `first_gamepad()` / `set_rumble()` | `libudev-dev` |
+
+Tools, visualisations and CI jobs that need neither can drop them and build without those system
+headers: `game-toolkit = { ..., default-features = false, features = ["ui"] }`. Keyboard, mouse
+and touch stay. The items above are compiled out, not stubbed; `synth` turns `audio` back on.
+
 ## Fast dev builds
 
 Unoptimized dependencies make debug builds of a game slow enough to be unplayable (audio

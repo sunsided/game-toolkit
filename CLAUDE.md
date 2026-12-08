@@ -20,7 +20,7 @@ re-exports every subsystem crate's public surface).
 | `ecs` | `game-toolkit-ecs` | glue for the sillyecs archetype ECS |
 | `ui` | `game-toolkit-ui` | egui debug-overlay integration (feature-gated) |
 | `compute` | `game-toolkit-compute` | GPU compute helpers: WGSL kernels, ping-pong buffers, non-blocking read-back |
-| `prelude` | `game-toolkit` | umbrella + prelude; features `ui`, `aseprite`, `ecs`, `synth`, `vector`, `crt`, `indexed`, `compute` |
+| `prelude` | `game-toolkit` | umbrella + prelude; default features `audio`, `gamepad`; optional `ui`, `aseprite`, `ecs`, `synth`, `vector`, `crt`, `indexed`, `compute` |
 
 **One-way dependencies.** `aseprite` and `compute` depend on `gfx`, never the reverse. No
 renderer types in `core`, no back-edges.
