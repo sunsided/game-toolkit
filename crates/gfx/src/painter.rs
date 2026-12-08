@@ -4,6 +4,7 @@ use crate::custom::CustomPass;
 use crate::draw::{RectDraw, SpriteDraw, TextDraw};
 use crate::frame::Frame;
 use crate::graphics::Graphics;
+use crate::material::MaterialId;
 use crate::mesh::{MeshId, MeshInstance};
 use crate::primitives::CircleInstance;
 use crate::shapes::{Colors, ShapeKey, Uvs, quad_uvq};
@@ -599,6 +600,13 @@ impl<'a> Painter<'a> {
     pub fn mesh(&mut self, mesh: MeshId, model: Mat4, color: impl Into<Color>) {
         self.gfx
             .draw_mesh(mesh, MeshInstance::new(model, color.into().to_array()));
+    }
+
+    /// Draw an instance of `mesh` with `material` (from
+    /// [`Graphics::create_material`](crate::Graphics::create_material)); `instance` carries
+    /// the model matrix, tint and the free `params` the material may read.
+    pub fn mesh_ex(&mut self, mesh: MeshId, instance: MeshInstance, material: MaterialId) {
+        self.gfx.draw_mesh_with(mesh, instance, material);
     }
 
     /// Record your own GPU work at `layer`: the closure runs while the painter flushes, after

@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use crate::target::Targets;
 use crate::transform::Mat4;
 
 /// Handle to a mesh uploaded via [`crate::Graphics::create_mesh`].
@@ -151,17 +150,17 @@ pub struct MeshBuffers<'a> {
     pub index_count: u32,
 }
 
-struct MeshGpu {
-    vertex_buf: wgpu::Buffer,
+pub(crate) struct MeshGpu {
+    pub vertex_buf: wgpu::Buffer,
     vertex_count: usize,
-    index_buf: wgpu::Buffer,
-    index_format: wgpu::IndexFormat,
-    index_count: u32,
+    pub index_buf: wgpu::Buffer,
+    pub index_format: wgpu::IndexFormat,
+    pub index_count: u32,
 }
 
 /// Owns the GPU buffers for every uploaded mesh.
 pub(crate) struct MeshRegistry {
-    map: HashMap<MeshId, MeshGpu>,
+    pub(crate) map: HashMap<MeshId, MeshGpu>,
     next: u32,
 }
 
@@ -232,262 +231,5 @@ impl MeshRegistry {
             return;
         }
         queue.write_buffer(&mesh.vertex_buf, 0, bytemuck::cast_slice(vertices));
-    }
-}
-
-/// What the mesh pass binds: the colour format of its targets (picks the pipeline) and the
-/// bind groups.
-#[derive(Copy, Clone)]
-pub(crate) struct MeshBinds<'a> {
-    /// Colour format of the targets drawn into.
-    pub format: wgpu::TextureFormat,
-    /// Group 0: the 3D camera.
-    pub camera: &'a wgpu::BindGroup,
-    /// Group 1: lights and fog.
-    pub scene: &'a wgpu::BindGroup,
-}
-
-pub(crate) struct MeshBatcher {
-    /// One pipeline per colour format meshes draw into: the painter's, and the HDR scene's.
-    pipelines: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
-    /// Depth-only pipeline drawing meshes into shadow maps.
-    shadow_pipeline: wgpu::RenderPipeline,
-    /// Whether `pending` is sorted and in `instance_vb`.
-    uploaded: bool,
-    instance_vb: wgpu::Buffer,
-    capacity: usize,
-    pending: Vec<(MeshId, MeshInstance)>,
-}
-
-impl MeshBatcher {
-    pub fn new(
-        device: &wgpu::Device,
-        formats: &[wgpu::TextureFormat],
-        camera_bgl: &wgpu::BindGroupLayout,
-        scene_bgl: &wgpu::BindGroupLayout,
-        sample_count: u32,
-        depth_format: Option<wgpu::TextureFormat>,
-    ) -> Self {
-        let capacity = 256usize;
-        let instance_vb = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("mesh.instances"),
-            size: (capacity * size_of::<MeshInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("mesh.shader"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    include_str!("srgb.wgsl"),
-                    include_str!("mesh_prelude.wgsl"),
-                    include_str!("scene.wgsl"),
-                    include_str!("mesh.wgsl")
-                )
-                .into(),
-            ),
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("mesh.layout"),
-            bind_group_layouts: &[Some(camera_bgl), Some(scene_bgl)],
-            immediate_size: 0,
-        });
-
-        let pipeline = |format| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("mesh.pipeline"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(MeshVertex::LAYOUT), Some(MeshInstance::LAYOUT)],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                // No backface culling: an opaque mesh relies on the depth test to hide its back
-                // faces, which keeps callers from having to match a specific winding order.
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: depth_format.map(crate::target::depth_test),
-                multisample: crate::target::multisample(sample_count),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-
-        let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("mesh.shadow.layout"),
-            bind_group_layouts: &[Some(camera_bgl)],
-            immediate_size: 0,
-        });
-        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh.shadow.pipeline"),
-            layout: Some(&shadow_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(MeshVertex::LAYOUT), Some(MeshInstance::LAYOUT)],
-            },
-            fragment: None,
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: crate::shadow::SHADOW_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                // Pushes casters away from the light, against self-shadowing on lit faces.
-                bias: wgpu::DepthBiasState {
-                    constant: 2,
-                    slope_scale: 2.0,
-                    clamp: 0.0,
-                },
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        Self {
-            pipelines: formats.iter().map(|&f| (f, pipeline(f))).collect(),
-            shadow_pipeline,
-            uploaded: false,
-            instance_vb,
-            capacity,
-            pending: Vec::new(),
-        }
-    }
-
-    pub fn push(&mut self, id: MeshId, instance: MeshInstance) {
-        self.pending.push((id, instance));
-        self.uploaded = false;
-    }
-
-    /// Sort the queued instances by mesh and upload them, once per flush: the shadow passes
-    /// and the scene pass read the same buffer.
-    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        if self.uploaded {
-            return;
-        }
-        self.uploaded = true;
-        // Group instances by mesh so each mesh's vertex/index buffers bind once.
-        self.pending.sort_by_key(|(id, _)| *id);
-        if self.pending.len() > self.capacity {
-            self.capacity = self.pending.len().next_power_of_two();
-            self.instance_vb = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("mesh.instances"),
-                size: (self.capacity * size_of::<MeshInstance>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-        }
-        let flat: Vec<MeshInstance> = self.pending.iter().map(|(_, i)| *i).collect();
-        queue.write_buffer(&self.instance_vb, 0, bytemuck::cast_slice(&flat));
-    }
-
-    /// Draw the uploaded instances into `pass`, whose pipeline and bind groups are set.
-    fn record(&self, pass: &mut wgpu::RenderPass<'_>, registry: &MeshRegistry) {
-        pass.set_vertex_buffer(1, self.instance_vb.slice(..));
-        let mut i = 0;
-        while i < self.pending.len() {
-            let id = self.pending[i].0;
-            let start = i;
-            while i < self.pending.len() && self.pending[i].0 == id {
-                i += 1;
-            }
-            let Some(mesh) = registry.map.get(&id) else {
-                continue;
-            };
-            pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
-            pass.set_index_buffer(mesh.index_buf.slice(..), mesh.index_format);
-            pass.draw_indexed(0..mesh.index_count, 0, (start as u32)..(i as u32));
-        }
-    }
-
-    /// Draw the queued meshes into the shadow maps of `passes`, clearing each first.
-    pub fn draw_shadows(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        registry: &MeshRegistry,
-        encoder: &mut wgpu::CommandEncoder,
-        passes: &[crate::shadow::ShadowPass],
-    ) {
-        if self.pending.is_empty() || passes.is_empty() {
-            return;
-        }
-        self.upload(device, queue);
-        for shadow in passes {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("shadow.pass"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &shadow.view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                occlusion_query_set: None,
-                timestamp_writes: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.shadow_pipeline);
-            pass.set_bind_group(0, &shadow.camera, &[]);
-            self.record(&mut pass, registry);
-        }
-    }
-
-    pub fn draw(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        registry: &MeshRegistry,
-        encoder: &mut wgpu::CommandEncoder,
-        targets: &Targets<'_>,
-        binds: MeshBinds<'_>,
-    ) {
-        let format = binds.format;
-        if self.pending.is_empty() {
-            return;
-        }
-        let Some(pipeline) = self.pipelines.iter().position(|(f, _)| *f == format) else {
-            log::error!("no mesh pipeline for {format:?}; meshes skipped");
-            return;
-        };
-        self.upload(device, queue);
-
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("mesh.pass"),
-            color_attachments: &[Some(targets.color_attachment(wgpu::LoadOp::Load))],
-            depth_stencil_attachment: targets.depth_attachment(wgpu::LoadOp::Load),
-            occlusion_query_set: None,
-            timestamp_writes: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&self.pipelines[pipeline].1);
-        pass.set_bind_group(0, binds.camera, &[]);
-        pass.set_bind_group(1, binds.scene, &[]);
-        self.record(&mut pass, registry);
-    }
-
-    pub fn clear(&mut self) {
-        self.pending.clear();
-        self.uploaded = false;
-    }
-
-    /// No instances queued since the last [`Self::clear`].
-    pub fn is_empty(&self) -> bool {
-        self.pending.is_empty()
     }
 }

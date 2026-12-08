@@ -2,13 +2,86 @@
 //! coloured point lights that are brighter than white, all casting shadows, with ground mist,
 //! bloom and an ACES tonemap. Runs natively and in the browser (`task web WEB_DIR=examples/20_lit_scene`).
 //!
+//! The grass is one mesh with a material of its own: its vertex stage bends the blades in the
+//! wind and its fragment stage cuts them out of their cards with alpha-to-coverage. The
+//! lamps' glass is a transparent, unlit material, bright enough to bloom.
+//!
 //! Keys: E / Q raise and lower the exposure, B toggles bloom, F toggles the fog, Esc quits.
 
 use game_toolkit::prelude::*;
 
 struct LitScene {
     cube: MeshId,
+    grass: MeshId,
+    grass_material: MaterialId,
+    glass: MaterialId,
     fog: bool,
+}
+
+/// Grass blades bent by the wind; `data.x` is how freely a vertex moves (0 at the root).
+const GRASS_WGSL: &str = "
+@vertex
+fn vs_main(in: MeshVertexIn) -> VsOut {
+    var v = in;
+    let t = scene.eye_time.w;
+    let gust = sin(t * 1.7 + v.pos.x * 0.9 + v.pos.z * 0.4) + 0.4 * sin(t * 4.1 + v.pos.z * 2.3);
+    v.pos.x += 0.12 * gust * v.data.x;
+    v.pos.z += 0.05 * gust * v.data.x;
+    return mesh_vertex(v);
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    // A blade tapering to its tip, cut out of the card.
+    let half = 0.5 * (1.0 - in.uv.y);
+    let edge = half - abs(in.uv.x - 0.5);
+    let alpha = clamp(edge / max(fwidth(in.uv.x), 1e-4) + 0.5, 0.0, 1.0);
+    // Lit like the ground it grows from, darker at the root.
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    let lit = in.color.rgb * mix(0.35, 1.0, in.uv.y) * scene_light(in.world, up);
+    return vec4<f32>(scene_fog(in.world, lit), alpha);
+}
+";
+
+/// Lamp glass: unlit, glowing in its tint times `params.x` (brighter than white, so it
+/// blooms), see-through.
+const GLASS_WGSL: &str = "
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(in.color.rgb * in.params.x, in.color.a);
+}
+";
+
+/// A field of grass cards in a ring around the pillars, from a fixed seed.
+fn grass_field() -> (Vec<MeshVertex>, Vec<u32>) {
+    let mut seed = 0x2545_f491_u32;
+    let mut rand = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as f32 / u32::MAX as f32
+    };
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    for _ in 0..6000 {
+        let a = rand() * std::f32::consts::TAU;
+        let r = 1.0 + 6.0 * rand().sqrt();
+        let (x, z) = (r * a.cos(), r * a.sin());
+        let (h, w, turn) = (0.25 + 0.35 * rand(), 0.06 + 0.04 * rand(), rand() * 3.0);
+        let (dx, dz) = (w * turn.cos(), w * turn.sin());
+        let green = [0.35 + 0.2 * rand(), 0.55 + 0.25 * rand(), 0.3, 1.0];
+        let base = vertices.len() as u32;
+        for (u, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            let pos = [x + (u - 0.5) * dx, v * h, z + (u - 0.5) * dz];
+            vertices.push(
+                MeshVertex::new(pos, [0.0, 1.0, 0.0])
+                    .with_uv([u, v])
+                    .with_color(green)
+                    .with_data([v, 0.0, 0.0, 0.0]),
+            );
+        }
+        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    (vertices, indices)
 }
 
 /// A unit cube centred at the origin: 24 vertices with per-face normals.
@@ -44,13 +117,27 @@ impl Game for LitScene {
     fn init(ctx: &mut Context) -> Result<Self> {
         let (vertices, indices) = unit_cube();
         let cube = ctx.gfx.create_mesh(&vertices, &indices);
+        let (vertices, indices) = grass_field();
+        let grass = ctx.gfx.create_mesh(&vertices, &indices);
+        let grass_material = ctx.gfx.create_material(
+            &MaterialDesc::new("grass", GRASS_WGSL).with_blend(MaterialBlend::AlphaToCoverage),
+        );
+        let glass = ctx.gfx.create_material(
+            &MaterialDesc::new("glass", GLASS_WGSL).with_blend(MaterialBlend::Transparent),
+        );
         let cam = &mut ctx.gfx.camera3d;
         cam.eye = [0.0, 3.0, 9.0];
         cam.target = [0.0, 0.8, 0.0];
         // Keep the ring in view on portrait phones.
         cam.design_aspect = Some(16.0 / 9.0);
         ctx.gfx.tonemap.exposure = 1.2;
-        let game = Self { cube, fog: true };
+        let game = Self {
+            cube,
+            grass,
+            grass_material,
+            glass,
+            fog: true,
+        };
         game.light(ctx, 0.0);
         Ok(game)
     }
@@ -85,6 +172,13 @@ impl Game for LitScene {
         let t = ctx.time.elapsed.as_secs_f32();
         let hdr = ctx.gfx.hdr_active();
         let exposure = ctx.gfx.tonemap.exposure;
+        let lamps: Vec<_> = ctx
+            .gfx
+            .lights
+            .points
+            .iter()
+            .map(|l| (l.position, l.color))
+            .collect();
         let mut p = frame.painter(&mut ctx.gfx);
         // The fog colour: distant pillars melt into the background.
         p.clear([0.05, 0.06, 0.1, 1.0]);
@@ -106,6 +200,19 @@ impl Game for LitScene {
                 &spin,
             );
             p.mesh(self.cube, model, [0.85, 0.82, 0.78, 1.0]);
+        }
+
+        p.mesh_ex(
+            self.grass,
+            MeshInstance::new(transform::identity(), [1.0; 4]),
+            self.grass_material,
+        );
+        // Glass around each lamp, glowing in its colour.
+        for &(position, color) in &lamps {
+            let model = place(position, [0.18, 0.18, 0.18]);
+            let instance = MeshInstance::new(model, color.with_alpha(0.45).to_array())
+                .with_params([6.0, 0.0, 0.0, 0.0]);
+            p.mesh_ex(self.cube, instance, self.glass);
         }
 
         let status = if hdr { "HDR" } else { "HDR unavailable" };

@@ -648,19 +648,22 @@ fn draw_mesh_quad(
         z: 0.5,
         normal,
         tint,
+        material: None,
     };
     let pixels = draw_quads(device, queue, lights, eye, &[quad]);
     let i = (4 * 8 + 4) * 4;
     [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
 }
 
-/// A mesh quad for [`draw_quads`]: spanning `x` and all of y, at depth `z`.
+/// A mesh quad for [`draw_quads`]: spanning `x` and all of y, moved to depth `z` by its
+/// instance, drawn with its own material (WGSL and blend) or the built-in one.
 #[derive(Copy, Clone)]
 struct Quad {
     x: [f32; 2],
     z: f32,
     normal: [f32; 3],
     tint: [f32; 4],
+    material: Option<(&'static str, crate::MaterialBlend)>,
 }
 
 /// Draw `quads` (each its own mesh, indexed past `u16::MAX`, in order and without a depth
@@ -674,7 +677,8 @@ fn draw_quads(
     quads: &[Quad],
 ) -> Vec<u8> {
     use crate::lights::{SceneUniform, ShadowViews};
-    use crate::mesh::{MeshBatcher, MeshInstance, MeshRegistry, MeshVertex};
+    use crate::material::{MeshBatcher, MeshBinds, PipelineSetup, ShadowBinds};
+    use crate::mesh::{MeshInstance, MeshRegistry, MeshVertex};
     use crate::shadow::ShadowMaps;
 
     let size = [8, 8];
@@ -711,19 +715,43 @@ fn draw_quads(
     let mut shadows = ShadowMaps::new(device);
     shadows.prepare(device, queue, &camera_bgl, &ShadowViews::new(lights));
     let scene_bg = shadows.bind_group(device, &scene_bgl, &scene_buf);
+    let scene_uniform_bgl = uniform_layout(device, wgpu::ShaderStages::VERTEX_FRAGMENT);
+    let scene_uniform_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &scene_uniform_bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: scene_buf.as_entire_binding(),
+        }],
+    });
 
+    let setup = PipelineSetup {
+        formats: &[FORMAT],
+        camera_bgl: &camera_bgl,
+        scene_bgl: &scene_bgl,
+        scene_uniform_bgl: &scene_uniform_bgl,
+        sample_count: 1,
+        depth_format: None,
+    };
     let mut registry = MeshRegistry::new();
-    let mut batcher = MeshBatcher::new(device, &[FORMAT], &camera_bgl, &scene_bgl, 1, None);
+    let mut batcher = MeshBatcher::new(device, &setup);
     for q in quads {
         // Unused vertices first, so the quad's indices need more than 16 bits.
         let mut vertices = vec![MeshVertex::new([0.0; 3], q.normal); 70_000];
         let base = vertices.len() as u32;
         for (x, y) in [(q.x[0], -1.0), (q.x[1], -1.0), (q.x[1], 1.0), (q.x[0], 1.0)] {
-            vertices.push(MeshVertex::new([x, y, q.z], q.normal).with_color(q.tint));
+            vertices.push(MeshVertex::new([x, y, 0.0], q.normal).with_color(q.tint));
         }
         let indices: Vec<u32> = [0, 1, 2, 0, 2, 3].iter().map(|i| base + i).collect();
         let mesh = registry.create(device, &vertices, &indices);
-        batcher.push(mesh, MeshInstance::new(identity, [1.0; 4]));
+        let material = q
+            .material
+            .map_or(crate::MaterialId::DEFAULT, |(wgsl, blend)| {
+                let desc = crate::MaterialDesc::new("test", wgsl).with_blend(blend);
+                batcher.add_material(device, &setup, &desc)
+            });
+        let model = crate::transform::translation([0.0, 0.0, q.z]);
+        batcher.push(material, mesh, MeshInstance::new(model, [1.0; 4]));
     }
     let (tex, view) = target(device, size);
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -742,7 +770,12 @@ fn draw_quads(
             ..Default::default()
         });
     }
-    batcher.draw_shadows(device, queue, &registry, &mut encoder, shadows.passes());
+    let shadow_binds = ShadowBinds {
+        passes: shadows.passes(),
+        scene: &scene_uniform_bg,
+        eye,
+    };
+    batcher.draw_shadows(device, queue, &registry, &mut encoder, shadow_binds);
     let targets = Targets {
         color: &view,
         resolve: None,
@@ -754,10 +787,11 @@ fn draw_quads(
         &registry,
         &mut encoder,
         &targets,
-        crate::mesh::MeshBinds {
+        MeshBinds {
             format: FORMAT,
             camera: &camera_bg,
             scene: &scene_bg,
+            eye,
         },
     );
     read_back(device, queue, encoder, &tex, size)
@@ -1034,12 +1068,14 @@ fn directional_light_casts_mesh_shadows() {
             z: 0.5,
             normal: n,
             tint: [1.0; 4],
+            material: None,
         },
         Quad {
             x: [-0.5, -0.1],
             z: 0.2,
             normal: n,
             tint: [1.0; 4],
+            material: None,
         },
     ];
     let shadow = Some(DirectionalShadow {
@@ -1096,12 +1132,14 @@ fn point_light_casts_mesh_shadows() {
             z: 0.5,
             normal: n,
             tint: [1.0; 4],
+            material: None,
         },
         Quad {
             x: [-0.8, -0.5],
             z: 0.1,
             normal: n,
             tint: [1.0; 4],
+            material: None,
         },
     ];
     let shaded = draw_quads(
@@ -1126,5 +1164,103 @@ fn point_light_casts_mesh_shadows() {
         column(&shaded, 7) > 30,
         "open ground lit: {}",
         column(&shaded, 7)
+    );
+}
+
+/// An unlit material: the tint as is.
+const UNLIT: &str = "
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return in.color;
+}
+";
+
+/// A material of your own replaces the shading; its own vertex stage may move vertices.
+#[test]
+fn custom_materials_shade_and_move_meshes() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let dark = crate::Lights {
+        ambient_intensity: 0.0,
+        directional: None,
+        ..crate::Lights::default()
+    };
+    let n = [0.0, 0.0, -1.0];
+    let quad = |material| Quad {
+        x: [-1.0, 0.0],
+        z: 0.5,
+        normal: n,
+        tint: [1.0, 0.5, 0.0, 1.0],
+        material,
+    };
+    // Unlit in the dark: the tint shows anyway (built-in: black).
+    let unlit = Some((UNLIT, crate::MaterialBlend::Opaque));
+    let px = draw_quads(&device, &queue, &dark, EYE, &[quad(unlit)]);
+    assert_pixel([px[8], px[9], px[10], px[11]], [255, 128, 0, 255]);
+    let builtin = draw_quads(&device, &queue, &dark, EYE, &[quad(None)]);
+    assert_eq!(builtin[8], 0);
+    // A vertex stage that shifts the quad right by one unit (half the target).
+    let shifted = concat!(
+        "
+@vertex
+fn vs_main(in: MeshVertexIn) -> VsOut {
+    var v = in;
+    v.pos.x += 1.0;
+    return mesh_vertex(v);
+}",
+        "
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return in.color;
+}
+"
+    );
+    let px = draw_quads(
+        &device,
+        &queue,
+        &dark,
+        EYE,
+        &[quad(Some((shifted, crate::MaterialBlend::Opaque)))],
+    );
+    assert_eq!(column(&px, 2), 0, "moved away from the left");
+    assert!(
+        column(&px, 6) > 250,
+        "moved to the right: {}",
+        column(&px, 6)
+    );
+}
+
+/// Transparent instances blend farthest first, whatever order they were drawn in.
+#[test]
+fn transparent_meshes_blend_back_to_front() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let blend = Some((UNLIT, crate::MaterialBlend::Transparent));
+    let layer = |z, tint| Quad {
+        x: [-1.0, 1.0],
+        z,
+        normal: [0.0, 0.0, -1.0],
+        tint,
+        material: blend,
+    };
+    // Eye in front (small z): red at z 0.2 is near, green at z 0.6 is far. Drawn near first.
+    let quads = [
+        layer(0.2, [1.0, 0.0, 0.0, 0.5]),
+        layer(0.6, [0.0, 1.0, 0.0, 0.5]),
+    ];
+    let px = draw_quads(
+        &device,
+        &queue,
+        &crate::Lights::default(),
+        [0.0, 0.0, -5.0],
+        &quads,
+    );
+    // Green first then red over it: linear red 0.5 (sRGB 188), green 0.25 (137).
+    let (r, g) = (px[(4 * 8 + 4) * 4], px[(4 * 8 + 4) * 4 + 1]);
+    assert!(
+        r.abs_diff(188) <= 3 && g.abs_diff(137) <= 3,
+        "red over green: {r} {g}"
     );
 }

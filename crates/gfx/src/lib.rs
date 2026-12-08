@@ -20,6 +20,7 @@ mod hdr;
 #[cfg(feature = "indexed")]
 mod indexed;
 mod lights;
+mod material;
 mod mesh;
 mod painter;
 mod post;
@@ -66,6 +67,7 @@ pub use lights::{
     DirectionalLight, DirectionalShadow, Fog, HeightFog, Lights, MAX_POINT_LIGHTS,
     MAX_POINT_SHADOWS, PointLight, PointShadow, SCENE_WGSL,
 };
+pub use material::{MATERIAL_WGSL, MaterialBlend, MaterialDesc, MaterialId};
 pub use mesh::{MESH_WGSL, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshVertex};
 pub use painter::Painter;
 pub use post::{
