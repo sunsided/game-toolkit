@@ -40,6 +40,14 @@ All notable changes to this project are documented here. The format is based on
   and `Fog` with optional `HeightFog` (ground mist integrated along the view ray). The default
   matches the old fixed light exactly. `SCENE_WGSL`, `Graphics::scene_bind_group(_layout)` and
   `CustomPass::scene_bind_group` give your own shaders the same `scene_light` and `scene_fog`.
+- HDR for the 3D path (part of #110): `AppConfig::hdr` draws meshes and `Frame::custom` scene
+  passes into an `Rgba16Float` target (MSAA as configured, sharing the depth buffer), blooms
+  its bright parts down a six-level mip chain and tonemaps it with the ACES fit into the
+  painter's target before the frame's first 2D content. `Graphics::tonemap` (`Tonemap`:
+  exposure, bloom threshold, knee and strength) is read every frame. Turns itself off with a
+  warning when the adapter can't render, filter and blend the format at the sample count
+  (`Graphics::hdr_active`), and for frames with indexed colour. `Graphics::scene_format` and
+  `HDR_FORMAT` for scene pipelines. New example `20_lit_scene` (native and web).
 - `Camera3D::shift` (lens shift: look up or sideways without tilting, verticals stay vertical)
   and `Camera3D::design_aspect` (keep the horizontal field of view of a given aspect on
   narrower targets). **Breaking** for code that builds a `Camera3D` with a struct literal.

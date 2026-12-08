@@ -385,6 +385,17 @@ shaders get the same lighting by prepending `SCENE_WGSL` and binding
 `ctx.gfx.scene_bind_group()` at group 1: `scene_light(world, normal)` and
 `scene_fog(world, color)`.
 
+HDR: `AppConfig::hdr: true` draws meshes into a floating-point target, so lights may be
+brighter than white (`intensity` above 1), then blooms the bright parts and tonemaps it (ACES)
+before the 2D layers draw on top. The clear colour goes through the tonemap too, so fog of the
+same colour meets it seamlessly. Tune `ctx.gfx.tonemap` (`Tonemap { exposure,
+bloom_threshold, bloom_knee, bloom_strength }`; strength `0.0` turns bloom off) any frame.
+`ctx.gfx.hdr_active()` is `false` where the device can't (it warns) and indexed colour skips
+it. The scene stays HDR until the first 2D content of the frame: `frame.custom` passes before
+that draw into it (build their pipelines for `ctx.gfx.scene_format()`, or read
+`pass.format()`), while `p.custom` passes and anything after the first 2D draw go to the
+normal target.
+
 ## AppConfig (in `main`)
 
 ```rust

@@ -14,6 +14,7 @@ use crate::color::Color;
 use crate::config::{self, GraphicsConfig};
 use crate::custom::CustomPass;
 use crate::frame::Frame;
+use crate::hdr::{HDR_FORMAT, Hdr, Tonemap};
 use crate::lights::{Lights, SceneUniform};
 use crate::mesh::{
     MeshBatcher, MeshBinds, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshRegistry, MeshVertex,
@@ -64,6 +65,10 @@ pub struct Graphics {
     scene_buf: wgpu::Buffer,
     scene_bgl: wgpu::BindGroupLayout,
     scene_bg: wgpu::BindGroup,
+    /// The HDR scene target, when `GraphicsConfig::hdr` asked for it and the adapter can.
+    hdr: Option<Hdr>,
+    /// Exposure and bloom of the HDR scene; no effect unless [`Self::hdr_active`].
+    pub tonemap: Tonemap,
     meshes: MeshRegistry,
     mesh_batcher: MeshBatcher,
     /// Vello vector backend; composites over the 2D layers each frame. `None` on adapters
@@ -113,6 +118,7 @@ impl Graphics {
             vsync,
             depth_format,
             msaa_samples,
+            hdr,
             virtual_resolution,
             scale_mode,
             scale_filter,
@@ -369,10 +375,21 @@ impl Graphics {
         );
         let (msaa_view, depth_view) =
             make_attachments(&device, [width, height], format, sample_count, depth_format);
+        let hdr = match hdr.then(|| crate::hdr::unsupported(&adapter, &device, sample_count)) {
+            Some(Some(why)) => {
+                log::warn!("HDR off: {why}");
+                None
+            }
+            Some(None) => Some(Hdr::new(&device, format, sample_count, [width, height])),
+            None => None,
+        };
         let meshes = MeshRegistry::new();
+        let mesh_formats: Vec<_> = std::iter::once(format)
+            .chain(hdr.is_some().then_some(HDR_FORMAT))
+            .collect();
         let mesh_batcher = MeshBatcher::new(
             &device,
-            format,
+            &mesh_formats,
             &camera_bgl,
             &scene_bgl,
             sample_count,
@@ -418,6 +435,8 @@ impl Graphics {
             scene_bg,
             meshes,
             mesh_batcher,
+            hdr,
+            tonemap: Tonemap::default(),
             #[cfg(feature = "vector")]
             vector,
             capture_copy_src,
@@ -501,6 +520,9 @@ impl Graphics {
         );
         self.msaa_view = msaa_view;
         self.depth_view = depth_view;
+        if let Some(hdr) = self.hdr.as_mut() {
+            hdr.resize(&self.device, [width, height]);
+        }
         self.camera.resize(width as f32, height as f32);
         self.camera3d.resize(width as f32, height as f32);
         self.text.resize(&self.queue, width, height);
@@ -562,6 +584,9 @@ impl Graphics {
     pub fn enable_indexed(&mut self, palette: &crate::Palette) {
         // The latest call wins: cancel a `disable_indexed` deferred earlier in this frame.
         self.disable_indexed_after_frame = false;
+        if self.hdr.is_some() && self.indexed.is_none() {
+            log::warn!("indexed colour on: the 3D scene skips the HDR target while it lasts");
+        }
         let format = self.surface_format();
         let state = self.indexed.get_or_insert_with(|| {
             crate::indexed::IndexedState::new(&self.device, &self.queue, format)
@@ -979,6 +1004,23 @@ impl Graphics {
         &self.camera3d_bg
     }
 
+    /// Whether the 3D scene draws into the HDR target (`GraphicsConfig::hdr`, if the adapter
+    /// supports it). Frames with indexed colour skip it.
+    pub fn hdr_active(&self) -> bool {
+        self.hdr.is_some()
+    }
+
+    /// Colour format of the 3D scene: [`HDR_FORMAT`](crate::HDR_FORMAT) while HDR is active,
+    /// else [`Self::surface_format`]. Build pipelines for `Frame::custom` scene passes with it,
+    /// or read [`CustomPass::format`] in the pass.
+    pub fn scene_format(&self) -> wgpu::TextureFormat {
+        if self.hdr.is_some() {
+            HDR_FORMAT
+        } else {
+            self.surface_format()
+        }
+    }
+
     /// Layout of [`Self::scene_bind_group`]: the `Scene` uniform of
     /// [`SCENE_WGSL`](crate::SCENE_WGSL) at binding 0, visible to vertex and fragment stages.
     pub fn scene_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
@@ -1080,6 +1122,7 @@ impl Graphics {
             canvas_virtual: self.virtual_resolution.is_some(),
             clear_color: self.clear_color,
             flushed: false,
+            scene_open: self.hdr.is_some() && !self.is_indexed(),
             composited: false,
             indexed: self.is_indexed(),
         })
@@ -1089,6 +1132,7 @@ impl Graphics {
         if !frame.flushed {
             self.flush_into(&mut frame);
         }
+        self.close_scene(&mut frame);
         self.composite(&mut frame);
 
         if let Some(encoder) = frame.encoder.take() {
@@ -1140,7 +1184,26 @@ impl Graphics {
     /// Without one they draw onto the window, over whatever was stacked on it.
     pub fn flush_pending(&mut self, frame: &mut Frame) {
         self.flush_into(frame);
+        self.close_scene(frame);
         self.composite(frame);
+    }
+
+    /// Tonemap the HDR scene into the painter's target, once per frame, before the first 2D
+    /// content or at the end of the frame. Later 3D draws go straight to the painter's target.
+    fn close_scene(&mut self, frame: &mut Frame) {
+        if !std::mem::take(&mut frame.scene_open) {
+            return;
+        }
+        let (Some(hdr), Some(mut encoder)) = (self.hdr.as_ref(), frame.encoder.take()) else {
+            return;
+        };
+        hdr.resolve(
+            &self.queue,
+            &mut encoder,
+            &self.painter_targets(frame),
+            &self.tonemap,
+        );
+        frame.encoder = Some(encoder);
     }
 
     /// Run the post effects and scale the canvas onto the window, once per frame; nothing
@@ -1304,14 +1367,10 @@ impl Graphics {
     /// see [`Frame::custom`].
     pub(crate) fn custom_now(&mut self, frame: &mut Frame, f: impl FnOnce(&mut CustomPass<'_>)) {
         self.flush_into(frame);
-        let Some(encoder) = frame.encoder.as_mut() else {
+        let Some(mut encoder) = frame.encoder.take() else {
             return;
         };
-        let target = frame.canvas.as_ref().unwrap_or(&frame.view);
-        let (color, resolve) = match self.msaa_view.as_ref() {
-            Some(msaa) => (msaa, Some(target)),
-            None => (target, None),
-        };
+        let (targets, format) = self.scene_targets(frame);
         let size = frame.canvas.as_ref().map_or(
             [self.surface_config.width, self.surface_config.height],
             |_| frame.canvas_size,
@@ -1319,13 +1378,9 @@ impl Graphics {
         f(&mut CustomPass {
             device: &self.device,
             queue: &self.queue,
-            encoder,
-            targets: Targets {
-                color,
-                resolve,
-                depth: self.depth_view.as_ref(),
-            },
-            format: self.surface_format(),
+            encoder: &mut encoder,
+            targets,
+            format,
             sample_count: self.sample_count,
             depth_format: self.depth_format,
             size,
@@ -1333,6 +1388,7 @@ impl Graphics {
             camera3d: &self.camera3d_bg,
             scene: &self.scene_bg,
         });
+        frame.encoder = Some(encoder);
     }
 
     /// Whether a flush would draw anything: something is queued with a painter or mesh call.
@@ -1350,7 +1406,7 @@ impl Graphics {
     }
 
     pub(crate) fn flush_into(&mut self, frame: &mut Frame) {
-        let Some(encoder) = frame.encoder.as_mut() else {
+        let Some(mut encoder) = frame.encoder.take() else {
             return;
         };
         // A later painter in the same frame draws on top of the first. Its uploads below go
@@ -1363,10 +1419,11 @@ impl Graphics {
             self.text.finish();
         } else {
             if !self.has_queued_draws() {
+                frame.encoder = Some(encoder);
                 return;
             }
             let recorded = std::mem::replace(
-                encoder,
+                &mut encoder,
                 self.device
                     .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                         label: Some("frame.encoder"),
@@ -1384,6 +1441,14 @@ impl Graphics {
         self.text.collect_layers(&mut layers);
         self.custom.collect_layers(&mut layers);
 
+        // 2D content goes on top of the finished 3D scene, which is tonemapped before it.
+        // Checked before the uploads below, which drain the text queue.
+        #[cfg(feature = "vector")]
+        let vector_content = self.vector.as_ref().is_some_and(VectorPass::has_content);
+        #[cfg(not(feature = "vector"))]
+        let vector_content = false;
+        let has_2d = !layers.is_empty() || !self.text.is_empty() || vector_content;
+
         // Upload each batcher's instances exactly once before drawing: `queue.write_buffer`
         // is not part of the encoder command stream, so writing per layer pass would clobber
         // earlier layers' instance data.
@@ -1392,25 +1457,14 @@ impl Graphics {
         self.primitives.upload(&self.device, &self.queue);
         self.text.prepare(&self.device, &self.queue);
 
-        // Draws go to the canvas when there is one, else to the surface. When multisampling,
-        // they target the MSAA texture and resolve to that; otherwise they target it directly.
-        let target = frame.canvas.as_ref().unwrap_or(&frame.view);
-        let (color, resolve) = match self.msaa_view.as_ref() {
-            Some(msaa) => (msaa, Some(target)),
-            None => (target, None),
-        };
-        let targets = Targets {
-            color,
-            resolve,
-            depth: self.depth_view.as_ref(),
-        };
-
         // Clear color (and depth) once per frame, up front; every layer pass then loads onto
-        // it, and so does a later flush.
+        // it, and so does a later flush. With HDR the scene target takes the clear colour, so
+        // it is tonemapped like the scene (and fog of the same colour meets it seamlessly).
         if first_flush {
+            let (scene, _) = self.scene_targets(frame);
             let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("clear.pass"),
-                color_attachments: &[Some(targets.color_attachment(wgpu::LoadOp::Clear(
+                color_attachments: &[Some(scene.color_attachment(wgpu::LoadOp::Clear(
                     wgpu::Color {
                         // sRGB like every painter color; the clear value is linear.
                         r: srgb_to_linear(frame.clear_color[0]),
@@ -1419,7 +1473,7 @@ impl Graphics {
                         a: frame.clear_color[3] as f64,
                     },
                 )))],
-                depth_stencil_attachment: targets.depth_attachment(wgpu::LoadOp::Clear(1.0)),
+                depth_stencil_attachment: scene.depth_attachment(wgpu::LoadOp::Clear(1.0)),
                 occlusion_query_set: None,
                 timestamp_writes: None,
                 multiview_mask: None,
@@ -1428,18 +1482,33 @@ impl Graphics {
 
         // 3D meshes draw first, depth-tested, so the 2D layers (which do not write depth)
         // composite on top of them.
+        let (scene, scene_format) = match self.hdr.as_ref().filter(|_| frame.scene_open) {
+            Some(hdr) => (hdr.targets(self.depth_view.as_ref()), HDR_FORMAT),
+            None => (
+                painter_targets(frame, self.msaa_view.as_ref(), self.depth_view.as_ref()),
+                render_format(&self.surface_config),
+            ),
+        };
         self.mesh_batcher.draw(
             &self.device,
             &self.queue,
             &self.meshes,
-            encoder,
-            &targets,
+            &mut encoder,
+            &scene,
             MeshBinds {
+                format: scene_format,
                 camera: &self.camera3d_bg,
                 scene: &self.scene_bg,
             },
         );
 
+        if has_2d {
+            frame.encoder = Some(encoder);
+            self.close_scene(frame);
+            encoder = frame.encoder.take().expect("close_scene keeps the encoder");
+        }
+
+        let targets = painter_targets(frame, self.msaa_view.as_ref(), self.depth_view.as_ref());
         let size = frame.canvas.as_ref().map_or(
             [self.surface_config.width, self.surface_config.height],
             |_| frame.canvas_size,
@@ -1450,7 +1519,7 @@ impl Graphics {
                 f(&mut CustomPass {
                     device: &self.device,
                     queue: &self.queue,
-                    encoder,
+                    encoder: &mut encoder,
                     targets,
                     format: self.surface_format(),
                     sample_count: self.sample_count,
@@ -1461,21 +1530,32 @@ impl Graphics {
                     scene: &self.scene_bg,
                 });
             }
-            self.sprites
-                .draw_layer(layer, encoder, &targets, &self.camera_bg, &self.textures);
-            self.shapes
-                .draw_layer(layer, encoder, &targets, &self.camera_bg, &self.textures);
+            self.sprites.draw_layer(
+                layer,
+                &mut encoder,
+                &targets,
+                &self.camera_bg,
+                &self.textures,
+            );
+            self.shapes.draw_layer(
+                layer,
+                &mut encoder,
+                &targets,
+                &self.camera_bg,
+                &self.textures,
+            );
             self.primitives
-                .draw_layer(layer, encoder, &targets, &self.camera_bg);
-            self.text.draw_layer(Some(layer), encoder, &targets);
+                .draw_layer(layer, &mut encoder, &targets, &self.camera_bg);
+            self.text.draw_layer(Some(layer), &mut encoder, &targets);
         }
 
-        self.text.draw_layer(None, encoder, &targets);
+        self.text.draw_layer(None, &mut encoder, &targets);
 
         // Vector content composites on top of the 2D layers, directly onto the target.
         #[cfg(feature = "vector")]
         if let Some(vector) = self.vector.as_mut() {
-            vector.render_and_composite(&self.device, &self.queue, encoder, target);
+            let target = frame.canvas.as_ref().unwrap_or(&frame.view);
+            vector.render_and_composite(&self.device, &self.queue, &mut encoder, target);
         }
 
         self.sprites.clear();
@@ -1484,6 +1564,42 @@ impl Graphics {
         self.mesh_batcher.clear();
         self.custom.clear();
         frame.flushed = true;
+        frame.encoder = Some(encoder);
+    }
+}
+
+/// The painter's targets for `frame`: its canvas or the window, through the MSAA texture
+/// `msaa` when multisampling.
+fn painter_targets<'a>(
+    frame: &'a Frame,
+    msaa: Option<&'a wgpu::TextureView>,
+    depth: Option<&'a wgpu::TextureView>,
+) -> Targets<'a> {
+    let target = frame.canvas.as_ref().unwrap_or(&frame.view);
+    let (color, resolve) = match msaa {
+        Some(msaa) => (msaa, Some(target)),
+        None => (target, None),
+    };
+    Targets {
+        color,
+        resolve,
+        depth,
+    }
+}
+
+impl Graphics {
+    /// The painter's targets for `frame`.
+    fn painter_targets<'a>(&'a self, frame: &'a Frame) -> Targets<'a> {
+        painter_targets(frame, self.msaa_view.as_ref(), self.depth_view.as_ref())
+    }
+
+    /// The targets the 3D scene draws into now, and their colour format: the HDR target until
+    /// it is tonemapped, then the painter's.
+    fn scene_targets<'a>(&'a self, frame: &'a Frame) -> (Targets<'a>, wgpu::TextureFormat) {
+        match self.hdr.as_ref().filter(|_| frame.scene_open) {
+            Some(hdr) => (hdr.targets(self.depth_view.as_ref()), HDR_FORMAT),
+            None => (self.painter_targets(frame), self.surface_format()),
+        }
     }
 }
 

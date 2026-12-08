@@ -259,6 +259,13 @@ tasks:
       - task: run
         vars: {EXAMPLE: ex_19_palette}
 
+  example:lit-scene:
+    desc: Run the lit HDR 3D scene example (point lights, fog, bloom, tonemapping)
+    aliases: [run:lit-scene]
+    cmds:
+      - task: run
+        vars: {EXAMPLE: ex_20_lit_scene}
+
   web:
     desc: 'Serve a crate in the browser with live rebuild (WEB_DIR=examples/13_web), http://localhost:8080'
     aliases: [example:web, run:web]

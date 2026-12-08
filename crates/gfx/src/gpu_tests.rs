@@ -675,7 +675,7 @@ fn draw_mesh_quad(
     let mut registry = MeshRegistry::new();
     let mesh = registry.create(device, &vertices, &indices);
 
-    let mut batcher = MeshBatcher::new(device, FORMAT, &camera_bgl, &scene_bgl, 1, None);
+    let mut batcher = MeshBatcher::new(device, &[FORMAT], &camera_bgl, &scene_bgl, 1, None);
     batcher.push(mesh, MeshInstance::new(identity, [1.0; 4]));
     let (tex, view) = target(device, size);
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -706,6 +706,7 @@ fn draw_mesh_quad(
         &mut encoder,
         &targets,
         crate::mesh::MeshBinds {
+            format: FORMAT,
             camera: &camera_bg,
             scene: &scene_bg,
         },
@@ -831,4 +832,122 @@ fn height_fog_from_far_above_stays_finite() {
         [1.0; 4],
     );
     assert!((145..=170).contains(&px[1]), "partial fog: {px:?}");
+}
+
+/// `x` as IEEE half-float bits; normal numbers and zero only.
+fn f16_bits(x: f32) -> u16 {
+    if x == 0.0 {
+        return 0;
+    }
+    let b = x.to_bits();
+    let sign = (b >> 16) & 0x8000;
+    let exp = (((b >> 23) & 0xff) as i32 - 127 + 15) as u32;
+    (sign | (exp << 10) | ((b >> 13) & 0x3ff)) as u16
+}
+
+/// Tonemap a `size` HDR scene whose texel at `(x, y)` is `scene(x, y)` (grey, linear) with
+/// `settings`, into an sRGB target, and return its pixels.
+fn hdr_resolve(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    size: [u32; 2],
+    scene: impl Fn(u32, u32) -> f32,
+    settings: &crate::Tonemap,
+) -> Vec<u8> {
+    let hdr = crate::hdr::Hdr::new(device, FORMAT, 1, size);
+    let mut texels = Vec::new();
+    for y in 0..size[1] {
+        for x in 0..size[0] {
+            let v = f16_bits(scene(x, y));
+            texels.extend([v, v, v, f16_bits(1.0)]);
+        }
+    }
+    queue.write_texture(
+        hdr.scene_texture().as_image_copy(),
+        bytemuck::cast_slice(&texels),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(size[0] * 8),
+            rows_per_image: None,
+        },
+        wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+    );
+    let (tex, view) = target(device, size);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let out = Targets {
+        color: &view,
+        resolve: None,
+        depth: None,
+    };
+    hdr.resolve(queue, &mut encoder, &out, settings);
+    read_back(device, queue, encoder, &tex, size)
+}
+
+/// The sRGB byte of linear `x` after the ACES fit.
+fn aces_srgb(x: f32) -> u8 {
+    let t = (x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0);
+    let s = if t <= 0.003_130_8 {
+        t * 12.92
+    } else {
+        1.055 * t.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round() as u8
+}
+
+/// The tonemap applies exposure and the ACES curve, and writes linear light the sRGB target
+/// encodes.
+#[test]
+fn tonemap_maps_scene_values_through_aces() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    for (value, exposure) in [(1.0, 1.0), (4.0, 1.0), (1.0, 0.25), (0.05, 1.0)] {
+        let settings = crate::Tonemap {
+            exposure,
+            bloom_strength: 0.0,
+            ..crate::Tonemap::default()
+        };
+        let px = hdr_resolve(&device, &queue, [8, 8], |_, _| value, &settings);
+        let want = aces_srgb(value * exposure);
+        assert!(
+            px[0].abs_diff(want) <= 2 && px[3] == 255,
+            "{value} at exposure {exposure}: {:?}, want {want}",
+            &px[..4]
+        );
+    }
+}
+
+/// Bloom spreads a bright spot into its dark surroundings, and only when it is on.
+#[test]
+fn bloom_spreads_bright_spots_only_when_on() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let size = [64, 64];
+    let spot = |x: u32, y: u32| {
+        if (30..34).contains(&x) && (30..34).contains(&y) {
+            20.0
+        } else {
+            0.0
+        }
+    };
+    let near = |px: &[u8]| px[((32 * size[0] + 40) * 4) as usize];
+    let off = crate::Tonemap {
+        bloom_strength: 0.0,
+        ..crate::Tonemap::default()
+    };
+    let without = hdr_resolve(&device, &queue, size, spot, &off);
+    assert_eq!(near(&without), 0, "no bloom when off");
+    let with = hdr_resolve(&device, &queue, size, spot, &crate::Tonemap::default());
+    assert!(
+        near(&with) > 10,
+        "bloom 6 px from the spot: {}",
+        near(&with)
+    );
+    let centre = with[((32 * size[0] + 32) * 4) as usize];
+    assert!(centre > 240, "the spot itself stays bright: {centre}");
 }

@@ -201,6 +201,7 @@ Run any example with `cargo run -p <package>`.
 | `17_virtual_resolution` | `ex_17_virtual_resolution` | A 320 × 180 scene scaled onto the window: integer, fit and stretch modes, nearest vs. linear, mouse in canvas pixels, built-in pixel font. |
 | `18_post` | `ex_18_post` | Post-processing: the `crt` feature's CRT filter (presets, afterglow, curvature) and a custom WGSL posterize effect on the canvas. |
 | `19_palette` | `ex_19_palette` | Indexed colour: palette cycling, a day-night palette crossfade, an indexed sprite and Bayer-dithered shading. |
+| `20_lit_scene` | `ex_20_lit_scene` | Lit 3D scene in HDR: point lights brighter than white, ground mist, bloom and ACES tonemapping; native and web. |
 | `bouncing_ball` | `bouncing_ball` | A faux-3D tumbling beachball shaded through the sprite batcher. |
 
 ## Audio
