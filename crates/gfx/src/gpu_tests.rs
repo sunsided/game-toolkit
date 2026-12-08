@@ -49,6 +49,7 @@ fn target(device: &wgpu::Device, size: [u32; 2]) -> (wgpu::Texture, wgpu::Textur
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = tex.create_view(&Default::default());
     (tex, view)
@@ -332,6 +333,7 @@ fn texture_with(
                 format: FORMAT,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             rgba,

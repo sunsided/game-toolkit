@@ -82,7 +82,9 @@ All notable changes to this project are documented here. The format is based on
   the `PitchBend`, `DrumVelocity` and `Vibrato` variants, so exhaustive matches need new arms;
   `ArpParams` lost `notes` and `count`. See synthie's changelog.
 - egui / egui-wgpu / egui-winit 0.37 → 0.38, vello 0.11 → 0.12, notify 8 → 9.
-- wgpu stays on 30: glyphon, egui-wgpu and vello have no release on wgpu 31 yet.
+- **Breaking:** wgpu 30 → 31 (re-exported as `game_toolkit::wgpu`). `TextureDescriptor` has a new
+  `texture_binding_view_dimension` field (`None` infers it) and `TextureFormat::is_srgb` is now
+  `has_srgb_suffix`.
 
 ## [0.11.5] - 2026-11-16
 
