@@ -35,6 +35,11 @@ All notable changes to this project are documented here. The format is based on
   pipeline.
 - `Frame::custom(&mut gfx, |pass| ..)`: a custom pass that runs right away and may borrow, so a
   long-lived renderer draws with `&mut self` instead of through `Rc<RefCell<..>>`.
+- Lights and fog for the 3D path (part of #110): `Graphics::lights` (`Lights`) with ambient
+  light, an optional `DirectionalLight`, up to `MAX_POINT_LIGHTS` `PointLight`s with a range,
+  and `Fog` with optional `HeightFog` (ground mist integrated along the view ray). The default
+  matches the old fixed light exactly. `SCENE_WGSL`, `Graphics::scene_bind_group(_layout)` and
+  `CustomPass::scene_bind_group` give your own shaders the same `scene_light` and `scene_fog`.
 - `Camera3D::shift` (lens shift: look up or sideways without tilting, verticals stay vertical)
   and `Camera3D::design_aspect` (keep the horizontal field of view of a given aspect on
   narrower targets). **Breaking** for code that builds a `Camera3D` with a struct literal.

@@ -592,34 +592,13 @@ fn crt_source_is_filtered_into_its_rectangle() {
     assert!(above.abs_diff(below) <= 2, "above {above}, below {below}");
 }
 
-/// A mesh indexed past `u16::MAX` draws through `u32` indices, and its vertex colour tints
-/// the instance colour.
-#[test]
-fn u32_indexed_mesh_draws_with_its_vertex_tint() {
-    use crate::mesh::{MeshBatcher, MeshInstance, MeshRegistry, MeshVertex};
-
-    let Some((device, queue)) = device() else {
-        return;
-    };
-    let size = [8, 8];
-    let identity = [
-        [1.0, 0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ];
-    let camera_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: None,
-        contents: bytemuck::bytes_of(&CameraUniform {
-            view_proj: identity,
-        }),
-        usage: wgpu::BufferUsages::UNIFORM,
-    });
-    let camera_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+/// A uniform bind group layout with one buffer at binding 0, for `stages`.
+fn uniform_layout(device: &wgpu::Device, stages: wgpu::ShaderStages) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
         entries: &[wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX,
+            visibility: stages,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
@@ -627,20 +606,66 @@ fn u32_indexed_mesh_draws_with_its_vertex_tint() {
             },
             count: None,
         }],
-    });
-    let camera_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+    })
+}
+
+/// A bind group over a new uniform buffer holding `value`.
+fn uniform_bind<T: bytemuck::Pod>(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    value: &T,
+) -> wgpu::BindGroup {
+    let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,
-        layout: &camera_bgl,
+        contents: bytemuck::bytes_of(value),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout,
         entries: &[wgpu::BindGroupEntry {
             binding: 0,
-            resource: camera_buf.as_entire_binding(),
+            resource: buf.as_entire_binding(),
         }],
-    });
+    })
+}
 
-    // Unused vertices first, so the quad's indices need more than 16 bits. The normal faces
-    // the built-in light, so the colour comes out unshaded.
-    let normal = [0.4, 0.8, 0.6];
-    let tint = [1.0, 0.5, 1.0, 1.0];
+/// Draw one full-screen quad mesh (vertex tint `tint`, facing `normal`, indices offset past
+/// `u16::MAX`) with the built-in mesh shader under `lights`, and return the centre pixel.
+/// Where [`draw_mesh_quad`]'s fog is seen from: ten units in front of the quad.
+const EYE: [f32; 3] = [0.0, 0.0, 10.5];
+
+fn draw_mesh_quad(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    lights: &crate::Lights,
+    eye: [f32; 3],
+    normal: [f32; 3],
+    tint: [f32; 4],
+) -> [u8; 4] {
+    use crate::lights::SceneUniform;
+    use crate::mesh::{MeshBatcher, MeshInstance, MeshRegistry, MeshVertex};
+
+    let size = [8, 8];
+    let identity = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let camera_bgl = uniform_layout(device, wgpu::ShaderStages::VERTEX);
+    let camera_bg = uniform_bind(
+        device,
+        &camera_bgl,
+        &CameraUniform {
+            view_proj: identity,
+        },
+    );
+    let scene_bgl = uniform_layout(device, wgpu::ShaderStages::VERTEX_FRAGMENT);
+    // The quad lies at z = 0.5 in world space; `eye` only feeds the fog.
+    let scene_bg = uniform_bind(device, &scene_bgl, &SceneUniform::new(lights, eye, 0.0));
+
+    // Unused vertices first, so the quad's indices need more than 16 bits.
     let mut vertices = vec![MeshVertex::new([0.0; 3], normal); 70_000];
     let base = vertices.len() as u32;
     for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
@@ -648,11 +673,11 @@ fn u32_indexed_mesh_draws_with_its_vertex_tint() {
     }
     let indices: Vec<u32> = [0, 1, 2, 0, 2, 3].iter().map(|i| base + i).collect();
     let mut registry = MeshRegistry::new();
-    let mesh = registry.create(&device, &vertices, &indices);
+    let mesh = registry.create(device, &vertices, &indices);
 
-    let mut batcher = MeshBatcher::new(&device, FORMAT, &camera_bgl, 1, None);
+    let mut batcher = MeshBatcher::new(device, FORMAT, &camera_bgl, &scene_bgl, 1, None);
     batcher.push(mesh, MeshInstance::new(identity, [1.0; 4]));
-    let (tex, view) = target(&device, size);
+    let (tex, view) = target(device, size);
     let mut encoder = device.create_command_encoder(&Default::default());
     {
         let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -675,17 +700,135 @@ fn u32_indexed_mesh_draws_with_its_vertex_tint() {
         depth: None,
     };
     batcher.draw(
-        &device,
-        &queue,
+        device,
+        queue,
         &registry,
         &mut encoder,
         &targets,
-        &camera_bg,
+        crate::mesh::MeshBinds {
+            camera: &camera_bg,
+            scene: &scene_bg,
+        },
     );
-    let pixels = read_back(&device, &queue, encoder, &tex, size);
+    let pixels = read_back(device, queue, encoder, &tex, size);
+    let i = (4 * size[0] as usize + 4) * 4;
+    [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+}
 
-    let centre = &pixels[(4 * size[0] as usize + 4) * 4..][..4];
-    for (got, want) in centre.iter().zip([255u8, 128, 255, 255]) {
-        assert!(got.abs_diff(want) <= 2, "centre pixel {centre:?}");
+fn assert_pixel(got: [u8; 4], want: [u8; 4]) {
+    for (g, w) in got.iter().zip(want) {
+        assert!(g.abs_diff(w) <= 2, "pixel {got:?}, want {want:?}");
     }
+}
+
+/// A mesh indexed past `u16::MAX` draws through `u32` indices, its vertex colour tints the
+/// instance colour, and the default lights shade it like the old fixed light.
+#[test]
+fn u32_indexed_mesh_draws_with_its_vertex_tint() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    // Facing the default light: 0.25 ambient + 0.75 diffuse = unshaded.
+    let lit = draw_mesh_quad(
+        &device,
+        &queue,
+        &crate::Lights::default(),
+        EYE,
+        [0.4, 0.8, 0.6],
+        [1.0, 0.5, 1.0, 1.0],
+    );
+    assert_pixel(lit, [255, 128, 255, 255]);
+    // Facing away: only the ambient quarter, in linear light (sRGB 0.25 -> 137).
+    let unlit = draw_mesh_quad(
+        &device,
+        &queue,
+        &crate::Lights::default(),
+        EYE,
+        [-0.4, -0.8, -0.6],
+        [1.0; 4],
+    );
+    assert_pixel(unlit, [137, 137, 137, 255]);
+}
+
+/// Dense fog turns the surface into the fog colour; a point light in front lights it.
+#[test]
+fn fog_and_point_lights_reach_the_mesh() {
+    use crate::{Color, Fog, Lights, PointLight};
+
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let dark = Lights {
+        ambient_intensity: 0.0,
+        directional: None,
+        ..Lights::default()
+    };
+    let foggy = Lights {
+        fog: Some(Fog {
+            color: Color::rgb(0.0, 1.0, 0.0),
+            density: 10.0,
+            height: None,
+        }),
+        ..dark.clone()
+    };
+    assert_pixel(
+        draw_mesh_quad(&device, &queue, &foggy, EYE, [0.0, 0.0, 1.0], [1.0; 4]),
+        [0, 255, 0, 255],
+    );
+    assert_pixel(
+        draw_mesh_quad(&device, &queue, &dark, EYE, [0.0, 0.0, 1.0], [1.0; 4]),
+        [0, 0, 0, 255],
+    );
+    // A point light one unit in front of the quad's centre: half its intensity arrives
+    // (linear 0.5, sRGB about 188).
+    let lamp = Lights {
+        points: vec![PointLight {
+            position: [0.0, 0.0, 1.5],
+            color: Color::WHITE,
+            intensity: 1.0,
+            range: 100.0,
+        }],
+        ..dark
+    };
+    let centre = draw_mesh_quad(&device, &queue, &lamp, EYE, [0.0, 0.0, 1.0], [1.0; 4]);
+    assert!(
+        (180..=195).contains(&centre[0]),
+        "lit by the point light: {centre:?}"
+    );
+}
+
+/// A camera high above thin ground mist gets a finite, partial fog instead of overflowing.
+#[test]
+fn height_fog_from_far_above_stays_finite() {
+    use crate::{Color, Fog, HeightFog, Lights};
+
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let lights = Lights {
+        ambient_intensity: 0.0,
+        directional: None,
+        fog: Some(Fog {
+            color: Color::rgb(0.0, 1.0, 0.0),
+            density: 0.0,
+            height: Some(HeightFog {
+                base: -1.0,
+                falloff: 1.0,
+                density: 1.0,
+            }),
+        }),
+        ..Lights::default()
+    };
+    // From 200 units up, the ray's mist is that of the last stretch near the quad: about
+    // exp(-0.875) per unit over one falloff height, so a third of the view is lost
+    // (linear 0.34, sRGB about 157).
+    let px = draw_mesh_quad(
+        &device,
+        &queue,
+        &lights,
+        [0.0, 200.0, 10.5],
+        [0.0, 0.0, 1.0],
+        [1.0; 4],
+    );
+    assert!((145..=170).contains(&px[1]), "partial fog: {px:?}");
 }

@@ -62,6 +62,7 @@ pub struct CustomPass<'a> {
     pub(crate) size: [u32; 2],
     pub(crate) indexed: bool,
     pub(crate) camera3d: &'a wgpu::BindGroup,
+    pub(crate) scene: &'a wgpu::BindGroup,
 }
 
 impl<'a> CustomPass<'a> {
@@ -119,6 +120,12 @@ impl<'a> CustomPass<'a> {
     /// `Graphics::camera_bind_group_layout`), so a pass can draw in the toolkit's 3D view.
     pub fn camera3d_bind_group(&self) -> &wgpu::BindGroup {
         self.camera3d
+    }
+
+    /// The bind group with `Graphics::lights` (layout: `Graphics::scene_bind_group_layout`),
+    /// for shaders lit like the toolkit's meshes; see `SCENE_WGSL`.
+    pub fn scene_bind_group(&self) -> &wgpu::BindGroup {
+        self.scene
     }
 
     /// Size of the target in pixels: the virtual resolution, else the window's size.

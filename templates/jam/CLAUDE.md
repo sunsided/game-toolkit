@@ -376,6 +376,15 @@ attributes, `mesh_model(in)`), build the pipeline with `MeshVertex::LAYOUT`,
 in a custom pass). For a long-lived renderer, `frame.custom(&mut ctx.gfx, |pass| ..)` runs right
 away with a borrowing closure, on top of what painters drew so far.
 
+Lighting: `ctx.gfx.lights` (`Lights`) holds `ambient` + `ambient_intensity`, an optional
+`directional: DirectionalLight { direction, color, intensity }`, up to `MAX_POINT_LIGHTS` (8)
+`points: Vec<PointLight { position, color, intensity, range }>` and an optional
+`fog: Fog { color, density, height: Option<HeightFog { base, falloff, density }> }`. The default
+is the classic look: a white light from the upper right plus 25% ambient, no fog. Your own
+shaders get the same lighting by prepending `SCENE_WGSL` and binding
+`ctx.gfx.scene_bind_group()` at group 1: `scene_light(world, normal)` and
+`scene_fog(world, color)`.
+
 ## AppConfig (in `main`)
 
 ```rust

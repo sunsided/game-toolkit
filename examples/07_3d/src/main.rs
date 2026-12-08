@@ -72,6 +72,34 @@ impl Game for Cubes {
             // 6 world units tall frames the row of cubes about as the perspective view does.
             cam.ortho_height = cam.ortho_height.xor(Some(6.0));
         }
+        if ctx.input.key_pressed(Key::KeyL) {
+            // Dim scene: faint ambient, no sun, an orbiting warm lamp and blue fog.
+            let lights = &mut ctx.gfx.lights;
+            *lights = if lights.directional.is_some() {
+                Lights {
+                    ambient: Color::hex(0x8090c0),
+                    ambient_intensity: 0.05,
+                    directional: None,
+                    points: vec![PointLight {
+                        position: [0.0, 1.0, 2.0],
+                        color: Color::hex(0xffb060),
+                        intensity: 6.0,
+                        range: 8.0,
+                    }],
+                    fog: Some(Fog {
+                        color: Color::hex(0x0a0d14),
+                        density: 0.08,
+                        height: None,
+                    }),
+                }
+            } else {
+                Lights::default()
+            };
+        }
+        let t = ctx.time.elapsed.as_secs_f32();
+        if let Some(lamp) = ctx.gfx.lights.points.first_mut() {
+            lamp.position = [3.0 * t.cos(), 1.0, 2.0 * t.sin() + 0.5];
+        }
     }
 
     fn render(&mut self, ctx: &mut Context, frame: &mut Frame) {
@@ -96,7 +124,7 @@ impl Game for Cubes {
 
         p.text(
             [16.0, 16.0],
-            "07_3d: depth-tested cubes, 2D HUD on top (O: ortho, Esc to quit)",
+            "07_3d: depth-tested cubes, 2D HUD on top (O: ortho, L: lamp + fog, Esc to quit)",
             22.0,
             [0.9, 0.9, 0.95, 1.0],
         );
