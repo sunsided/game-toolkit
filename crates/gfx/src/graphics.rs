@@ -3158,6 +3158,7 @@ pub(crate) fn make_attachments(
                 format: color_format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&wgpu::TextureViewDescriptor::default())
     });
@@ -3207,14 +3208,14 @@ fn depth_usage(sample_count: u32, msaa_bindable: bool) -> wgpu::TextureUsages {
 /// The sRGB format frames are rendered in: the surface's own if it is sRGB, otherwise the
 /// sRGB view format `Graphics::new` added.
 fn render_format(config: &wgpu::SurfaceConfiguration) -> wgpu::TextureFormat {
-    if config.format.is_srgb() {
+    if config.format.has_srgb_suffix() {
         return config.format;
     }
     config
         .view_formats
         .iter()
         .copied()
-        .find(wgpu::TextureFormat::is_srgb)
+        .find(wgpu::TextureFormat::has_srgb_suffix)
         .unwrap_or(config.format)
 }
 

@@ -933,6 +933,7 @@ impl TextureRegistry {
             format: if linear { LINEAR_FORMAT } else { RGBA_FORMAT },
             usage: OWN_USAGES,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
