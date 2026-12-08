@@ -1041,6 +1041,10 @@ impl Graphics {
     /// `frame` and, with a virtual resolution, scale the canvas onto the window. Call it
     /// before stacking passes that draw onto the window itself (e.g. egui); after it, the
     /// window view holds the finished scene. The end of the frame does the same if needed.
+    ///
+    /// With a canvas (virtual resolution, post effects or indexed colour), painter draws after
+    /// this land in the canvas, which has already been scaled onto the window: they don't show.
+    /// Without one they draw onto the window, over whatever was stacked on it.
     pub fn flush_pending(&mut self, frame: &mut Frame) {
         self.flush_into(frame);
         self.composite(frame);
@@ -1203,6 +1207,20 @@ impl Graphics {
         }
     }
 
+    /// Whether a flush would draw anything: something is queued with a painter or mesh call.
+    fn has_queued_draws(&self) -> bool {
+        #[cfg(feature = "vector")]
+        if self.vector.as_ref().is_some_and(VectorPass::has_content) {
+            return true;
+        }
+        !(self.sprites.is_empty()
+            && self.shapes.is_empty()
+            && self.primitives.is_empty()
+            && self.text.is_empty()
+            && self.mesh_batcher.is_empty()
+            && self.custom.is_empty())
+    }
+
     pub(crate) fn flush_into(&mut self, frame: &mut Frame) {
         let Some(encoder) = frame.encoder.as_mut() else {
             return;
@@ -1211,7 +1229,14 @@ impl Graphics {
         // through `queue.write_buffer`, which lands before the next submit, so the draws
         // already recorded must be submitted first or they would read this flush's data.
         let first_flush = !frame.flushed;
-        if !first_flush {
+        if first_flush {
+            // Trim the glyph atlas once per frame, for the text of the frame before: trimming
+            // after every flush would evict glyphs an earlier painter of the frame still uses.
+            self.text.finish();
+        } else {
+            if !self.has_queued_draws() {
+                return;
+            }
             let recorded = std::mem::replace(
                 encoder,
                 self.device
@@ -1313,7 +1338,6 @@ impl Graphics {
         }
 
         self.text.draw_layer(None, encoder, &targets);
-        self.text.finish();
 
         // Vector content composites on top of the 2D layers, directly onto the target.
         #[cfg(feature = "vector")]

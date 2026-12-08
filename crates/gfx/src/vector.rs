@@ -136,6 +136,11 @@ impl VectorPass {
     }
 
     /// The scene the caller draws into this frame.
+    /// Whether anything was drawn into the scene since the last composite.
+    pub fn has_content(&self) -> bool {
+        self.has_content
+    }
+
     pub fn scene(&mut self) -> &mut Scene {
         self.has_content = true;
         &mut self.scene

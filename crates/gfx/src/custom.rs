@@ -33,6 +33,11 @@ impl CustomPasses {
     pub fn clear(&mut self) {
         self.pending.clear();
     }
+
+    /// No passes queued.
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
 }
 
 /// What a [`Painter::custom`](crate::Painter::custom) closure gets: the frame's encoder and

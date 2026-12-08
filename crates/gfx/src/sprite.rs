@@ -387,6 +387,11 @@ impl SpriteBatcher {
     pub fn clear(&mut self) {
         self.pending.clear();
     }
+
+    /// Nothing queued since the last [`Self::clear`].
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
 }
 
 #[cfg(test)]
