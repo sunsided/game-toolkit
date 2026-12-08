@@ -67,6 +67,8 @@ pub struct Graphics {
     supports_compute: bool,
     /// What the device was created without (`continue_without_requirements`).
     unmet_requirements: Option<crate::DeviceRequirementsError>,
+    /// Uncaptured device errors not yet taken by [`Self::take_device_errors`] (web only).
+    device_errors: Arc<std::sync::Mutex<Vec<String>>>,
     /// The offscreen scene the painter draws into: the virtual-resolution canvas, or a
     /// window-sized one while post effects are registered. `None`: straight to the surface.
     canvas: Option<Canvas>,
@@ -177,6 +179,22 @@ impl Graphics {
             .request_device(&device_desc)
             .await
             .context("request_device")?;
+        let device_errors = Arc::<std::sync::Mutex<Vec<String>>>::default();
+        // Natively wgpu panics on an uncaptured error, which is loud enough. In the browser it
+        // would only reach the console as a WebGPU warning, so log it as an error and hand it
+        // to the game (`take_device_errors`).
+        #[cfg(target_arch = "wasm32")]
+        device.on_uncaptured_error(Arc::new({
+            let device_errors = device_errors.clone();
+            move |err: wgpu::Error| {
+                log::error!("wgpu device error: {err}");
+                if let Ok(mut errors) = device_errors.lock() {
+                    errors.push(err.to_string());
+                }
+            }
+        }));
+        let max_side = device.limits().max_texture_dimension_2d;
+        let (width, height) = fit_surface(width, height, max_side);
         let supports_compute = adapter
             .get_downlevel_capabilities()
             .flags
@@ -356,6 +374,7 @@ impl Graphics {
             adapter_info: info,
             supports_compute,
             unmet_requirements,
+            device_errors,
             canvas,
             virtual_resolution,
             blit,
@@ -379,6 +398,8 @@ impl Graphics {
         if width == 0 || height == 0 {
             return;
         }
+        let max_side = self.device.limits().max_texture_dimension_2d;
+        let (width, height) = fit_surface(width, height, max_side);
         self.surface_config.width = width;
         self.surface_config.height = height;
         self.surface.configure(&self.device, &self.surface_config);
@@ -730,6 +751,17 @@ impl Graphics {
     /// supported" screen through the painter instead of failing to start.
     pub fn unmet_requirements(&self) -> Option<&crate::DeviceRequirementsError> {
         self.unmet_requirements.as_ref()
+    }
+
+    /// GPU validation and out-of-memory errors no error scope caught, oldest first, since the
+    /// last call. Only filled on the web, where the browser would otherwise just log a
+    /// warning; natively wgpu panics on them. The toolkit's game loop drains this every frame
+    /// into `GameEvent::DeviceError`.
+    pub fn take_device_errors(&mut self) -> Vec<String> {
+        self.device_errors
+            .lock()
+            .map(|mut errors| std::mem::take(&mut *errors))
+            .unwrap_or_default()
     }
 
     /// Load a PNG from disk and remember its path for [`Graphics::refresh_textures`]. Not
@@ -1172,12 +1204,23 @@ impl Graphics {
     }
 
     pub(crate) fn flush_into(&mut self, frame: &mut Frame) {
-        if frame.flushed {
-            return;
-        }
         let Some(encoder) = frame.encoder.as_mut() else {
             return;
         };
+        // A later painter in the same frame draws on top of the first. Its uploads below go
+        // through `queue.write_buffer`, which lands before the next submit, so the draws
+        // already recorded must be submitted first or they would read this flush's data.
+        let first_flush = !frame.flushed;
+        if !first_flush {
+            let recorded = std::mem::replace(
+                encoder,
+                self.device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("frame.encoder"),
+                    }),
+            );
+            self.queue.submit(std::iter::once(recorded.finish()));
+        }
         // Interleave sprites, filled shapes, circles and layered text by layer so a circle on
         // layer -1 draws under a sprite on layer 0; within a layer, sprites draw first, then
         // shapes, then circles, then text. Unlayered text (`Painter::text`) draws on top.
@@ -1209,23 +1252,26 @@ impl Graphics {
             depth: self.depth_view.as_ref(),
         };
 
-        // Clear color (and depth) once up front; every layer pass then loads onto it.
-        let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("clear.pass"),
-            color_attachments: &[Some(targets.color_attachment(wgpu::LoadOp::Clear(
-                wgpu::Color {
-                    // sRGB like every painter color; the clear value is linear.
-                    r: srgb_to_linear(frame.clear_color[0]),
-                    g: srgb_to_linear(frame.clear_color[1]),
-                    b: srgb_to_linear(frame.clear_color[2]),
-                    a: frame.clear_color[3] as f64,
-                },
-            )))],
-            depth_stencil_attachment: targets.depth_attachment(wgpu::LoadOp::Clear(1.0)),
-            occlusion_query_set: None,
-            timestamp_writes: None,
-            multiview_mask: None,
-        });
+        // Clear color (and depth) once per frame, up front; every layer pass then loads onto
+        // it, and so does a later flush.
+        if first_flush {
+            let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("clear.pass"),
+                color_attachments: &[Some(targets.color_attachment(wgpu::LoadOp::Clear(
+                    wgpu::Color {
+                        // sRGB like every painter color; the clear value is linear.
+                        r: srgb_to_linear(frame.clear_color[0]),
+                        g: srgb_to_linear(frame.clear_color[1]),
+                        b: srgb_to_linear(frame.clear_color[2]),
+                        a: frame.clear_color[3] as f64,
+                    },
+                )))],
+                depth_stencil_attachment: targets.depth_attachment(wgpu::LoadOp::Clear(1.0)),
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+        }
 
         // 3D meshes draw first, depth-tested, so the 2D layers (which do not write depth)
         // composite on top of them.
@@ -1282,6 +1328,28 @@ impl Graphics {
         self.custom.clear();
         frame.flushed = true;
     }
+}
+
+/// The surface size for a `width` x `height` window on a device whose textures are at most
+/// `max_side` pixels wide and tall: the window size, scaled down to fit (keeping the aspect
+/// ratio) when it is larger. Configuring a larger surface fails, which on the web is a black
+/// canvas with at most a console warning.
+// shortcut: the pointer is still reported in window pixels while the surface is scaled down;
+// map it like a virtual-resolution canvas if windows over the limit turn out to matter.
+fn fit_surface(width: u32, height: u32, max_side: u32) -> (u32, u32) {
+    let longest = width.max(height);
+    if longest <= max_side {
+        return (width, height);
+    }
+    let scale = f64::from(max_side) / f64::from(longest);
+    let fit = |side: u32| ((f64::from(side) * scale).round() as u32).clamp(1, max_side);
+    log::warn!(
+        "window is {width}x{height} pixels but the device allows textures of at most \
+         {max_side}; rendering at {}x{} and letting the window scale it",
+        fit(width),
+        fit(height)
+    );
+    (fit(width), fit(height))
 }
 
 /// Allocate the MSAA color target (when `sample_count > 1`) and depth target (when a depth
@@ -1390,6 +1458,20 @@ pub(crate) fn srgb_to_linear(c: f32) -> f64 {
 mod tests {
     use super::*;
     use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb};
+
+    #[test]
+    fn surface_within_the_limit_keeps_the_window_size() {
+        assert_eq!(fit_surface(1920, 1080, 2048), (1920, 1080));
+        assert_eq!(fit_surface(2048, 100, 2048), (2048, 100));
+    }
+
+    #[test]
+    fn surface_over_the_limit_shrinks_keeping_the_aspect_ratio() {
+        // A full-window canvas on a 4K screen against the downlevel 2048 limit.
+        assert_eq!(fit_surface(3840, 2160, 2048), (2048, 1152));
+        assert_eq!(fit_surface(1000, 9000, 8192), (910, 8192));
+        assert_eq!(fit_surface(100_000, 1, 2048), (2048, 1));
+    }
 
     fn config(format: wgpu::TextureFormat, can_view: bool) -> wgpu::SurfaceConfiguration {
         wgpu::SurfaceConfiguration {

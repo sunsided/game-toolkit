@@ -17,6 +17,20 @@ All notable changes to this project are documented here. The format is based on
   methods on `Input` are. `synth` now turns on `audio` (#109).
   **Breaking** for crates that already depend on `game-toolkit` with `default-features = false`:
   they now build without audio and gamepads; add `features = ["audio", "gamepad"]` to keep them.
+- `AppConfig::web_css_size`: on the web, leave the canvas's size to the page's CSS instead of
+  pinning it to `width` x `height` with inline styles, for canvases that fill the window.
+- `GameEvent::DeviceError` and `Graphics::take_device_errors()`: on the web, GPU errors nothing
+  caught (validation, out of memory) are logged with `log::error!` and reach the game. Before,
+  they only showed up as browser console warnings. Natively wgpu still panics on them.
+
+### Fixed
+
+- Draws from a second `frame.painter(..)` in the same frame (for example a HUD after a painter
+  that ran a `p.custom` pass) were held back and shown one frame late. Each painter now flushes
+  when it drops, and a later one draws on top of the earlier ones (#111).
+- The window surface is scaled down to fit `max_texture_dimension_2d` (keeping the aspect
+  ratio) when the window is larger, with a warning, instead of failing to configure and leaving
+  a black canvas (#111).
 
 ### Changed
 

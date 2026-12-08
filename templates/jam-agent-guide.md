@@ -29,7 +29,7 @@ impl Game for MyGame {
     fn render(&mut self, ctx: &mut Context, frame: &mut Frame) { /* draw */ }
 
     // Optional hooks (default no-ops):
-    fn event(&mut self, ctx: &mut Context, e: &GameEvent) {}        // Resized / FocusChanged / CloseRequested / CanvasAttached (web)
+    fn event(&mut self, ctx: &mut Context, e: &GameEvent) {}        // Resized / FocusChanged / CloseRequested / CanvasAttached / DeviceError (web)
     fn raw_window_event(&mut self, ctx: &mut Context, e: &winit::event::WindowEvent) -> bool { false } // return true = consumed (egui)
     fn shutdown(&mut self, ctx: &mut Context) {}
 }
@@ -226,6 +226,10 @@ with `.layer`) draws last within its layer; `p.text` draws above every layer. To
 rect over a sprite scene, give it a higher layer with `rect_ex` instead of relying on call
 order. Text positions are screen pixels: text doesn't follow the 2D camera.
 
+Several painters per frame are fine: each one flushes when it drops, and a later painter draws
+on top of everything an earlier one drew, custom passes included. So a 3D scene in one
+painter's `p.custom` plus a HUD from a second `frame.painter(..)` shows in the same frame.
+
 Atlas sprites with a layer or mirroring: `p.draw_sprite(..).region(..)` above, or
 `SpriteInstance::at(pos, size).with_pixel_region(src_pos, src_size).flip_x()` into `sprite_ex`
 (the painter looks the texture size up). `flip_x` / `flip_y` work on any UV range.
@@ -390,7 +394,9 @@ fn main() -> Result<()> {
 All fields: `title`, `width`, `height`, `vsync` (default `true`), `fixed_timestep: Option<Duration>`
 (default `None`), `max_frame_time: Duration` (default 250 ms; caps `dt`), `asset_root` (default `./assets`), `web_preload: Option<Vec<String>>` (web: files to
 fetch instead of `assets/manifest.txt`), `canvas_id: Option<String>` (web: existing canvas; `None`
-appends one), `random_seed: u64` (seeds `ctx.rng`; default is
+appends one), `web_css_size` (web: size the canvas from the page's CSS instead of inline
+`width`/`height`, e.g. `canvas { width: 100vw; height: 100vh; display: block; }`; it renders
+at that size times `devicePixelRatio`), `random_seed: u64` (seeds `ctx.rng`; default is
 a fixed nonzero constant, so runs are reproducible until you change it), `depth_format:
 Option<wgpu::TextureFormat>` (default `None`; set `Some(wgpu::TextureFormat::Depth32Float)` for 3D),
 `msaa_samples` (default `1`; `4` for anti-aliasing), `touch_emulates_mouse` (default `false`),
