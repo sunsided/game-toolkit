@@ -61,6 +61,7 @@ pub struct CustomPass<'a> {
     pub(crate) depth_format: Option<wgpu::TextureFormat>,
     pub(crate) size: [u32; 2],
     pub(crate) indexed: bool,
+    pub(crate) camera3d: &'a wgpu::BindGroup,
 }
 
 impl<'a> CustomPass<'a> {
@@ -112,6 +113,12 @@ impl<'a> CustomPass<'a> {
     /// Whether the target holds palette indices (indexed colour is on) rather than colours.
     pub fn is_indexed(&self) -> bool {
         self.indexed
+    }
+
+    /// The bind group with `Graphics::camera3d`'s `view_proj` (layout:
+    /// `Graphics::camera_bind_group_layout`), so a pass can draw in the toolkit's 3D view.
+    pub fn camera3d_bind_group(&self) -> &wgpu::BindGroup {
+        self.camera3d
     }
 
     /// Size of the target in pixels: the virtual resolution, else the window's size.

@@ -26,6 +26,19 @@ impl Frame {
         Painter::new(self, gfx)
     }
 
+    /// Record your own GPU work now, on the painter's target, on top of what painters drew so
+    /// far this frame (it flushes them first) and under what later painters draw. Unlike
+    /// [`Painter::custom`](crate::Painter::custom) the closure runs right away and may borrow,
+    /// so a long-lived renderer can draw with `&mut self`:
+    ///
+    /// ```ignore
+    /// frame.custom(&mut ctx.gfx, |pass| self.renderer.draw(pass));
+    /// let mut p = frame.painter(&mut ctx.gfx); // HUD on top
+    /// ```
+    pub fn custom(&mut self, gfx: &mut Graphics, f: impl FnOnce(&mut crate::CustomPass<'_>)) {
+        gfx.custom_now(self, f);
+    }
+
     pub fn encoder_mut(&mut self) -> Option<&mut wgpu::CommandEncoder> {
         self.encoder.as_mut()
     }

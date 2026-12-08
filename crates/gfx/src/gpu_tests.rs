@@ -591,3 +591,101 @@ fn crt_source_is_filtered_into_its_rectangle() {
     let (above, below) = (px(16, 8)[0], px(16, 11)[0]);
     assert!(above.abs_diff(below) <= 2, "above {above}, below {below}");
 }
+
+/// A mesh indexed past `u16::MAX` draws through `u32` indices, and its vertex colour tints
+/// the instance colour.
+#[test]
+fn u32_indexed_mesh_draws_with_its_vertex_tint() {
+    use crate::mesh::{MeshBatcher, MeshInstance, MeshRegistry, MeshVertex};
+
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let size = [8, 8];
+    let identity = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let camera_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::bytes_of(&CameraUniform {
+            view_proj: identity,
+        }),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    let camera_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+    let camera_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &camera_bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: camera_buf.as_entire_binding(),
+        }],
+    });
+
+    // Unused vertices first, so the quad's indices need more than 16 bits. The normal faces
+    // the built-in light, so the colour comes out unshaded.
+    let normal = [0.4, 0.8, 0.6];
+    let tint = [1.0, 0.5, 1.0, 1.0];
+    let mut vertices = vec![MeshVertex::new([0.0; 3], normal); 70_000];
+    let base = vertices.len() as u32;
+    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        vertices.push(MeshVertex::new([x, y, 0.5], normal).with_color(tint));
+    }
+    let indices: Vec<u32> = [0, 1, 2, 0, 2, 3].iter().map(|i| base + i).collect();
+    let mut registry = MeshRegistry::new();
+    let mesh = registry.create(&device, &vertices, &indices);
+
+    let mut batcher = MeshBatcher::new(&device, FORMAT, &camera_bgl, 1, None);
+    batcher.push(mesh, MeshInstance::new(identity, [1.0; 4]));
+    let (tex, view) = target(&device, size);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+    }
+    let targets = Targets {
+        color: &view,
+        resolve: None,
+        depth: None,
+    };
+    batcher.draw(
+        &device,
+        &queue,
+        &registry,
+        &mut encoder,
+        &targets,
+        &camera_bg,
+    );
+    let pixels = read_back(&device, &queue, encoder, &tex, size);
+
+    let centre = &pixels[(4 * size[0] as usize + 4) * 4..][..4];
+    for (got, want) in centre.iter().zip([255u8, 128, 255, 255]) {
+        assert!(got.abs_diff(want) <= 2, "centre pixel {centre:?}");
+    }
+}

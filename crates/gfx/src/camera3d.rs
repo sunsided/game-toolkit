@@ -30,6 +30,16 @@ pub struct Camera3D {
     /// more zoomed in; zero, negative and non-finite heights fall back to a small positive
     /// minimum. `None` (the default) is perspective.
     pub ortho_height: Option<f32>,
+    /// Lens shift, as the tangent of the angle the picture moves by: `[0.0, 0.2]` looks up
+    /// by `atan(0.2)` without tilting the camera, so verticals stay vertical (architecture,
+    /// a view up at a tall object). `[0.0, 0.0]` (default) is a centred lens. With
+    /// [`Self::ortho_height`] it moves the view by that share of half its width and height.
+    pub shift: [f32; 2],
+    /// The aspect ratio (width over height) the view is composed for. On a narrower target
+    /// the vertical field of view (or [`Self::ortho_height`]) widens so the horizontal one of
+    /// this aspect stays visible, instead of cutting off the sides. `None` (default) keeps
+    /// [`Self::fov_y`] at every aspect.
+    pub design_aspect: Option<f32>,
     pub aspect: f32,
     pub near: f32,
     pub far: f32,
@@ -43,6 +53,8 @@ impl Camera3D {
             up: [0.0, 1.0, 0.0],
             fov_y: 60.0_f32.to_radians(),
             ortho_height: None,
+            shift: [0.0, 0.0],
+            design_aspect: None,
             aspect,
             near: 0.1,
             far: 100.0,
@@ -58,14 +70,28 @@ impl Camera3D {
 
 impl Camera for Camera3D {
     fn view_proj(&self) -> Mat4 {
+        // How much taller than asked the view gets to keep the design aspect's width.
+        let widen = self
+            .design_aspect
+            .filter(|a| a.is_finite() && *a > 0.0)
+            .map_or(1.0, |a| (a / self.aspect).max(1.0));
+        let [sx, sy] = self.shift;
         let proj = match self.ortho_height {
             Some(h) => {
                 let h = if h.is_finite() { h.max(1e-4) } else { 1e-4 };
-                let hh = h * 0.5;
+                let hh = h * 0.5 * widen;
                 let hw = hh * self.aspect;
-                ortho(-hw, hw, -hh, hh, self.near, self.far)
+                let (cx, cy) = (sx * hw, sy * hh);
+                ortho(cx - hw, cx + hw, cy - hh, cy + hh, self.near, self.far)
             }
-            None => perspective(self.fov_y, self.aspect, self.near, self.far),
+            None => {
+                let half_tan = (self.fov_y * 0.5).tan() * widen;
+                let mut proj = perspective(2.0 * half_tan.atan(), self.aspect, self.near, self.far);
+                // Off-axis: points along (sx, sy) per unit of depth land in the centre.
+                proj[2][0] = sx / (half_tan * self.aspect);
+                proj[2][1] = sy / half_tan;
+                proj
+            }
         };
         mul(&proj, &look_at(self.eye, self.target, self.up))
     }
@@ -155,6 +181,44 @@ mod tests {
             cam.ortho_height = Some(h);
             assert!(cam.view_proj().iter().flatten().all(|v| v.is_finite()));
         }
+    }
+
+    #[test]
+    fn lens_shift_moves_the_picture_without_tilting() {
+        let mut cam = Camera3D::new(1.0);
+        cam.shift = [0.0, 0.25];
+        // Looking down -z from z = 5: a point a quarter of its distance above the axis lands
+        // in the centre, at any depth.
+        for d in [2.0, 10.0, 50.0] {
+            let [x, y, _] = ndc(&cam, [0.0, 0.25 * d, 5.0 - d]);
+            assert!(close([x, y, 0.0], [0.0, 0.0, 0.0]), "depth {d}: {x} {y}");
+        }
+        // A vertical line stays vertical: same x on screen at both ends.
+        let low = ndc(&cam, [1.0, -2.0, -5.0]);
+        let high = ndc(&cam, [1.0, 4.0, -5.0]);
+        assert!((low[0] - high[0]).abs() < 1e-5);
+    }
+
+    #[test]
+    fn design_aspect_keeps_the_width_on_narrow_targets() {
+        let mut wide = Camera3D::new(16.0 / 9.0);
+        wide.design_aspect = Some(16.0 / 9.0);
+        let mut narrow = wide;
+        narrow.aspect = 1.0;
+        // A point at the right edge of the 16:9 view stays at the right edge on a square
+        // target, which shows more above and below instead.
+        let p = [0.0, 0.0, 0.0];
+        let edge = |cam: &Camera3D| {
+            let half_tan = (cam.fov_y * 0.5).tan() * 16.0 / 9.0;
+            ndc(cam, [half_tan * 5.0, p[1], p[2]])[0]
+        };
+        assert!((edge(&wide) - 1.0).abs() < 1e-4);
+        assert!((edge(&narrow) - 1.0).abs() < 1e-4);
+        // Wider than the design aspect: unchanged from plain fov_y.
+        let mut wider = Camera3D::new(3.0);
+        let plain = ndc(&wider, [1.0, 1.0, 0.0]);
+        wider.design_aspect = Some(16.0 / 9.0);
+        assert!(close(ndc(&wider, [1.0, 1.0, 0.0]), plain));
     }
 
     #[test]

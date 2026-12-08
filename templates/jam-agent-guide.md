@@ -364,13 +364,24 @@ Not cryptographically secure - gameplay use only (procedural generation, jitter,
 ```rust
 let (w, h) = ctx.gfx.size();
 let tex = ctx.load_texture("player.png")?;            // -> TextureId (relative to asset_root)
-let mesh = ctx.gfx.create_mesh(&vertices, &indices);  // &[MeshVertex], &[u16] -> MeshId
+let mesh = ctx.gfx.create_mesh(&vertices, &indices);  // &[MeshVertex], &[u16] or &[u32] -> MeshId
 ctx.gfx.camera3d.eye = [2.5, 2.0, 3.5];               // perspective Camera3D (3D path)
 // ctx.gfx.camera3d.ortho_height = Some(6.0);         // orthographic instead: 6 world units tall
+// ctx.gfx.camera3d.shift = [0.0, 0.2];               // lens shift: look up, verticals stay vertical
+// ctx.gfx.camera3d.design_aspect = Some(16.0 / 9.0); // keep a 16:9 width on narrower windows
 ctx.gfx.request_screenshot("shot.png");               // saves the next presented frame (native only)
 let rt = ctx.gfx.register_texture(texture, view, Some("rt")); // your own wgpu::Texture + view -> TextureId
 // ctx.gfx.camera is the 2D Camera2D.
 ```
+
+`MeshVertex::new(pos, normal)` takes optional `.with_uv(..)`, `.with_color(..)` (sRGB tint) and
+`.with_data(..)` (four free floats for your own shaders); `MeshInstance` has free `params` the
+same way. To draw toolkit meshes with your own WGSL, prepend `MESH_WGSL` (vertex and instance
+attributes, `mesh_model(in)`), build the pipeline with `MeshVertex::LAYOUT`,
+`MeshInstance::LAYOUT` and `ctx.gfx.camera_bind_group_layout()`, and draw from
+`ctx.gfx.mesh_buffers(id)` with `ctx.gfx.camera3d_bind_group()` (also `pass.camera3d_bind_group()`
+in a custom pass). For a long-lived renderer, `frame.custom(&mut ctx.gfx, |pass| ..)` runs right
+away with a borrowing closure, on top of what painters drew so far.
 
 ## AppConfig (in `main`)
 

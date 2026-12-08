@@ -38,9 +38,9 @@ pub mod prelude {
     pub use game_toolkit_gfx::{
         Align, BAYER_WGSL, BitmapFont, BlendMode, Camera, Camera2D, Camera3D, CircleInstance,
         Color, CustomPass, DeviceRequirementsError, Frame, Glyph, Graphics, GridLayout, Layer,
-        Mat4, MeshId, MeshInstance, MeshVertex, Painter, PostEffect, PostEffectId, PostPass,
-        PostStage, ScaleFilter, ScaleMode, ShaderEffect, SpriteInstance, TextureId, TextureWrap,
-        Tilemap, transform, wgpu,
+        MESH_WGSL, Mat4, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshVertex, Painter,
+        PostEffect, PostEffectId, PostPass, PostStage, ScaleFilter, ScaleMode, ShaderEffect,
+        SpriteInstance, TextureId, TextureWrap, Tilemap, transform, wgpu,
     };
     #[cfg(feature = "gamepad")]
     pub use game_toolkit_input::{Axis, Button, Gamepad, GamepadId};
