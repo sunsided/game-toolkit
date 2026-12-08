@@ -17,6 +17,8 @@ pub struct Frame {
     /// Whether 3D still draws into the HDR target: until the first 2D content or the end of
     /// the frame tonemaps it into the painter's target.
     pub(crate) scene_open: bool,
+    /// Whether the shadow maps were drawn this frame.
+    pub(crate) shadows_drawn: bool,
     /// Whether the canvas has been scaled onto the window this frame.
     pub(crate) composited: bool,
     /// Whether indexed colour was on when the frame began (the canvas holds indices).

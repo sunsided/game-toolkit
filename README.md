@@ -336,7 +336,8 @@ p.mesh(cube, model, [0.4, 0.8, 0.45, 1.0]);
 Mesh vertices carry a position, normal, UV, sRGB tint and four free floats, with `u16` or `u32`
 indices; instances are tinted and carry four free floats. The built-in shader lights them from
 `ctx.gfx.lights`: ambient, one directional light and up to eight point lights (Lambert diffuse),
-with optional distance and height fog. `MESH_WGSL`, `SCENE_WGSL` and the exposed vertex layouts
+with optional distance and height fog and shadows from the directional light and up to two
+point lights. `MESH_WGSL`, `SCENE_WGSL` and the exposed vertex layouts
 and bind groups let your own WGSL draw the same meshes with the same lighting. Mesh textures, glTF loading and a follow
 camera are future work.
 

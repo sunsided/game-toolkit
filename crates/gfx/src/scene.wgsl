@@ -4,6 +4,8 @@ struct ScenePoint {
     pos_range: vec4<f32>,
     // rgb: colour times intensity.
     color: vec4<f32>,
+    // x: shadow cube (0 or 1) or -1 for none; y: near; z: far.
+    shadow: vec4<f32>,
 };
 
 struct Scene {
@@ -19,23 +21,95 @@ struct Scene {
     height_fog: vec4<f32>,
     // x: number of point lights.
     counts: vec4<u32>,
+    // World to the directional shadow map's clip space.
+    dir_shadow: mat4x4<f32>,
+    // x: 1 when the directional light casts shadows; y: normal offset in world units.
+    dir_shadow_params: vec4<f32>,
     points: array<ScenePoint, 8>,
 };
 
 @group(1) @binding(0) var<uniform> scene: Scene;
+@group(1) @binding(1) var scene_dir_shadow: texture_depth_2d;
+@group(1) @binding(2) var scene_cube_shadow_0: texture_depth_cube;
+@group(1) @binding(3) var scene_cube_shadow_1: texture_depth_cube;
+@group(1) @binding(4) var scene_shadow_sampler: sampler_comparison;
+
+// Share of the directional light reaching `world` (normal `n`): 0 in shadow, 1 lit. Five
+// filtered taps soften the edge; outside the shadowed region everything is lit.
+fn scene_dir_lit(world: vec3<f32>, n: vec3<f32>) -> f32 {
+    if scene.dir_shadow_params.x < 0.5 {
+        return 1.0;
+    }
+    let clip = scene.dir_shadow * vec4<f32>(world + n * scene.dir_shadow_params.y, 1.0);
+    let p = clip.xyz / clip.w;
+    let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || p.z > 1.0 {
+        return 1.0;
+    }
+    let t = 1.0 / f32(textureDimensions(scene_dir_shadow).x);
+    var lit = textureSampleCompareLevel(scene_dir_shadow, scene_shadow_sampler, uv, p.z);
+    lit += textureSampleCompareLevel(scene_dir_shadow, scene_shadow_sampler, uv + vec2<f32>(t, 0.0), p.z);
+    lit += textureSampleCompareLevel(scene_dir_shadow, scene_shadow_sampler, uv - vec2<f32>(t, 0.0), p.z);
+    lit += textureSampleCompareLevel(scene_dir_shadow, scene_shadow_sampler, uv + vec2<f32>(0.0, t), p.z);
+    lit += textureSampleCompareLevel(scene_dir_shadow, scene_shadow_sampler, uv - vec2<f32>(0.0, t), p.z);
+    return lit / 5.0;
+}
+
+// One shadow cube lookup: cube `i` in direction `d`, compared against `depth`.
+fn scene_cube_tap(i: f32, d: vec3<f32>, depth: f32) -> f32 {
+    if i < 0.5 {
+        return textureSampleCompareLevel(scene_cube_shadow_0, scene_shadow_sampler, d, depth);
+    }
+    return textureSampleCompareLevel(scene_cube_shadow_1, scene_shadow_sampler, d, depth);
+}
+
+// Share of point light `p` reaching `world` (normal `n`): 0 in shadow, 1 lit.
+fn scene_point_lit(p: ScenePoint, world: vec3<f32>, n: vec3<f32>) -> f32 {
+    if p.shadow.x < 0.0 {
+        return 1.0;
+    }
+    let size = f32(textureDimensions(scene_cube_shadow_0).x);
+    let to = world - p.pos_range.xyz;
+    let texel = 2.0 * max(abs(to.x), max(abs(to.y), abs(to.z))) / size;
+    // About one and a half texels off the surface, against acne.
+    let d = to + n * 1.5 * texel;
+    let a = abs(d);
+    let reach = max(a.x, max(a.y, a.z));
+    let near = p.shadow.y;
+    let far = p.shadow.z;
+    if reach >= far {
+        return 1.0;
+    }
+    // The cube face's perspective depth of a point `reach` along its axis.
+    let depth = far / (far - near) - far * near / ((far - near) * reach);
+    let side = normalize(cross(d, vec3<f32>(0.31, 0.83, 0.46))) * texel;
+    let up = normalize(cross(d, side)) * texel;
+    var lit = scene_cube_tap(p.shadow.x, d, depth);
+    lit += scene_cube_tap(p.shadow.x, d + side, depth);
+    lit += scene_cube_tap(p.shadow.x, d - side, depth);
+    lit += scene_cube_tap(p.shadow.x, d + up, depth);
+    lit += scene_cube_tap(p.shadow.x, d - up, depth);
+    return lit / 5.0;
+}
 
 // Light arriving at the point `world` on a surface facing `n` (unit length), diffuse only:
-// ambient, the directional light and the point lights.
+// ambient, the directional light and the point lights, with their shadows.
 fn scene_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     var light = scene.ambient.rgb;
-    light += scene.dir_color.rgb * max(dot(n, scene.dir_direction.xyz), 0.0);
+    let facing = max(dot(n, scene.dir_direction.xyz), 0.0);
+    if facing > 0.0 {
+        light += scene.dir_color.rgb * facing * scene_dir_lit(world, n);
+    }
     for (var i = 0u; i < min(scene.counts.x, 8u); i++) {
         let p = scene.points[i];
         let d = p.pos_range.xyz - world;
         let dist = length(d);
         let window = clamp(1.0 - dist / p.pos_range.w, 0.0, 1.0);
         let falloff = window * window / (1.0 + dist * dist);
-        light += p.color.rgb * falloff * max(dot(n, d / max(dist, 1e-4)), 0.0);
+        let facing_p = max(dot(n, d / max(dist, 1e-4)), 0.0);
+        if facing_p * falloff > 0.0 {
+            light += p.color.rgb * falloff * facing_p * scene_point_lit(p, world, n);
+        }
     }
     return light;
 }

@@ -1,6 +1,6 @@
 //! A small lit 3D scene in an HDR target: a ground plane and a ring of pillars under two
-//! coloured point lights that are brighter than white, with ground mist, bloom and an ACES
-//! tonemap. Runs natively and in the browser (`task web WEB_DIR=examples/20_lit_scene`).
+//! coloured point lights that are brighter than white, all casting shadows, with ground mist,
+//! bloom and an ACES tonemap. Runs natively and in the browser (`task web WEB_DIR=examples/20_lit_scene`).
 //!
 //! Keys: E / Q raise and lower the exposure, B toggles bloom, F toggles the fog, Esc quits.
 
@@ -137,6 +137,10 @@ impl LitScene {
                 direction: [-0.3, 1.0, 0.4],
                 color: Color::hex(0x9fb4ff),
                 intensity: 0.15,
+                shadow: Some(DirectionalShadow {
+                    center: [0.0, 1.0, 0.0],
+                    radius: 6.0,
+                }),
             }),
             points: vec![
                 PointLight {
@@ -144,12 +148,14 @@ impl LitScene {
                     color: Color::hex(0xff9a40),
                     intensity: 12.0,
                     range: 7.0,
+                    shadow: Some(PointShadow { near: 0.1 }),
                 },
                 PointLight {
                     position: orbit(std::f32::consts::PI, 2.2),
                     color: Color::hex(0x40c0ff),
                     intensity: 8.0,
                     range: 6.0,
+                    shadow: Some(PointShadow { near: 0.1 }),
                 },
             ],
             fog: self.fog.then_some(Fog {

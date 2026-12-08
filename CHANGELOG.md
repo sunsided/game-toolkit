@@ -40,6 +40,13 @@ All notable changes to this project are documented here. The format is based on
   and `Fog` with optional `HeightFog` (ground mist integrated along the view ray). The default
   matches the old fixed light exactly. `SCENE_WGSL`, `Graphics::scene_bind_group(_layout)` and
   `CustomPass::scene_bind_group` give your own shaders the same `scene_light` and `scene_fog`.
+- Shadows for the 3D path (part of #110): `DirectionalLight::shadow` (`DirectionalShadow`: an
+  orthographic 2048² depth map over a ball you place) and `PointLight::shadow` (`PointShadow`:
+  a 512² depth cube out to the light's `range`, for up to `MAX_POINT_SHADOWS` lights). Meshes
+  cast and receive; five-tap filtered comparisons soften the edges, and a slope-scaled depth
+  bias plus a normal offset that follows the texel size keep lit faces clean. The maps are
+  only allocated once a light asks for shadows. `scene_light` in `SCENE_WGSL` applies them.
+  `20_lit_scene` shows all three lights casting.
 - HDR for the 3D path (part of #110): `AppConfig::hdr` draws meshes and `Frame::custom` scene
   passes into an `Rgba16Float` target (MSAA as configured, sharing the depth buffer), blooms
   its bright parts down a six-level mip chain and tonemaps it with the ACES fit into the

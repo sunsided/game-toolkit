@@ -643,16 +643,42 @@ fn draw_mesh_quad(
     normal: [f32; 3],
     tint: [f32; 4],
 ) -> [u8; 4] {
-    use crate::lights::SceneUniform;
+    let quad = Quad {
+        x: [-1.0, 1.0],
+        z: 0.5,
+        normal,
+        tint,
+    };
+    let pixels = draw_quads(device, queue, lights, eye, &[quad]);
+    let i = (4 * 8 + 4) * 4;
+    [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+}
+
+/// A mesh quad for [`draw_quads`]: spanning `x` and all of y, at depth `z`.
+#[derive(Copy, Clone)]
+struct Quad {
+    x: [f32; 2],
+    z: f32,
+    normal: [f32; 3],
+    tint: [f32; 4],
+}
+
+/// Draw `quads` (each its own mesh, indexed past `u16::MAX`, in order and without a depth
+/// test) with the built-in mesh shader under `lights`, shadows included, into an 8 x 8
+/// target with an identity camera, and return its pixels.
+fn draw_quads(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    lights: &crate::Lights,
+    eye: [f32; 3],
+    quads: &[Quad],
+) -> Vec<u8> {
+    use crate::lights::{SceneUniform, ShadowViews};
     use crate::mesh::{MeshBatcher, MeshInstance, MeshRegistry, MeshVertex};
+    use crate::shadow::ShadowMaps;
 
     let size = [8, 8];
-    let identity = [
-        [1.0, 0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ];
+    let identity = crate::transform::identity();
     let camera_bgl = uniform_layout(device, wgpu::ShaderStages::VERTEX);
     let camera_bg = uniform_bind(
         device,
@@ -661,22 +687,44 @@ fn draw_mesh_quad(
             view_proj: identity,
         },
     );
-    let scene_bgl = uniform_layout(device, wgpu::ShaderStages::VERTEX_FRAGMENT);
-    // The quad lies at z = 0.5 in world space; `eye` only feeds the fog.
-    let scene_bg = uniform_bind(device, &scene_bgl, &SceneUniform::new(lights, eye, 0.0));
+    let mut entries = vec![wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }];
+    entries.extend(ShadowMaps::layout_entries());
+    let scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &entries,
+    });
+    // `eye` only feeds the fog.
+    let scene_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::bytes_of(&SceneUniform::new(lights, eye, 0.0)),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    let mut shadows = ShadowMaps::new(device);
+    shadows.prepare(device, queue, &camera_bgl, &ShadowViews::new(lights));
+    let scene_bg = shadows.bind_group(device, &scene_bgl, &scene_buf);
 
-    // Unused vertices first, so the quad's indices need more than 16 bits.
-    let mut vertices = vec![MeshVertex::new([0.0; 3], normal); 70_000];
-    let base = vertices.len() as u32;
-    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-        vertices.push(MeshVertex::new([x, y, 0.5], normal).with_color(tint));
-    }
-    let indices: Vec<u32> = [0, 1, 2, 0, 2, 3].iter().map(|i| base + i).collect();
     let mut registry = MeshRegistry::new();
-    let mesh = registry.create(device, &vertices, &indices);
-
     let mut batcher = MeshBatcher::new(device, &[FORMAT], &camera_bgl, &scene_bgl, 1, None);
-    batcher.push(mesh, MeshInstance::new(identity, [1.0; 4]));
+    for q in quads {
+        // Unused vertices first, so the quad's indices need more than 16 bits.
+        let mut vertices = vec![MeshVertex::new([0.0; 3], q.normal); 70_000];
+        let base = vertices.len() as u32;
+        for (x, y) in [(q.x[0], -1.0), (q.x[1], -1.0), (q.x[1], 1.0), (q.x[0], 1.0)] {
+            vertices.push(MeshVertex::new([x, y, q.z], q.normal).with_color(q.tint));
+        }
+        let indices: Vec<u32> = [0, 1, 2, 0, 2, 3].iter().map(|i| base + i).collect();
+        let mesh = registry.create(device, &vertices, &indices);
+        batcher.push(mesh, MeshInstance::new(identity, [1.0; 4]));
+    }
     let (tex, view) = target(device, size);
     let mut encoder = device.create_command_encoder(&Default::default());
     {
@@ -694,6 +742,7 @@ fn draw_mesh_quad(
             ..Default::default()
         });
     }
+    batcher.draw_shadows(device, queue, &registry, &mut encoder, shadows.passes());
     let targets = Targets {
         color: &view,
         resolve: None,
@@ -711,9 +760,7 @@ fn draw_mesh_quad(
             scene: &scene_bg,
         },
     );
-    let pixels = read_back(device, queue, encoder, &tex, size);
-    let i = (4 * size[0] as usize + 4) * 4;
-    [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+    read_back(device, queue, encoder, &tex, size)
 }
 
 fn assert_pixel(got: [u8; 4], want: [u8; 4]) {
@@ -788,6 +835,7 @@ fn fog_and_point_lights_reach_the_mesh() {
             color: Color::WHITE,
             intensity: 1.0,
             range: 100.0,
+            shadow: None,
         }],
         ..dark
     };
@@ -950,4 +998,133 @@ fn bloom_spreads_bright_spots_only_when_on() {
     );
     let centre = with[((32 * size[0] + 32) * 4) as usize];
     assert!(centre > 240, "the spot itself stays bright: {centre}");
+}
+
+/// Brightness (red channel) of pixel column `x` in the middle row of an 8 x 8 read-back.
+fn column(pixels: &[u8], x: usize) -> u8 {
+    pixels[(4 * 8 + x) * 4]
+}
+
+/// A strip between a slanted directional light and the ground shadows the ground beside it;
+/// ground out of its shadow stays lit, and without `shadow` nothing is shadowed.
+#[test]
+fn directional_light_casts_mesh_shadows() {
+    use crate::{DirectionalLight, DirectionalShadow, Lights};
+
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    // Light from -x and the camera's side (-z), so the strip at x -0.5..-0.1 (z 0.2) shades
+    // the ground (z 0.5) at about x -0.2..0.2: pixel column 4 (x 0.125), which the strip
+    // itself doesn't cover. Column 7 (x 0.875) is in the open.
+    let sun = |shadow| Lights {
+        ambient_intensity: 0.0,
+        directional: Some(DirectionalLight {
+            direction: [-1.0, 0.0, -1.0],
+            color: Color::WHITE,
+            intensity: 1.0,
+            shadow,
+        }),
+        ..Lights::default()
+    };
+    let n = [0.0, 0.0, -1.0];
+    let quads = [
+        Quad {
+            x: [-1.0, 1.0],
+            z: 0.5,
+            normal: n,
+            tint: [1.0; 4],
+        },
+        Quad {
+            x: [-0.5, -0.1],
+            z: 0.2,
+            normal: n,
+            tint: [1.0; 4],
+        },
+    ];
+    let shadow = Some(DirectionalShadow {
+        center: [0.0, 0.0, 0.35],
+        radius: 2.0,
+    });
+    let shaded = draw_quads(&device, &queue, &sun(shadow), EYE, &quads);
+    // Lit at 45 degrees: linear 0.71, sRGB about 218.
+    assert!(
+        column(&shaded, 7) > 200,
+        "open ground lit: {}",
+        column(&shaded, 7)
+    );
+    assert!(
+        column(&shaded, 4) < 20,
+        "ground in the shadow: {}",
+        column(&shaded, 4)
+    );
+    let unshaded = draw_quads(&device, &queue, &sun(None), EYE, &quads);
+    assert!(
+        column(&unshaded, 4) > 200,
+        "no shadow without one: {}",
+        column(&unshaded, 4)
+    );
+}
+
+/// A point light behind a strip shadows the ground behind it, through the cube map.
+#[test]
+fn point_light_casts_mesh_shadows() {
+    use crate::{Lights, PointLight, PointShadow};
+
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let lamp = |shadow| Lights {
+        ambient_intensity: 0.0,
+        directional: None,
+        points: vec![PointLight {
+            position: [-1.0, 0.0, -0.3],
+            color: Color::WHITE,
+            intensity: 4.0,
+            range: 10.0,
+            shadow,
+        }],
+        ..Lights::default()
+    };
+    let n = [0.0, 0.0, -1.0];
+    // The light at (x -1, z -0.3) is on the camera's side. Halfway to the ground (z 0.5)
+    // the strip (z 0.1) blocks x -0.8..-0.5, so it shades the ground at x -0.6..0.0: column
+    // 3 (x -0.125), beside the strip. Column 7 (x 0.875) is in the open.
+    let quads = [
+        Quad {
+            x: [-1.0, 1.0],
+            z: 0.5,
+            normal: n,
+            tint: [1.0; 4],
+        },
+        Quad {
+            x: [-0.8, -0.5],
+            z: 0.1,
+            normal: n,
+            tint: [1.0; 4],
+        },
+    ];
+    let shaded = draw_quads(
+        &device,
+        &queue,
+        &lamp(Some(PointShadow::default())),
+        EYE,
+        &quads,
+    );
+    let unshaded = draw_quads(&device, &queue, &lamp(None), EYE, &quads);
+    assert!(
+        column(&unshaded, 3) > 60,
+        "lit without a shadow: {}",
+        column(&unshaded, 3)
+    );
+    assert!(
+        column(&shaded, 3) < 10,
+        "in the shadow: {}",
+        column(&shaded, 3)
+    );
+    assert!(
+        column(&shaded, 7) > 30,
+        "open ground lit: {}",
+        column(&shaded, 7)
+    );
 }

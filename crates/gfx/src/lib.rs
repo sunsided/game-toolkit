@@ -24,6 +24,7 @@ mod mesh;
 mod painter;
 mod post;
 mod primitives;
+mod shadow;
 mod shapes;
 mod sprite;
 mod target;
@@ -62,7 +63,8 @@ pub use indexed::{
     PaletteCycleId,
 };
 pub use lights::{
-    DirectionalLight, Fog, HeightFog, Lights, MAX_POINT_LIGHTS, PointLight, SCENE_WGSL,
+    DirectionalLight, DirectionalShadow, Fog, HeightFog, Lights, MAX_POINT_LIGHTS,
+    MAX_POINT_SHADOWS, PointLight, PointShadow, SCENE_WGSL,
 };
 pub use mesh::{MESH_WGSL, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshVertex};
 pub use painter::Painter;

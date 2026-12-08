@@ -250,6 +250,10 @@ pub(crate) struct MeshBinds<'a> {
 pub(crate) struct MeshBatcher {
     /// One pipeline per colour format meshes draw into: the painter's, and the HDR scene's.
     pipelines: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
+    /// Depth-only pipeline drawing meshes into shadow maps.
+    shadow_pipeline: wgpu::RenderPipeline,
+    /// Whether `pending` is sorted and in `instance_vb`.
+    uploaded: bool,
     instance_vb: wgpu::Buffer,
     capacity: usize,
     pending: Vec<(MeshId, MeshInstance)>,
@@ -320,8 +324,43 @@ impl MeshBatcher {
             })
         };
 
+        let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mesh.shadow.layout"),
+            bind_group_layouts: &[Some(camera_bgl)],
+            immediate_size: 0,
+        });
+        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mesh.shadow.pipeline"),
+            layout: Some(&shadow_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(MeshVertex::LAYOUT), Some(MeshInstance::LAYOUT)],
+            },
+            fragment: None,
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: crate::shadow::SHADOW_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                // Pushes casters away from the light, against self-shadowing on lit faces.
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         Self {
             pipelines: formats.iter().map(|&f| (f, pipeline(f))).collect(),
+            shadow_pipeline,
+            uploaded: false,
             instance_vb,
             capacity,
             pending: Vec::new(),
@@ -330,6 +369,83 @@ impl MeshBatcher {
 
     pub fn push(&mut self, id: MeshId, instance: MeshInstance) {
         self.pending.push((id, instance));
+        self.uploaded = false;
+    }
+
+    /// Sort the queued instances by mesh and upload them, once per flush: the shadow passes
+    /// and the scene pass read the same buffer.
+    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.uploaded {
+            return;
+        }
+        self.uploaded = true;
+        // Group instances by mesh so each mesh's vertex/index buffers bind once.
+        self.pending.sort_by_key(|(id, _)| *id);
+        if self.pending.len() > self.capacity {
+            self.capacity = self.pending.len().next_power_of_two();
+            self.instance_vb = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("mesh.instances"),
+                size: (self.capacity * size_of::<MeshInstance>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        let flat: Vec<MeshInstance> = self.pending.iter().map(|(_, i)| *i).collect();
+        queue.write_buffer(&self.instance_vb, 0, bytemuck::cast_slice(&flat));
+    }
+
+    /// Draw the uploaded instances into `pass`, whose pipeline and bind groups are set.
+    fn record(&self, pass: &mut wgpu::RenderPass<'_>, registry: &MeshRegistry) {
+        pass.set_vertex_buffer(1, self.instance_vb.slice(..));
+        let mut i = 0;
+        while i < self.pending.len() {
+            let id = self.pending[i].0;
+            let start = i;
+            while i < self.pending.len() && self.pending[i].0 == id {
+                i += 1;
+            }
+            let Some(mesh) = registry.map.get(&id) else {
+                continue;
+            };
+            pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
+            pass.set_index_buffer(mesh.index_buf.slice(..), mesh.index_format);
+            pass.draw_indexed(0..mesh.index_count, 0, (start as u32)..(i as u32));
+        }
+    }
+
+    /// Draw the queued meshes into the shadow maps of `passes`, clearing each first.
+    pub fn draw_shadows(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        registry: &MeshRegistry,
+        encoder: &mut wgpu::CommandEncoder,
+        passes: &[crate::shadow::ShadowPass],
+    ) {
+        if self.pending.is_empty() || passes.is_empty() {
+            return;
+        }
+        self.upload(device, queue);
+        for shadow in passes {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow.pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &shadow.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.shadow_pipeline);
+            pass.set_bind_group(0, &shadow.camera, &[]);
+            self.record(&mut pass, registry);
+        }
     }
 
     pub fn draw(
@@ -349,19 +465,7 @@ impl MeshBatcher {
             log::error!("no mesh pipeline for {format:?}; meshes skipped");
             return;
         };
-        // Group instances by mesh so each mesh's vertex/index buffers bind once.
-        self.pending.sort_by_key(|(id, _)| *id);
-        if self.pending.len() > self.capacity {
-            self.capacity = self.pending.len().next_power_of_two();
-            self.instance_vb = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("mesh.instances"),
-                size: (self.capacity * size_of::<MeshInstance>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-        }
-        let flat: Vec<MeshInstance> = self.pending.iter().map(|(_, i)| *i).collect();
-        queue.write_buffer(&self.instance_vb, 0, bytemuck::cast_slice(&flat));
+        self.upload(device, queue);
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("mesh.pass"),
@@ -374,26 +478,12 @@ impl MeshBatcher {
         pass.set_pipeline(&self.pipelines[pipeline].1);
         pass.set_bind_group(0, binds.camera, &[]);
         pass.set_bind_group(1, binds.scene, &[]);
-        pass.set_vertex_buffer(1, self.instance_vb.slice(..));
-
-        let mut i = 0;
-        while i < self.pending.len() {
-            let id = self.pending[i].0;
-            let start = i;
-            while i < self.pending.len() && self.pending[i].0 == id {
-                i += 1;
-            }
-            let Some(mesh) = registry.map.get(&id) else {
-                continue;
-            };
-            pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
-            pass.set_index_buffer(mesh.index_buf.slice(..), mesh.index_format);
-            pass.draw_indexed(0..mesh.index_count, 0, (start as u32)..(i as u32));
-        }
+        self.record(&mut pass, registry);
     }
 
     pub fn clear(&mut self) {
         self.pending.clear();
+        self.uploaded = false;
     }
 
     /// No instances queued since the last [`Self::clear`].
