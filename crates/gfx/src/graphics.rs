@@ -1060,14 +1060,16 @@ impl Graphics {
     }
 
     /// Layout of [`Self::scene_bind_group`]: the `Scene` uniform of
-    /// [`SCENE_WGSL`](crate::SCENE_WGSL) at binding 0, visible to vertex and fragment stages.
+    /// [`SCENE_WGSL`](crate::SCENE_WGSL) at binding 0, visible to vertex and fragment stages,
+    /// and the shadow maps with their comparison sampler at bindings 1 to 4.
     pub fn scene_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.scene_bgl
     }
 
     /// The bind group holding [`Self::lights`] and the camera eye, updated at the start of
     /// each frame; bind it at group 1 for [`SCENE_WGSL`](crate::SCENE_WGSL). Also on
-    /// [`CustomPass::scene_bind_group`].
+    /// [`CustomPass::scene_bind_group`]. Fetch it each frame rather than keeping a clone: it
+    /// is rebuilt when shadow maps are first allocated or change size.
     pub fn scene_bind_group(&self) -> &wgpu::BindGroup {
         &self.scene_bg
     }
