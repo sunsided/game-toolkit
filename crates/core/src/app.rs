@@ -110,6 +110,12 @@ pub struct AppConfig {
     /// [`Graphics::unmet_requirements`](game_toolkit_gfx::Graphics::unmet_requirements), so
     /// `Game::init` can draw a "WebGPU required" screen. `false` (default): init fails.
     pub continue_without_requirements: bool,
+    /// The token for wgpu's `EXPERIMENTAL_*` features (mesh shaders, ray queries), forwarded
+    /// to the device request. Default `ExperimentalFeatures::disabled()`. Make it with
+    /// `unsafe { wgpu::ExperimentalFeatures::enabled() }` and add the features to
+    /// [`Self::required_features`] or [`Self::preferred_features`]. See
+    /// [`GraphicsConfig::experimental_features`](game_toolkit_gfx::GraphicsConfig::experimental_features).
+    pub experimental_features: wgpu::ExperimentalFeatures,
     /// Last look at the device request, with the adapter at hand, for decisions the fields
     /// above can't express; see [`DeviceHook`](game_toolkit_gfx::DeviceHook).
     pub device_hook: Option<game_toolkit_gfx::DeviceHook>,
@@ -144,6 +150,7 @@ impl AppConfig {
             preferred_limits: self.preferred_limits.clone(),
             preferred_features: self.preferred_features,
             continue_without_requirements: self.continue_without_requirements,
+            experimental_features: self.experimental_features,
             device_hook: self.device_hook.clone(),
             virtual_resolution: self.virtual_resolution,
             scale_mode: self.scale_mode,
@@ -176,6 +183,7 @@ impl Default for AppConfig {
             preferred_limits: None,
             preferred_features: wgpu::Features::empty(),
             continue_without_requirements: false,
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
             device_hook: None,
             virtual_resolution: None,
             scale_mode: game_toolkit_gfx::ScaleMode::Integer,

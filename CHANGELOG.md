@@ -18,6 +18,13 @@ All notable changes to this project are documented here. The format is based on
   `texture_2d<f32>` for SSAO, soft particles or a depth pyramid. With MSAA it stays a plain attachment. The
   rustdoc of `CustomPass::depth_view` documents the depth convention (range, clear value,
   compare function, who writes it) and how to sample it without a usage conflict (#127).
+- `AppConfig::experimental_features` / `GraphicsConfig::experimental_features` forward a
+  `wgpu::ExperimentalFeatures` token to the device request, so mesh shaders and other
+  `EXPERIMENTAL_*` features need no `device_hook`. The game makes the token itself (`unsafe`); the
+  toolkit keeps `forbid(unsafe_code)`. When `EXPERIMENTAL_MESH_SHADER` is required or preferred
+  and the adapter has it, the mesh-shader limits follow the adapter, as every `Limits` preset
+  sets them to 0. Preferred experimental features without the token are skipped instead of
+  failing init (#124).
 
 ### Changed
 
