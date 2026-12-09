@@ -37,13 +37,13 @@ pub mod prelude {
     pub use game_toolkit_core::{AppConfig, Context, Game, GameEvent, Rng, Time, asset_root, run};
     pub use game_toolkit_gfx::{
         Align, BAYER_WGSL, BitmapFont, BlendMode, Camera, Camera2D, Camera3D, CircleInstance,
-        Color, CustomPass, DeviceRequirementsError, DirectionalLight, DirectionalShadow, Fog,
-        Frame, Glyph, Graphics, GridLayout, HDR_FORMAT, HeightFog, Layer, Lights, MATERIAL_WGSL,
-        MAX_POINT_LIGHTS, MAX_POINT_SHADOWS, MESH_WGSL, Mat4, MaterialBlend, MaterialDesc,
-        MaterialId, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshVertex, Painter, PointLight,
-        PointShadow, PostEffect, PostEffectId, PostPass, PostStage, SCENE_WGSL, ScaleFilter,
-        ScaleMode, ShaderEffect, SpriteInstance, TextureId, TextureWrap, Tilemap, Tonemap,
-        transform, wgpu,
+        Color, CustomPass, DeviceHook, DeviceRequirementsError, DirectionalLight,
+        DirectionalShadow, Fog, Frame, Glyph, Graphics, GridLayout, HDR_FORMAT, HeightFog, Layer,
+        Lights, MATERIAL_WGSL, MAX_POINT_LIGHTS, MAX_POINT_SHADOWS, MESH_WGSL, Mat4, MaterialBlend,
+        MaterialDesc, MaterialId, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshVertex,
+        Painter, PointLight, PointShadow, PostEffect, PostEffectId, PostPass, PostStage,
+        SCENE_WGSL, ScaleFilter, ScaleMode, ShaderEffect, SpriteInstance, TextureId, TextureWrap,
+        Tilemap, Tonemap, transform, wgpu,
     };
     #[cfg(feature = "gamepad")]
     pub use game_toolkit_input::{Axis, Button, Gamepad, GamepadId};
