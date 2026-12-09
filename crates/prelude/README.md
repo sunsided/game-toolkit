@@ -9,6 +9,8 @@ A Rust toolkit for 2D and 3D game jams. This umbrella crate is the one dependenc
 `use game_toolkit::prelude::*;` pulls in the runtime types from the `game-toolkit-*` crates
 (the `Game` trait, `Context`, `Painter`, input, audio, assets, ...).
 
+![The 20_lit_scene example: standing stones in wind-blown grass, lit by a warm and a cool point light with bloom](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/20_lit_scene.png)
+
 ```rust
 use game_toolkit::prelude::*;
 

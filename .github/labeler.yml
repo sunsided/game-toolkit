@@ -69,6 +69,7 @@ documentation:
   - changed-files:
       - any-glob-to-any-file:
           - "**/*.md"
+          - "docs/**"
 
 dependencies:
   - changed-files:

@@ -9,6 +9,8 @@
 [**game-toolkit**](https://github.com/sunsided/game-toolkit) - debug panels, inspectors and
 tweak sliders. Feature-gated; enable the prelude's `ui` feature.
 
+[![An egui inspector overlay with tweak sliders](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/06_egui.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/06_egui)
+
 Part of game-toolkit, a Rust workspace of small crates for 2D and 3D game jams. See the
 [workspace README](https://github.com/sunsided/game-toolkit#readme) for the full toolkit,
 examples, and quick-start.
