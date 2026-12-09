@@ -78,10 +78,14 @@ pub struct AppConfig {
     /// which has the details. No effect on Windows, where the OS already does this.
     pub touch_emulates_mouse: bool,
     /// Device limits the game needs beyond the toolkit's own, for compute or render passes
-    /// it records itself through `ctx.gfx.device()`. `None` (default) requests only what the
+    /// it records itself through `ctx.gfx.device()`. `None` (default) requires only what the
     /// toolkit needs (`Limits::downlevel_defaults()`, or `Limits::default()` with the `vector`
-    /// feature); with `Some`, each limit is the better of the two, e.g.
+    /// feature); outside WebGL2 the toolkit also asks for `Limits::default()` as far as the
+    /// adapter has it. With `Some`, each limit is the better of the two, so set only the fields
+    /// you raise, e.g.
     /// `Some(wgpu::Limits { max_storage_buffers_per_shader_stage: 8, ..wgpu::Limits::downlevel_defaults() })`.
+    /// See [`GraphicsConfig::required_limits`](game_toolkit_gfx::GraphicsConfig::required_limits)
+    /// for the limits custom passes hit first.
     /// Init fails with a [`DeviceRequirementsError`](game_toolkit_gfx::DeviceRequirementsError)
     /// naming any limit the adapter can't provide. WebGL2 has no compute at all; to fall back
     /// gracefully instead, use [`Self::preferred_limits`] and check

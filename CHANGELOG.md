@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- Outside WebGL2 the device now asks for `wgpu::Limits::default()` (the WebGPU guarantees) on top
+  of the `Limits::downlevel_defaults()` floor, clamped to the adapter so init never fails. Custom
+  compute and render passes get 8 storage buffers per shader stage instead of 4 wherever the
+  adapter has them. `CustomPass`, `GraphicsConfig::required_limits` and the agent guide name the
+  limits custom passes hit first and how to raise them (#123).
+
 ## [0.12.0] - 2026-12-09
 
 ### Added

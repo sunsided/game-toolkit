@@ -51,6 +51,11 @@ impl CustomPasses {
 /// way the painter does (load, store, MSAA resolve, depth). Build the pipeline for it with
 /// [`Self::format`], [`Self::multisample`] and [`Self::depth_stencil`], so it matches the
 /// attachments whatever `AppConfig::msaa_samples` and `depth_format` are.
+///
+/// Pipelines you build here are bound by the device limits (`device.limits()`), e.g.
+/// `max_storage_buffers_per_shader_stage` and `max_storage_buffer_binding_size`. Natively,
+/// wgpu panics at pipeline creation when a shader goes over one. Raise the limits you need
+/// with [`GraphicsConfig::required_limits`](crate::GraphicsConfig::required_limits).
 pub struct CustomPass<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,

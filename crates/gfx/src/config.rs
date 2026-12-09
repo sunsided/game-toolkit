@@ -42,11 +42,19 @@ pub struct GraphicsConfig {
     /// Draw meshes into a floating-point HDR target with bloom and an ACES tonemap. See
     /// `AppConfig::hdr`.
     pub hdr: bool,
-    /// Device limits the game needs beyond the toolkit's own. `None` (default) requests only
+    /// Device limits the game needs beyond the toolkit's own. `None` (default) requires only
     /// what the toolkit needs: `Limits::downlevel_defaults()` (`Limits::default()` with the
-    /// `vector` feature, `downlevel_webgl2_defaults()` on WebGL2). With `Some(limits)`, each
-    /// limit is the better of the two, so asking for e.g. `max_storage_buffers_per_shader_stage:
-    /// 8` on top of `Limits::downlevel_defaults()` raises only that one.
+    /// `vector` feature, `downlevel_webgl2_defaults()` on WebGL2). On every backend but WebGL2
+    /// the toolkit also asks for `Limits::default()` (the WebGPU guarantees) as far as the
+    /// adapter has them, so most adapters already give e.g. 8 storage buffers per stage.
+    ///
+    /// Your own passes ([`CustomPass`](crate::CustomPass), compute) are bound by these device
+    /// limits. The first ones to hit are usually `max_storage_buffers_per_shader_stage` and
+    /// `max_storage_buffer_binding_size`; going over panics natively when the pipeline is
+    /// created. To be sure of a limit, require it here. With `Some(limits)`, each limit is the
+    /// better of the two, so set only the fields you raise on top of a base:
+    /// `Some(wgpu::Limits { max_storage_buffers_per_shader_stage: 8,
+    /// ..wgpu::Limits::downlevel_defaults() })`.
     ///
     /// If the adapter can't provide a limit, [`Graphics::new`](crate::Graphics::new) fails
     /// with a [`DeviceRequirementsError`] naming it.
@@ -201,7 +209,8 @@ pub(crate) fn toolkit_limits(backend: wgpu::Backend) -> wgpu::Limits {
 
 /// Merge the toolkit's limits for `backend` with the game's, and the features likewise.
 /// Texture dimensions follow the adapter (as before: the toolkit asks for the largest the
-/// adapter supports) unless the game asked for more. Preferred limits and features are
+/// adapter supports) unless the game asked for more. On every backend but GL the toolkit also
+/// prefers `Limits::default()` (the WebGPU guarantees). Preferred limits and features are
 /// clamped to the adapter, so they never make the request fail; required ones are added as
 /// asked when `with_required` is set.
 pub(crate) fn merged_requirements(
@@ -213,9 +222,13 @@ pub(crate) fn merged_requirements(
 ) -> (wgpu::Limits, wgpu::Features) {
     let mut limits = toolkit_limits(backend).using_resolution(adapter_limits.clone());
     let mut features = config.preferred_features & adapter_features;
+    if backend != wgpu::Backend::Gl {
+        // The WebGPU guarantees (e.g. 8 storage buffers per stage instead of 4), where the
+        // adapter has them, so custom passes don't hit the downlevel floor.
+        limits = prefer(limits, &wgpu::Limits::default(), adapter_limits);
+    }
     if let Some(preferred) = &config.preferred_limits {
-        limits =
-            limits.or_better_values_from(&preferred.clone().or_worse_values_from(adapter_limits));
+        limits = prefer(limits, preferred, adapter_limits);
     }
     if with_required {
         if let Some(extra) = &config.required_limits {
@@ -224,6 +237,16 @@ pub(crate) fn merged_requirements(
         features |= config.required_features;
     }
     (limits, features)
+}
+
+/// Raise `limits` towards `preferred`, but only as far as `adapter_limits` allows, so the
+/// result never asks for more than the adapter offers where `limits` did not already.
+fn prefer(
+    limits: wgpu::Limits,
+    preferred: &wgpu::Limits,
+    adapter_limits: &wgpu::Limits,
+) -> wgpu::Limits {
+    limits.or_better_values_from(&preferred.clone().or_worse_values_from(adapter_limits))
 }
 
 /// Check `limits` and `features` against what the adapter offers.
@@ -284,6 +307,61 @@ mod tests {
             limits.max_texture_dimension_2d,
             adapter.max_texture_dimension_2d
         );
+    }
+
+    #[test]
+    fn webgpu_defaults_are_preferred_up_to_the_adapter() {
+        let config = GraphicsConfig::default();
+
+        // A WebGPU-class adapter gets 8 storage buffers per stage, not the downlevel 4.
+        let webgpu = wgpu::Limits::default();
+        let (limits, _) = merged_requirements(
+            &config,
+            wgpu::Backend::Vulkan,
+            &webgpu,
+            wgpu::Features::empty(),
+            true,
+        );
+        assert_eq!(limits.max_storage_buffers_per_shader_stage, 8);
+
+        // An adapter below the WebGPU defaults gets what it has, above the toolkit's floor.
+        let small = wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 6,
+            ..wgpu::Limits::default()
+        };
+        let (limits, features) = merged_requirements(
+            &config,
+            wgpu::Backend::Vulkan,
+            &small,
+            wgpu::Features::empty(),
+            true,
+        );
+        let floor = toolkit_limits(wgpu::Backend::Vulkan).max_storage_buffers_per_shader_stage;
+        assert_eq!(limits.max_storage_buffers_per_shader_stage, floor.max(6));
+        if floor <= 6 {
+            // The preference alone never asks for more than the adapter has.
+            assert!(
+                check_requirements(
+                    "t",
+                    wgpu::Backend::Vulkan,
+                    &small,
+                    wgpu::Features::empty(),
+                    &limits,
+                    features
+                )
+                .is_ok()
+            );
+        }
+
+        // GL stays at the WebGL2 limits even when the adapter could do more.
+        let (limits, _) = merged_requirements(
+            &config,
+            wgpu::Backend::Gl,
+            &webgpu,
+            wgpu::Features::empty(),
+            true,
+        );
+        assert_eq!(limits.max_storage_buffers_per_shader_stage, 0);
     }
 
     #[test]
