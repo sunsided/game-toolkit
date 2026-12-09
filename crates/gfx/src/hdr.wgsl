@@ -11,9 +11,10 @@ struct HdrParams {
 @group(0) @binding(2) var<uniform> hdr: HdrParams;
 @group(0) @binding(3) var bloom_tex: texture_2d<f32>;
 
-// Four bilinear taps around the pixel: a 4x4 box of the source.
+// Four bilinear taps one source texel off the pixel's centre, each averaging 2x2 texels: a 4x4
+// box of the source, which is twice the destination's size.
 fn box4(uv: vec2<f32>) -> vec3<f32> {
-    let o = 0.5 / vec2<f32>(textureDimensions(tex));
+    let o = 1.0 / vec2<f32>(textureDimensions(tex));
     var c = textureSample(tex, samp, uv + vec2<f32>(-o.x, -o.y)).rgb;
     c += textureSample(tex, samp, uv + vec2<f32>(o.x, -o.y)).rgb;
     c += textureSample(tex, samp, uv + vec2<f32>(-o.x, o.y)).rgb;
