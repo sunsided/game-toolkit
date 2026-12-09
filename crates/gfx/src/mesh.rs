@@ -235,6 +235,15 @@ impl MeshRegistry {
     }
 }
 
+/// The bind groups the mesh pipeline reads.
+#[derive(Copy, Clone)]
+pub(crate) struct MeshBinds<'a> {
+    /// Group 0: the 3D camera.
+    pub camera: &'a wgpu::BindGroup,
+    /// Group 1: lights and fog.
+    pub scene: &'a wgpu::BindGroup,
+}
+
 pub(crate) struct MeshBatcher {
     pipeline: wgpu::RenderPipeline,
     instance_vb: wgpu::Buffer,
@@ -247,6 +256,7 @@ impl MeshBatcher {
         device: &wgpu::Device,
         surface_format: wgpu::TextureFormat,
         camera_bgl: &wgpu::BindGroupLayout,
+        scene_bgl: &wgpu::BindGroupLayout,
         sample_count: u32,
         depth_format: Option<wgpu::TextureFormat>,
     ) -> Self {
@@ -264,6 +274,7 @@ impl MeshBatcher {
                 concat!(
                     include_str!("srgb.wgsl"),
                     include_str!("mesh_prelude.wgsl"),
+                    include_str!("scene.wgsl"),
                     include_str!("mesh.wgsl")
                 )
                 .into(),
@@ -271,7 +282,7 @@ impl MeshBatcher {
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("mesh.layout"),
-            bind_group_layouts: &[Some(camera_bgl)],
+            bind_group_layouts: &[Some(camera_bgl), Some(scene_bgl)],
             immediate_size: 0,
         });
 
@@ -322,7 +333,7 @@ impl MeshBatcher {
         registry: &MeshRegistry,
         encoder: &mut wgpu::CommandEncoder,
         targets: &Targets<'_>,
-        camera_bg: &wgpu::BindGroup,
+        binds: MeshBinds<'_>,
     ) {
         if self.pending.is_empty() {
             return;
@@ -350,7 +361,8 @@ impl MeshBatcher {
             multiview_mask: None,
         });
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, camera_bg, &[]);
+        pass.set_bind_group(0, binds.camera, &[]);
+        pass.set_bind_group(1, binds.scene, &[]);
         pass.set_vertex_buffer(1, self.instance_vb.slice(..));
 
         let mut i = 0;

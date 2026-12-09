@@ -18,6 +18,7 @@ mod gpu_tests;
 mod graphics;
 #[cfg(feature = "indexed")]
 mod indexed;
+mod lights;
 mod mesh;
 mod painter;
 mod post;
@@ -57,6 +58,9 @@ pub use graphics::Graphics;
 pub use indexed::{
     INDEX_WGSL, IndexedImage, MAX_PALETTE_CYCLES, PALETTE_ROWS, Palette, PaletteCycle,
     PaletteCycleId,
+};
+pub use lights::{
+    DirectionalLight, Fog, HeightFog, Lights, MAX_POINT_LIGHTS, PointLight, SCENE_WGSL,
 };
 pub use mesh::{MESH_WGSL, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshVertex};
 pub use painter::Painter;

@@ -14,8 +14,9 @@ use crate::color::Color;
 use crate::config::{self, GraphicsConfig};
 use crate::custom::CustomPass;
 use crate::frame::Frame;
+use crate::lights::{Lights, SceneUniform};
 use crate::mesh::{
-    MeshBatcher, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshRegistry, MeshVertex,
+    MeshBatcher, MeshBinds, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshRegistry, MeshVertex,
 };
 use crate::post::{self, PostChain, PostEffect, PostEffectId, PostStage, StageRun};
 use crate::primitives::PrimitiveBatcher;
@@ -57,6 +58,12 @@ pub struct Graphics {
     pub camera3d: Camera3D,
     camera3d_buf: wgpu::Buffer,
     camera3d_bg: wgpu::BindGroup,
+    /// Lights and fog of the 3D scene, uploaded at the start of each frame. The default
+    /// reproduces the mesh path's fixed light; see [`Lights`].
+    pub lights: Lights,
+    scene_buf: wgpu::Buffer,
+    scene_bgl: wgpu::BindGroupLayout,
+    scene_bg: wgpu::BindGroup,
     meshes: MeshRegistry,
     mesh_batcher: MeshBatcher,
     /// Vello vector backend; composites over the 2D layers each frame. `None` on adapters
@@ -303,6 +310,34 @@ impl Graphics {
             }],
         });
 
+        let lights = Lights::default();
+        let scene_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("scene.buf"),
+            contents: bytemuck::bytes_of(&SceneUniform::new(&lights, camera3d.eye, 0.0)),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("scene.bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let scene_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene.bg"),
+            layout: &scene_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: scene_buf.as_entire_binding(),
+            }],
+        });
+
         let sample_count = msaa_samples.max(1);
         let textures = TextureRegistry::new(&device, &queue);
         let sprites = SpriteBatcher::new(
@@ -335,8 +370,14 @@ impl Graphics {
         let (msaa_view, depth_view) =
             make_attachments(&device, [width, height], format, sample_count, depth_format);
         let meshes = MeshRegistry::new();
-        let mesh_batcher =
-            MeshBatcher::new(&device, format, &camera_bgl, sample_count, depth_format);
+        let mesh_batcher = MeshBatcher::new(
+            &device,
+            format,
+            &camera_bgl,
+            &scene_bgl,
+            sample_count,
+            depth_format,
+        );
         // `camera_bgl` moves into `Self` below; everything that needs it is built by now.
         #[cfg(feature = "vector")]
         let vector = if supports_compute {
@@ -371,6 +412,10 @@ impl Graphics {
             camera3d,
             camera3d_buf,
             camera3d_bg,
+            lights,
+            scene_buf,
+            scene_bgl,
+            scene_bg,
             meshes,
             mesh_batcher,
             #[cfg(feature = "vector")]
@@ -934,6 +979,19 @@ impl Graphics {
         &self.camera3d_bg
     }
 
+    /// Layout of [`Self::scene_bind_group`]: the `Scene` uniform of
+    /// [`SCENE_WGSL`](crate::SCENE_WGSL) at binding 0, visible to vertex and fragment stages.
+    pub fn scene_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.scene_bgl
+    }
+
+    /// The bind group holding [`Self::lights`] and the camera eye, updated at the start of
+    /// each frame; bind it at group 1 for [`SCENE_WGSL`](crate::SCENE_WGSL). Also on
+    /// [`CustomPass::scene_bind_group`].
+    pub fn scene_bind_group(&self) -> &wgpu::BindGroup {
+        &self.scene_bg
+    }
+
     /// Replace the vertices of a mesh made by [`Graphics::create_mesh`], for meshes that deform
     /// every frame (skinning, blend shapes). The indices stay as created, so `vertices` must
     /// hold as many vertices as were passed to `create_mesh`. Unknown ids and count mismatches
@@ -978,6 +1036,15 @@ impl Graphics {
             bytemuck::bytes_of(&CameraUniform {
                 view_proj: self.camera3d.view_proj(),
             }),
+        );
+        self.queue.write_buffer(
+            &self.scene_buf,
+            0,
+            bytemuck::bytes_of(&SceneUniform::new(
+                &self.lights,
+                self.camera3d.eye,
+                self.start.elapsed().as_secs_f32(),
+            )),
         );
 
         let surface_texture = match self.surface.get_current_texture() {
@@ -1264,6 +1331,7 @@ impl Graphics {
             size,
             indexed: frame.indexed,
             camera3d: &self.camera3d_bg,
+            scene: &self.scene_bg,
         });
     }
 
@@ -1366,7 +1434,10 @@ impl Graphics {
             &self.meshes,
             encoder,
             &targets,
-            &self.camera3d_bg,
+            MeshBinds {
+                camera: &self.camera3d_bg,
+                scene: &self.scene_bg,
+            },
         );
 
         let size = frame.canvas.as_ref().map_or(
@@ -1387,6 +1458,7 @@ impl Graphics {
                     size,
                     indexed: frame.indexed,
                     camera3d: &self.camera3d_bg,
+                    scene: &self.scene_bg,
                 });
             }
             self.sprites
