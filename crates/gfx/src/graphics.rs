@@ -55,7 +55,8 @@ pub struct Graphics {
     depth_format: Option<wgpu::TextureFormat>,
     /// Multisampled color target (resolved to the surface) when `sample_count > 1`.
     msaa_view: Option<wgpu::TextureView>,
-    /// Depth attachment when `depth_format` is set. Recreated on resize.
+    /// Depth attachment when `depth_format` is set, also bindable without MSAA. Recreated on
+    /// resize.
     depth_view: Option<wgpu::TextureView>,
     /// Perspective camera for 3D meshes. Set its fields to move the view.
     pub camera3d: Camera3D,
@@ -1721,7 +1722,10 @@ fn fit_surface(width: u32, height: u32, max_side: u32) -> (u32, u32) {
 
 /// Allocate the MSAA color target (when `sample_count > 1`) and depth target (when a depth
 /// format is set), both `size` pixels. Returns `(msaa_view, depth_view)`.
-fn make_attachments(
+///
+/// Without MSAA the depth texture is also `TEXTURE_BINDING`, so a custom pass can sample it
+/// (see [`CustomPass::depth_view`]). A multisampled depth texture is not bindable here.
+pub(crate) fn make_attachments(
     device: &wgpu::Device,
     size: [u32; 2],
     color_format: wgpu::TextureFormat,
@@ -1756,12 +1760,21 @@ fn make_attachments(
                 sample_count,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: depth_usage(sample_count),
                 view_formats: &[],
             })
             .create_view(&wgpu::TextureViewDescriptor::default())
     });
     (msaa_view, depth_view)
+}
+
+/// Usages of the depth texture: a render attachment, and bindable when it has one sample.
+fn depth_usage(sample_count: u32) -> wgpu::TextureUsages {
+    if sample_count == 1 {
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+    } else {
+        wgpu::TextureUsages::RENDER_ATTACHMENT
+    }
 }
 
 /// The sRGB format frames are rendered in: the surface's own if it is sRGB, otherwise the

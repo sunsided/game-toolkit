@@ -1264,3 +1264,72 @@ fn transparent_meshes_blend_back_to_front() {
         "red over green: {r} {g}"
     );
 }
+
+/// The single-sample depth buffer binds as `texture_depth_2d` once a pass has written it, the
+/// way `CustomPass::depth_view` documents it; the multisampled one stays a plain attachment.
+#[test]
+fn single_sample_depth_buffer_is_sampleable() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let size = [4, 4];
+    let depth_format = Some(wgpu::TextureFormat::Depth32Float);
+    let (_, msaa_depth) = crate::graphics::make_attachments(&device, size, FORMAT, 4, depth_format);
+    let msaa_usage = msaa_depth.expect("depth format is set").texture().usage();
+    assert!(!msaa_usage.contains(wgpu::TextureUsages::TEXTURE_BINDING));
+
+    let (_, depth) = crate::graphics::make_attachments(&device, size, FORMAT, 1, depth_format);
+    let depth = depth.expect("depth format is set");
+    let (tex, view) = target(&device, size);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("test.depth.clear"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &depth,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(0.25),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    }));
+
+    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }],
+    });
+    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&depth),
+        }],
+    });
+    full_screen(
+        &device,
+        &mut encoder,
+        &view,
+        "@group(0) @binding(0) var depth: texture_depth_2d;
+        @fragment fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+            return vec4<f32>(select(0.0, 1.0, textureLoad(depth, vec2<i32>(p.xy), 0) == 0.25));
+        }",
+        Some((&bgl, &bg)),
+    );
+    let pixels = read_back(&device, &queue, encoder, &tex, size);
+    assert!(
+        pixels.iter().all(|&b| b == 255),
+        "depth read back as 0.25: {pixels:?}"
+    );
+}
