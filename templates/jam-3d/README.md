@@ -36,7 +36,7 @@ Taskfile.yaml   task run / build / test / lint / fmt / web (needs go-task)
 CLAUDE.md       agent cheatsheet for the game-toolkit API
 ```
 
-Meshes (`MeshVertex` positions + normals) are uploaded once with `ctx.gfx.create_mesh` and
+Meshes (`MeshVertex`: position, normal, optional UV, tint and free data) are uploaded once with `ctx.gfx.create_mesh` and
 drawn with `painter.mesh(id, model, color)`, depth-tested against `ctx.gfx.camera3d`. The 2D
 `Painter` (text, sprites, shapes) composites on top. 3D needs a depth buffer, set via
 `AppConfig::depth_format`.

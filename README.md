@@ -332,8 +332,10 @@ let model = transform::mul(&transform::translation([x, 0.0, 0.0]), &transform::r
 p.mesh(cube, model, [0.4, 0.8, 0.45, 1.0]);
 ```
 
-Meshes are positions + normals with `u16` indices, tinted per instance and lit by one fixed
-directional light (Lambert diffuse plus ambient). Mesh textures, glTF loading and a follow
+Mesh vertices carry a position, normal, UV, sRGB tint and four free floats, with `u16` or `u32`
+indices; instances are tinted and carry four free floats. The built-in shader lights them with
+one fixed directional light (Lambert diffuse plus ambient); `MESH_WGSL` and the exposed vertex
+layouts and camera bind group let your own WGSL draw the same meshes. Mesh textures, glTF loading and a follow
 camera are future work.
 
 ## Vector graphics

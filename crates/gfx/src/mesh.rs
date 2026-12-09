@@ -13,38 +13,149 @@ use crate::transform::Mat4;
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MeshId(pub u32);
 
-/// One mesh vertex: position and normal, both in model space.
+/// WGSL for pipelines that draw toolkit meshes with their own shaders: the `MeshVertexIn`
+/// struct with the vertex and instance attributes at the locations [`MeshVertex::LAYOUT`] and
+/// [`MeshInstance::LAYOUT`] use, and `mesh_model(in)` for the instance's model matrix. Prepend
+/// it to your shader source.
+pub const MESH_WGSL: &str = include_str!("mesh_prelude.wgsl");
+
+/// One mesh vertex, in model space. [`MeshVertex::new`] fills in the optional fields: `uv`
+/// zero, `color` white and `data` zero.
 #[repr(C)]
-#[derive(Copy, Clone, Pod, Zeroable, Debug)]
+#[derive(Copy, Clone, Pod, Zeroable, Debug, PartialEq)]
 pub struct MeshVertex {
     pub pos: [f32; 3],
     pub normal: [f32; 3],
+    /// Texture or pattern coordinates, for your own shaders.
+    pub uv: [f32; 2],
+    /// sRGB tint, multiplied with the instance's colour. White leaves it unchanged.
+    pub color: [f32; 4],
+    /// Free per-vertex values for your own shaders, e.g. a material id or how far wind bends
+    /// the vertex. The built-in shader ignores them.
+    pub data: [f32; 4],
 }
 
 impl MeshVertex {
+    /// Vertex buffer layout: `pos`, `normal`, `uv`, `color` and `data` at shader locations
+    /// 0 to 4. See [`MESH_WGSL`].
+    pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+        array_stride: size_of::<MeshVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![
+            0 => Float32x3,
+            1 => Float32x3,
+            2 => Float32x2,
+            3 => Float32x4,
+            4 => Float32x4,
+        ],
+    };
+
     pub fn new(pos: [f32; 3], normal: [f32; 3]) -> Self {
-        Self { pos, normal }
+        Self {
+            pos,
+            normal,
+            uv: [0.0; 2],
+            color: [1.0; 4],
+            data: [0.0; 4],
+        }
+    }
+
+    pub fn with_uv(mut self, uv: [f32; 2]) -> Self {
+        self.uv = uv;
+        self
+    }
+
+    pub fn with_color(mut self, color: [f32; 4]) -> Self {
+        self.color = color;
+        self
+    }
+
+    pub fn with_data(mut self, data: [f32; 4]) -> Self {
+        self.data = data;
+        self
     }
 }
 
-/// One instance of a mesh: a column-major model matrix and a tint color.
+/// One instance of a mesh: a column-major model matrix, a tint colour and free parameters.
 #[repr(C)]
-#[derive(Copy, Clone, Pod, Zeroable, Debug)]
+#[derive(Copy, Clone, Pod, Zeroable, Debug, PartialEq)]
 pub struct MeshInstance {
     pub model: Mat4,
+    /// sRGB tint.
     pub color: [f32; 4],
+    /// Free per-instance values for your own shaders, e.g. a random phase or an opacity. The
+    /// built-in shader ignores them.
+    pub params: [f32; 4],
 }
 
 impl MeshInstance {
+    /// Instance buffer layout: the model matrix's columns at shader locations 5 to 8, `color`
+    /// at 9 and `params` at 10. See [`MESH_WGSL`].
+    pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+        array_stride: size_of::<MeshInstance>() as u64,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &wgpu::vertex_attr_array![
+            5 => Float32x4,
+            6 => Float32x4,
+            7 => Float32x4,
+            8 => Float32x4,
+            9 => Float32x4,
+            10 => Float32x4,
+        ],
+    };
+
     pub fn new(model: Mat4, color: [f32; 4]) -> Self {
-        Self { model, color }
+        Self {
+            model,
+            color,
+            params: [0.0; 4],
+        }
     }
+
+    pub fn with_params(mut self, params: [f32; 4]) -> Self {
+        self.params = params;
+        self
+    }
+}
+
+/// An index type [`crate::Graphics::create_mesh`] accepts: `u16`, or `u32` for meshes with more
+/// than 65,536 vertices.
+pub trait MeshIndex: Pod + sealed::Sealed {
+    /// The matching index buffer format.
+    const FORMAT: wgpu::IndexFormat;
+}
+
+impl MeshIndex for u16 {
+    const FORMAT: wgpu::IndexFormat = wgpu::IndexFormat::Uint16;
+}
+
+impl MeshIndex for u32 {
+    const FORMAT: wgpu::IndexFormat = wgpu::IndexFormat::Uint32;
+}
+
+mod sealed {
+    /// Keeps [`super::MeshIndex`] to the index types wgpu has.
+    pub trait Sealed {}
+    impl Sealed for u16 {}
+    impl Sealed for u32 {}
+}
+
+/// The GPU buffers of a mesh, for drawing it with your own pipeline: bind `vertices` at slot 0
+/// (laid out as [`MeshVertex::LAYOUT`]), your instances at slot 1 ([`MeshInstance::LAYOUT`]),
+/// and draw `0..index_count` from `indices` in `index_format`.
+#[derive(Copy, Clone, Debug)]
+pub struct MeshBuffers<'a> {
+    pub vertices: &'a wgpu::Buffer,
+    pub indices: &'a wgpu::Buffer,
+    pub index_format: wgpu::IndexFormat,
+    pub index_count: u32,
 }
 
 struct MeshGpu {
     vertex_buf: wgpu::Buffer,
     vertex_count: usize,
     index_buf: wgpu::Buffer,
+    index_format: wgpu::IndexFormat,
     index_count: u32,
 }
 
@@ -62,11 +173,11 @@ impl MeshRegistry {
         }
     }
 
-    pub fn create(
+    pub fn create<I: MeshIndex>(
         &mut self,
         device: &wgpu::Device,
         vertices: &[MeshVertex],
-        indices: &[u16],
+        indices: &[I],
     ) -> MeshId {
         let vertex_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mesh.vertices"),
@@ -87,10 +198,21 @@ impl MeshRegistry {
                 vertex_buf,
                 vertex_count: vertices.len(),
                 index_buf,
+                index_format: I::FORMAT,
                 index_count: indices.len() as u32,
             },
         );
         id
+    }
+
+    /// The buffers of `id`, if it exists.
+    pub fn buffers(&self, id: MeshId) -> Option<MeshBuffers<'_>> {
+        self.map.get(&id).map(|mesh| MeshBuffers {
+            vertices: &mesh.vertex_buf,
+            indices: &mesh.index_buf,
+            index_format: mesh.index_format,
+            index_count: mesh.index_count,
+        })
     }
 
     /// Overwrite the vertices of `id` in place. Topology is fixed at creation, so the count
@@ -139,7 +261,12 @@ impl MeshBatcher {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mesh.shader"),
             source: wgpu::ShaderSource::Wgsl(
-                concat!(include_str!("srgb.wgsl"), include_str!("mesh.wgsl")).into(),
+                concat!(
+                    include_str!("srgb.wgsl"),
+                    include_str!("mesh_prelude.wgsl"),
+                    include_str!("mesh.wgsl")
+                )
+                .into(),
             ),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -155,24 +282,7 @@ impl MeshBatcher {
                 module: &shader,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<MeshVertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-                    }),
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: size_of::<MeshInstance>() as u64,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![
-                            2 => Float32x4,
-                            3 => Float32x4,
-                            4 => Float32x4,
-                            5 => Float32x4,
-                            6 => Float32x4,
-                        ],
-                    }),
-                ],
+                buffers: &[Some(MeshVertex::LAYOUT), Some(MeshInstance::LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -254,7 +364,7 @@ impl MeshBatcher {
                 continue;
             };
             pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
-            pass.set_index_buffer(mesh.index_buf.slice(..), wgpu::IndexFormat::Uint16);
+            pass.set_index_buffer(mesh.index_buf.slice(..), mesh.index_format);
             pass.draw_indexed(0..mesh.index_count, 0, (start as u32)..(i as u32));
         }
     }

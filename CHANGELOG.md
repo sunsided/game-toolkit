@@ -23,6 +23,22 @@ All notable changes to this project are documented here. The format is based on
   caught (validation, out of memory) are logged with `log::error!` and reach the game. Before,
   they only showed up as browser console warnings. Natively wgpu still panics on them.
 
+- Meshes for your own shaders (part of #110). `MeshVertex` has `uv`, `color` (an sRGB tint) and
+  `data` (four free floats) besides `pos` and `normal`, and `MeshInstance` has `params` (four
+  free floats). `MeshVertex::new` and `MeshInstance::new` fill the new fields in with neutral
+  values. **Breaking** for code that builds either with a struct literal.
+- `Graphics::create_mesh` takes `u16` or `u32` indices (`MeshIndex`), for meshes with more than
+  65,536 vertices.
+- `MESH_WGSL`, `MeshVertex::LAYOUT`, `MeshInstance::LAYOUT`, `Graphics::mesh_buffers`,
+  `Graphics::camera_bind_group_layout`, `Graphics::camera3d_bind_group` and
+  `CustomPass::camera3d_bind_group`: draw toolkit meshes in the toolkit's 3D view with your own
+  pipeline.
+- `Frame::custom(&mut gfx, |pass| ..)`: a custom pass that runs right away and may borrow, so a
+  long-lived renderer draws with `&mut self` instead of through `Rc<RefCell<..>>`.
+- `Camera3D::shift` (lens shift: look up or sideways without tilting, verticals stay vertical)
+  and `Camera3D::design_aspect` (keep the horizontal field of view of a given aspect on
+  narrower targets). **Breaking** for code that builds a `Camera3D` with a struct literal.
+
 ### Fixed
 
 - Draws from a second `frame.painter(..)` in the same frame (for example a HUD after a painter

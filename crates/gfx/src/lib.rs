@@ -58,7 +58,7 @@ pub use indexed::{
     INDEX_WGSL, IndexedImage, MAX_PALETTE_CYCLES, PALETTE_ROWS, Palette, PaletteCycle,
     PaletteCycleId,
 };
-pub use mesh::{MeshId, MeshInstance, MeshVertex};
+pub use mesh::{MESH_WGSL, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshVertex};
 pub use painter::Painter;
 pub use post::{
     BAYER_WGSL, PostEffect, PostEffectId, PostGlobals, PostPass, PostStage, SHADER_PRELUDE,

@@ -14,7 +14,9 @@ use crate::color::Color;
 use crate::config::{self, GraphicsConfig};
 use crate::custom::CustomPass;
 use crate::frame::Frame;
-use crate::mesh::{MeshBatcher, MeshId, MeshInstance, MeshRegistry, MeshVertex};
+use crate::mesh::{
+    MeshBatcher, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshRegistry, MeshVertex,
+};
 use crate::post::{self, PostChain, PostEffect, PostEffectId, PostStage, StageRun};
 use crate::primitives::PrimitiveBatcher;
 use crate::shapes::ShapeBatcher;
@@ -34,6 +36,8 @@ pub struct Graphics {
     pub camera: Camera2D,
     camera_buf: wgpu::Buffer,
     pub(crate) camera_bg: wgpu::BindGroup,
+    /// Layout of the camera bind groups (2D and 3D): one `mat4x4<f32>` uniform at binding 0.
+    camera_bgl: wgpu::BindGroupLayout,
     pub(crate) sprites: SpriteBatcher,
     pub(crate) primitives: PrimitiveBatcher,
     pub(crate) shapes: ShapeBatcher,
@@ -333,6 +337,7 @@ impl Graphics {
         let meshes = MeshRegistry::new();
         let mesh_batcher =
             MeshBatcher::new(&device, format, &camera_bgl, sample_count, depth_format);
+        // `camera_bgl` moves into `Self` below; everything that needs it is built by now.
         #[cfg(feature = "vector")]
         let vector = if supports_compute {
             Some(VectorPass::new(&device, format, width, height))
@@ -350,6 +355,7 @@ impl Graphics {
             camera,
             camera_buf,
             camera_bg,
+            camera_bgl,
             sprites,
             primitives,
             shapes,
@@ -902,10 +908,30 @@ impl Graphics {
         self.textures.get(id).map(|t| t.size)
     }
 
-    /// Upload a static mesh (positions + normals, indexed) and return its handle. Meshes are
-    /// drawn depth-tested via [`Graphics::draw_mesh`] using [`Self::camera3d`].
-    pub fn create_mesh(&mut self, vertices: &[MeshVertex], indices: &[u16]) -> MeshId {
+    /// Upload a mesh (indexed triangles) and return its handle. Meshes are drawn
+    /// depth-tested via [`Graphics::draw_mesh`] using [`Self::camera3d`]. `indices` are `u16`,
+    /// or `u32` for meshes with more than 65,536 vertices.
+    pub fn create_mesh<I: MeshIndex>(&mut self, vertices: &[MeshVertex], indices: &[I]) -> MeshId {
         self.meshes.create(&self.device, vertices, indices)
+    }
+
+    /// The GPU buffers of `mesh`, for drawing it with your own pipeline (see
+    /// [`MESH_WGSL`](crate::MESH_WGSL)). `None` for an unknown id.
+    pub fn mesh_buffers(&self, mesh: MeshId) -> Option<MeshBuffers<'_>> {
+        self.meshes.buffers(mesh)
+    }
+
+    /// Layout of the camera bind groups: a `mat4x4<f32>` `view_proj` uniform at binding 0,
+    /// visible to the vertex stage. Use it to build pipelines that read
+    /// [`Self::camera3d_bind_group`].
+    pub fn camera_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.camera_bgl
+    }
+
+    /// The bind group holding [`Self::camera3d`]'s `view_proj`, updated at the start of each
+    /// frame. Also on [`CustomPass::camera3d_bind_group`].
+    pub fn camera3d_bind_group(&self) -> &wgpu::BindGroup {
+        &self.camera3d_bg
     }
 
     /// Replace the vertices of a mesh made by [`Graphics::create_mesh`], for meshes that deform
@@ -1207,6 +1233,40 @@ impl Graphics {
         }
     }
 
+    /// Flush what the painter has queued, then run `f` on the painter's target right away;
+    /// see [`Frame::custom`].
+    pub(crate) fn custom_now(&mut self, frame: &mut Frame, f: impl FnOnce(&mut CustomPass<'_>)) {
+        self.flush_into(frame);
+        let Some(encoder) = frame.encoder.as_mut() else {
+            return;
+        };
+        let target = frame.canvas.as_ref().unwrap_or(&frame.view);
+        let (color, resolve) = match self.msaa_view.as_ref() {
+            Some(msaa) => (msaa, Some(target)),
+            None => (target, None),
+        };
+        let size = frame.canvas.as_ref().map_or(
+            [self.surface_config.width, self.surface_config.height],
+            |_| frame.canvas_size,
+        );
+        f(&mut CustomPass {
+            device: &self.device,
+            queue: &self.queue,
+            encoder,
+            targets: Targets {
+                color,
+                resolve,
+                depth: self.depth_view.as_ref(),
+            },
+            format: self.surface_format(),
+            sample_count: self.sample_count,
+            depth_format: self.depth_format,
+            size,
+            indexed: frame.indexed,
+            camera3d: &self.camera3d_bg,
+        });
+    }
+
     /// Whether a flush would draw anything: something is queued with a painter or mesh call.
     fn has_queued_draws(&self) -> bool {
         #[cfg(feature = "vector")]
@@ -1326,6 +1386,7 @@ impl Graphics {
                     depth_format: self.depth_format,
                     size,
                     indexed: frame.indexed,
+                    camera3d: &self.camera3d_bg,
                 });
             }
             self.sprites
