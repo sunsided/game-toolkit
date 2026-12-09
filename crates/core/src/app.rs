@@ -389,18 +389,15 @@ impl<G: Game> AppRunner<G> {
         ctx.window.request_redraw();
         #[cfg(target_arch = "wasm32")]
         let canvas_watch = {
-            #[cfg(feature = "audio")]
-            let watch = crate::web::CanvasWatch::new(
+            crate::web::CanvasWatch::new(
                 &ctx.window,
+                #[cfg(feature = "audio")]
                 ctx.audio
                     .as_ref()
                     .map(game_toolkit_audio::Audio::detach_handle),
-            );
-            #[cfg(not(feature = "audio"))]
-            let watch = crate::web::CanvasWatch::new(&ctx.window);
-            watch
-                .inspect_err(|e| log::warn!("not watching the canvas for detach: {e:?}"))
-                .ok()
+            )
+            .inspect_err(|e| log::warn!("not watching the canvas for detach: {e:?}"))
+            .ok()
         };
         self.state = Some(RunState {
             ctx,
