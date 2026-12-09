@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `DeviceHook` in `game_toolkit::prelude`, so a crate that hands out a ready-made
+  `AppConfig::device_hook` can name its type without depending on `game-toolkit-gfx` (#125).
+
 ## [0.12.0] - 2026-12-09
 
 ### Added
