@@ -15,12 +15,13 @@ use crate::config::{self, GraphicsConfig};
 use crate::custom::CustomPass;
 use crate::frame::Frame;
 use crate::hdr::{HDR_FORMAT, Hdr, Tonemap};
-use crate::lights::{Lights, SceneUniform};
+use crate::lights::{Lights, SceneUniform, ShadowViews};
 use crate::mesh::{
     MeshBatcher, MeshBinds, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshRegistry, MeshVertex,
 };
 use crate::post::{self, PostChain, PostEffect, PostEffectId, PostStage, StageRun};
 use crate::primitives::PrimitiveBatcher;
+use crate::shadow::ShadowMaps;
 use crate::shapes::ShapeBatcher;
 use crate::sprite::SpriteBatcher;
 use crate::target::Targets;
@@ -65,6 +66,8 @@ pub struct Graphics {
     scene_buf: wgpu::Buffer,
     scene_bgl: wgpu::BindGroupLayout,
     scene_bg: wgpu::BindGroup,
+    /// Shadow maps of the lights, read through `scene_bg`.
+    shadows: ShadowMaps,
     /// The HDR scene target, when `GraphicsConfig::hdr` asked for it and the adapter can.
     hdr: Option<Hdr>,
     /// Exposure and bloom of the HDR scene; no effect unless [`Self::hdr_active`].
@@ -322,27 +325,28 @@ impl Graphics {
             contents: bytemuck::bytes_of(&SceneUniform::new(&lights, camera3d.eye, 0.0)),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        let [d, c0, c1, sampler] = ShadowMaps::layout_entries();
         let scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene.bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                d,
+                c0,
+                c1,
+                sampler,
+            ],
         });
-        let scene_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("scene.bg"),
-            layout: &scene_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: scene_buf.as_entire_binding(),
-            }],
-        });
+        let shadows = ShadowMaps::new(&device);
+        let scene_bg = shadows.bind_group(&device, &scene_bgl, &scene_buf);
 
         let sample_count = msaa_samples.max(1);
         let textures = TextureRegistry::new(&device, &queue);
@@ -433,6 +437,7 @@ impl Graphics {
             scene_buf,
             scene_bgl,
             scene_bg,
+            shadows,
             meshes,
             mesh_batcher,
             hdr,
@@ -1088,6 +1093,15 @@ impl Graphics {
                 self.start.elapsed().as_secs_f32(),
             )),
         );
+        let views = ShadowViews::new(&self.lights);
+        if self
+            .shadows
+            .prepare(&self.device, &self.queue, &self.camera_bgl, &views)
+        {
+            self.scene_bg = self
+                .shadows
+                .bind_group(&self.device, &self.scene_bgl, &self.scene_buf);
+        }
 
         let surface_texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
@@ -1123,6 +1137,7 @@ impl Graphics {
             clear_color: self.clear_color,
             flushed: false,
             scene_open: self.hdr.is_some() && !self.is_indexed(),
+            shadows_drawn: false,
             composited: false,
             indexed: self.is_indexed(),
         })
@@ -1478,6 +1493,19 @@ impl Graphics {
                 timestamp_writes: None,
                 multiview_mask: None,
             });
+        }
+
+        // Shadow maps first, from the meshes of the frame's first flush that has any: later
+        // meshes still receive shadows but cast none.
+        if !frame.shadows_drawn && !self.mesh_batcher.is_empty() {
+            frame.shadows_drawn = true;
+            self.mesh_batcher.draw_shadows(
+                &self.device,
+                &self.queue,
+                &self.meshes,
+                &mut encoder,
+                self.shadows.passes(),
+            );
         }
 
         // 3D meshes draw first, depth-tested, so the 2D layers (which do not write depth)

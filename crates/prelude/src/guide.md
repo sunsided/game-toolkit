@@ -371,13 +371,21 @@ in a custom pass). For a long-lived renderer, `frame.custom(&mut ctx.gfx, |pass|
 away with a borrowing closure, on top of what painters drew so far.
 
 Lighting: `ctx.gfx.lights` (`Lights`) holds `ambient` + `ambient_intensity`, an optional
-`directional: DirectionalLight { direction, color, intensity }`, up to `MAX_POINT_LIGHTS` (8)
-`points: Vec<PointLight { position, color, intensity, range }>` and an optional
+`directional: DirectionalLight { direction, color, intensity, shadow }`, up to
+`MAX_POINT_LIGHTS` (8) `points: Vec<PointLight { position, color, intensity, range, shadow }>`
+and an optional
 `fog: Fog { color, density, height: Option<HeightFog { base, falloff, density }> }`. The default
 is the classic look: a white light from the upper right plus 25% ambient, no fog. Your own
 shaders get the same lighting by prepending `SCENE_WGSL` and binding
 `ctx.gfx.scene_bind_group()` at group 1: `scene_light(world, normal)` and
 `scene_fog(world, color)`.
+
+Shadows: `shadow: Some(DirectionalShadow { center, radius })` on the directional light
+shadows meshes inside that ball (smaller is sharper; follow the player with `center`), and
+`shadow: Some(PointShadow::default())` (or `PointShadow { near }`) on up to
+`MAX_POINT_SHADOWS` (2) point lights shadows within their `range`. Every mesh drawn with
+`p.mesh` casts and receives; meshes of the frame's first painter that draws any cast, later
+ones only receive. `scene_light` in your own shaders includes them.
 
 HDR: `AppConfig::hdr: true` draws meshes into a floating-point target, so lights may be
 brighter than white (`intensity` above 1), then blooms the bright parts and tonemaps it (ACES)
