@@ -15,6 +15,8 @@ Built on `wgpu`, `winit` 0.30, `kira`, `glyphon` (cosmic-text), `image`, and `by
 with optional `egui` tooling overlays, Aseprite asset loading and [synthie] chiptune music
 and effects.
 
+![The 20_lit_scene example: standing stones in wind-blown grass, lit by a warm and a cool point light with bloom](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/20_lit_scene.png)
+
 The **[guide](https://docs.rs/game-toolkit/latest/game_toolkit/guide/)** covers the whole API on
 one page: the game loop, `Context`, drawing and draw order, input, audio, configuration,
 features, assets and the web build.
@@ -178,6 +180,17 @@ Built on game-toolkit, published separately:
 ## Examples
 
 Run any example with `cargo run -p <package>`.
+
+| | | |
+|---|---|---|
+| [![Sprites drawn plain, spinning, tinted and mirrored](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/02_sprite.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/02_sprite) | [![SDF shapes, gradients and lines](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/03_primitives.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/03_primitives) | [![An instanced atlas tilemap](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/05_tilemap.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/05_tilemap) |
+| `02_sprite` | `03_primitives` | `05_tilemap` |
+| [![Depth-tested 3D cubes with a 2D HUD](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/07_3d.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/07_3d) | [![Particles driven by the sillyecs ECS](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/11_ecs.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/11_ecs) | [![Vector shapes drawn with vello](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/12_vector.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/12_vector) |
+| `07_3d` | `11_ecs` | `12_vector` |
+| [![A CPU-rendered plasma uploaded every frame](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/14_framebuffer.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/14_framebuffer) | [![Game of Life on a GPU compute kernel](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/16_compute.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/16_compute) | [![A 320 x 180 pixel-art scene scaled to the window](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/17_virtual_resolution.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/17_virtual_resolution) |
+| `14_framebuffer` | `16_compute` | `17_virtual_resolution` |
+| [![The CRT post-processing filter](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/18_post.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/18_post) | [![Indexed colour with dithering and palette cycling](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/19_palette.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/19_palette) | [![An egui inspector overlay](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/06_egui.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/06_egui) |
+| `18_post` | `19_palette` | `06_egui` |
 
 | Run | Package | Shows |
 |-----|---------|-------|
