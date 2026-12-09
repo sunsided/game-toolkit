@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `CustomPass::view`, `CustomPass::resolve_target` and `CustomPass::depth_view` are public
+  fields as well as methods, so a pass can hold a target view while it records into
+  `CustomPass::encoder` without cloning the view first (#126).
+
 ## [0.12.0] - 2026-12-09
 
 ### Added
