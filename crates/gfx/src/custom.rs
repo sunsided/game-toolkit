@@ -66,7 +66,8 @@ pub struct CustomPass<'a> {
 }
 
 impl<'a> CustomPass<'a> {
-    /// A render pass onto the painter's target that keeps what is already there (the clear
+    /// A render pass onto the pass's target (the HDR scene while it is open, see
+    /// [`Self::format`], else the painter's target) that keeps what is already there (the clear
     /// colour and lower layers), with the MSAA resolve and depth attachment the painter uses.
     pub fn begin_render_pass(&mut self, label: &str) -> wgpu::RenderPass<'_> {
         self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -95,7 +96,8 @@ impl<'a> CustomPass<'a> {
         self.targets.depth
     }
 
-    /// The target's colour format (always sRGB; see `Graphics::surface_format`).
+    /// The target's colour format: `HDR_FORMAT` for a `Frame::custom` pass into the open HDR
+    /// scene, else sRGB (see `Graphics::surface_format`).
     pub fn format(&self) -> wgpu::TextureFormat {
         self.format
     }

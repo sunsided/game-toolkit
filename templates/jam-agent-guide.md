@@ -393,6 +393,24 @@ shaders get the same lighting by prepending `SCENE_WGSL` and binding
 `ctx.gfx.scene_bind_group()` at group 1: `scene_light(world, normal)` and
 `scene_fog(world, color)`.
 
+Materials: your own WGSL for toolkit meshes, lit and fogged like the rest:
+
+```rust
+let grass = ctx.gfx.create_material(
+    &MaterialDesc::new("grass", GRASS_WGSL).with_blend(MaterialBlend::AlphaToCoverage),
+);
+p.mesh_ex(mesh, MeshInstance::new(model, color).with_params([phase, 0.0, 0.0, 0.0]), grass);
+```
+
+The source defines `@fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32>` (linear colour;
+`in` has `normal`, `color`, `world`, `uv`, `data`, `params`) and may define
+`@vertex fn vs_main(in: MeshVertexIn) -> VsOut` to move `in.pos` before `return
+mesh_vertex(in);` (wind: time is `scene.eye_time.w`). `scene_light`, `scene_fog`, `camera` and
+`srgb_to_linear` are in scope (`MATERIAL_WGSL` shows all of it). Blends: `Opaque` (default),
+`AlphaToCoverage` (cut-outs with smooth MSAA edges; needs `msaa_samples` > 1, else `discard`)
+and `Transparent` (drawn after the rest, farthest first, without depth writes). Only opaque
+materials cast shadows by default (`.with_casts_shadows(..)`), through their own `vs_main`.
+
 Shadows: `shadow: Some(DirectionalShadow { center, radius })` on the directional light
 shadows meshes inside that ball (smaller is sharper; follow the player with `center`), and
 `shadow: Some(PointShadow::default())` (or `PointShadow { near }`) on up to

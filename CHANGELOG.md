@@ -40,6 +40,14 @@ All notable changes to this project are documented here. The format is based on
   and `Fog` with optional `HeightFog` (ground mist integrated along the view ray). The default
   matches the old fixed light exactly. `SCENE_WGSL`, `Graphics::scene_bind_group(_layout)` and
   `CustomPass::scene_bind_group` give your own shaders the same `scene_light` and `scene_fog`.
+- Mesh materials (closes #110): `Graphics::create_material(&MaterialDesc)` compiles your own
+  WGSL fragment stage, and optionally vertex stage, for toolkit meshes, with the vertex layout,
+  camera, scene lights, fog and shadows in scope (`MATERIAL_WGSL`). `Painter::mesh_ex` /
+  `Graphics::draw_mesh_with` draw with one. `MaterialBlend::AlphaToCoverage` gives cut-outs
+  smooth MSAA edges; `MaterialBlend::Transparent` instances draw after the opaque ones,
+  farthest first, without depth writes. Materials cast shadows through their own vertex
+  stage, so wind-bent geometry shadows where it is drawn. `20_lit_scene` adds wind-blown grass
+  and glowing lamp glass.
 - Shadows for the 3D path (part of #110): `DirectionalLight::shadow` (`DirectionalShadow`: an
   orthographic 2048² depth map over a ball you place) and `PointLight::shadow` (`PointShadow`:
   a 512² depth cube out to the light's `range`, for up to `MAX_POINT_SHADOWS` lights). Meshes

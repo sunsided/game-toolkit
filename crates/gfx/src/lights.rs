@@ -43,7 +43,7 @@ pub struct DirectionalShadow {
     pub radius: f32,
 }
 
-/// A light at a point, shining in all directions, e.g. a candle or a lamp.
+/// A light at a point, shining in all directions, e.g. a torch or a lamp.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PointLight {
     pub position: [f32; 3],

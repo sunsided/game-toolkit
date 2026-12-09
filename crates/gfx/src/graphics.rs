@@ -16,9 +16,10 @@ use crate::custom::CustomPass;
 use crate::frame::Frame;
 use crate::hdr::{HDR_FORMAT, Hdr, Tonemap};
 use crate::lights::{Lights, SceneUniform, ShadowViews};
-use crate::mesh::{
-    MeshBatcher, MeshBinds, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshRegistry, MeshVertex,
+use crate::material::{
+    MaterialDesc, MaterialId, MeshBatcher, MeshBinds, PipelineSetup, ShadowBinds,
 };
+use crate::mesh::{MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshRegistry, MeshVertex};
 use crate::post::{self, PostChain, PostEffect, PostEffectId, PostStage, StageRun};
 use crate::primitives::PrimitiveBatcher;
 use crate::shadow::ShadowMaps;
@@ -68,6 +69,11 @@ pub struct Graphics {
     scene_bg: wgpu::BindGroup,
     /// Shadow maps of the lights, read through `scene_bg`.
     shadows: ShadowMaps,
+    /// The scene uniform alone, for the shadow passes' vertex stages.
+    scene_uniform_bgl: wgpu::BindGroupLayout,
+    scene_uniform_bg: wgpu::BindGroup,
+    /// The colour formats meshes draw into; materials get a pipeline for each.
+    mesh_formats: Vec<wgpu::TextureFormat>,
     /// The HDR scene target, when `GraphicsConfig::hdr` asked for it and the adapter can.
     hdr: Option<Hdr>,
     /// Exposure and bloom of the HDR scene; no effect unless [`Self::hdr_active`].
@@ -347,6 +353,27 @@ impl Graphics {
         });
         let shadows = ShadowMaps::new(&device);
         let scene_bg = shadows.bind_group(&device, &scene_bgl, &scene_buf);
+        let scene_uniform_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("scene.uniform.bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let scene_uniform_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("scene.uniform.bg"),
+            layout: &scene_uniform_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: scene_buf.as_entire_binding(),
+            }],
+        });
 
         let sample_count = msaa_samples.max(1);
         let textures = TextureRegistry::new(&device, &queue);
@@ -393,11 +420,14 @@ impl Graphics {
             .collect();
         let mesh_batcher = MeshBatcher::new(
             &device,
-            &mesh_formats,
-            &camera_bgl,
-            &scene_bgl,
-            sample_count,
-            depth_format,
+            &PipelineSetup {
+                formats: &mesh_formats,
+                camera_bgl: &camera_bgl,
+                scene_bgl: &scene_bgl,
+                scene_uniform_bgl: &scene_uniform_bgl,
+                sample_count,
+                depth_format,
+            },
         );
         // `camera_bgl` moves into `Self` below; everything that needs it is built by now.
         #[cfg(feature = "vector")]
@@ -437,7 +467,10 @@ impl Graphics {
             scene_buf,
             scene_bgl,
             scene_bg,
+            scene_uniform_bgl,
+            scene_uniform_bg,
             shadows,
+            mesh_formats,
             meshes,
             mesh_batcher,
             hdr,
@@ -1027,14 +1060,16 @@ impl Graphics {
     }
 
     /// Layout of [`Self::scene_bind_group`]: the `Scene` uniform of
-    /// [`SCENE_WGSL`](crate::SCENE_WGSL) at binding 0, visible to vertex and fragment stages.
+    /// [`SCENE_WGSL`](crate::SCENE_WGSL) at binding 0, visible to vertex and fragment stages,
+    /// and the shadow maps with their comparison sampler at bindings 1 to 4.
     pub fn scene_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.scene_bgl
     }
 
     /// The bind group holding [`Self::lights`] and the camera eye, updated at the start of
     /// each frame; bind it at group 1 for [`SCENE_WGSL`](crate::SCENE_WGSL). Also on
-    /// [`CustomPass::scene_bind_group`].
+    /// [`CustomPass::scene_bind_group`]. Fetch it each frame rather than keeping a clone: it
+    /// is rebuilt when shadow maps are first allocated or change size.
     pub fn scene_bind_group(&self) -> &wgpu::BindGroup {
         &self.scene_bg
     }
@@ -1050,7 +1085,29 @@ impl Graphics {
     /// Queue one instance of `mesh` for this frame. Meshes render before the 2D layers, so
     /// 2D sprites, primitives and text draw on top of them.
     pub fn draw_mesh(&mut self, mesh: MeshId, instance: MeshInstance) {
-        self.mesh_batcher.push(mesh, instance);
+        self.mesh_batcher.push(MaterialId::DEFAULT, mesh, instance);
+    }
+
+    /// Queue one instance of `mesh` drawn with `material`; see [`Self::draw_mesh`].
+    pub fn draw_mesh_with(&mut self, mesh: MeshId, instance: MeshInstance, material: MaterialId) {
+        self.mesh_batcher.push(material, mesh, instance);
+    }
+
+    /// Compile a mesh material from your own WGSL (see [`MaterialDesc`]) for
+    /// [`Painter::mesh_ex`](crate::Painter::mesh_ex). It gets a pipeline for every target
+    /// meshes draw into (and the HDR scene) and, if it casts shadows, one for the shadow
+    /// maps. Invalid WGSL panics natively with the compiler's message and is reported as a
+    /// device error on the web, like any wgpu validation error.
+    pub fn create_material(&mut self, desc: &MaterialDesc<'_>) -> MaterialId {
+        let setup = PipelineSetup {
+            formats: &self.mesh_formats,
+            camera_bgl: &self.camera_bgl,
+            scene_bgl: &self.scene_bgl,
+            scene_uniform_bgl: &self.scene_uniform_bgl,
+            sample_count: self.sample_count,
+            depth_format: self.depth_format,
+        };
+        self.mesh_batcher.add_material(&self.device, &setup, desc)
     }
 
     /// Save a PNG of the next presented frame to `path`. The read-back stalls that frame, so
@@ -1504,7 +1561,11 @@ impl Graphics {
                 &self.queue,
                 &self.meshes,
                 &mut encoder,
-                self.shadows.passes(),
+                ShadowBinds {
+                    passes: self.shadows.passes(),
+                    scene: &self.scene_uniform_bg,
+                    eye: self.camera3d.eye,
+                },
             );
         }
 
@@ -1527,6 +1588,7 @@ impl Graphics {
                 format: scene_format,
                 camera: &self.camera3d_bg,
                 scene: &self.scene_bg,
+                eye: self.camera3d.eye,
             },
         );
 
