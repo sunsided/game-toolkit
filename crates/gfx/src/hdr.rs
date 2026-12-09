@@ -339,6 +339,7 @@ impl Views {
                     format: HDR_FORMAT,
                     usage,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
@@ -365,6 +366,7 @@ impl Views {
             format: HDR_FORMAT,
             usage: sampled | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let scene = scene_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let mut levels = Vec::new();
