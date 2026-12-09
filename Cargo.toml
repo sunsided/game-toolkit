@@ -89,14 +89,14 @@ image       = { version = "0.25", default-features = false, features = ["png"] }
 png         = "0.18"
 kira        = "0.12"
 glyphon     = "0.12"
-notify      = "8"
+notify      = "9"
 gilrs       = "0.11"
 # `default_fonts` stopped being a default feature in egui 0.37; without it no text renders.
-egui        = { version = "0.37", features = ["default_fonts"] }
-egui-wgpu   = "0.37"
+egui        = { version = "0.38", features = ["default_fonts"] }
+egui-wgpu   = "0.38"
 # Defaults off here so members can choose per target: the default `clipboard` feature pulls
 # arboard, which has no web backend (crates/ui turns defaults back on natively).
-egui-winit  = { version = "0.37", default-features = false }
+egui-winit  = { version = "0.38", default-features = false }
 ah-asefile  = "0.4"
 serde       = { version = "1", features = ["derive"] }
 serde_json  = "1"
@@ -105,8 +105,7 @@ clap        = { version = "4", features = ["derive"] }
 etagere     = "0.3"
 sillyecs     = "0.2.1"
 sillyecs-build = "0.2.1"
-tracing      = "0.1"
-vello        = "0.11"
+vello        = "0.12"
 # Web (wasm32) only: browser bindings, promise interop, and an `Instant` that works there.
 wasm-bindgen         = "0.2"
 wasm-bindgen-futures = "0.4"
@@ -116,4 +115,4 @@ web-time             = "1"
 # Pin the wgpu track to our wgpu 30 so the texture types match.
 miniscreenshot-wgpu = { version = "0.3.1", default-features = false, features = ["wgpu-30"] }
 # Synthesis only (no `io`, which would pull cpal and fight kira for the audio device).
-synthie     = { version = "0.8", default-features = false, features = ["std"] }
+synthie     = { version = "0.11", default-features = false, features = ["std"] }
