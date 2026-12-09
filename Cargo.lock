@@ -1137,6 +1137,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ex_20_lit_scene"
+version = "0.11.5"
+dependencies = [
+ "env_logger",
+ "game-toolkit",
+]
+
+[[package]]
 name = "extended"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

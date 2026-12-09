@@ -235,9 +235,12 @@ impl MeshRegistry {
     }
 }
 
-/// The bind groups the mesh pipeline reads.
+/// What the mesh pass binds: the colour format of its targets (picks the pipeline) and the
+/// bind groups.
 #[derive(Copy, Clone)]
 pub(crate) struct MeshBinds<'a> {
+    /// Colour format of the targets drawn into.
+    pub format: wgpu::TextureFormat,
     /// Group 0: the 3D camera.
     pub camera: &'a wgpu::BindGroup,
     /// Group 1: lights and fog.
@@ -245,7 +248,8 @@ pub(crate) struct MeshBinds<'a> {
 }
 
 pub(crate) struct MeshBatcher {
-    pipeline: wgpu::RenderPipeline,
+    /// One pipeline per colour format meshes draw into: the painter's, and the HDR scene's.
+    pipelines: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     instance_vb: wgpu::Buffer,
     capacity: usize,
     pending: Vec<(MeshId, MeshInstance)>,
@@ -254,7 +258,7 @@ pub(crate) struct MeshBatcher {
 impl MeshBatcher {
     pub fn new(
         device: &wgpu::Device,
-        surface_format: wgpu::TextureFormat,
+        formats: &[wgpu::TextureFormat],
         camera_bgl: &wgpu::BindGroupLayout,
         scene_bgl: &wgpu::BindGroupLayout,
         sample_count: u32,
@@ -286,36 +290,38 @@ impl MeshBatcher {
             immediate_size: 0,
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh.pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(MeshVertex::LAYOUT), Some(MeshInstance::LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            // No backface culling: an opaque mesh relies on the depth test to hide its back
-            // faces, which keeps callers from having to match a specific winding order.
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: depth_format.map(crate::target::depth_test),
-            multisample: crate::target::multisample(sample_count),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = |format| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("mesh.pipeline"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(MeshVertex::LAYOUT), Some(MeshInstance::LAYOUT)],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                // No backface culling: an opaque mesh relies on the depth test to hide its back
+                // faces, which keeps callers from having to match a specific winding order.
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: depth_format.map(crate::target::depth_test),
+                multisample: crate::target::multisample(sample_count),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
 
         Self {
-            pipeline,
+            pipelines: formats.iter().map(|&f| (f, pipeline(f))).collect(),
             instance_vb,
             capacity,
             pending: Vec::new(),
@@ -335,9 +341,14 @@ impl MeshBatcher {
         targets: &Targets<'_>,
         binds: MeshBinds<'_>,
     ) {
+        let format = binds.format;
         if self.pending.is_empty() {
             return;
         }
+        let Some(pipeline) = self.pipelines.iter().position(|(f, _)| *f == format) else {
+            log::error!("no mesh pipeline for {format:?}; meshes skipped");
+            return;
+        };
         // Group instances by mesh so each mesh's vertex/index buffers bind once.
         self.pending.sort_by_key(|(id, _)| *id);
         if self.pending.len() > self.capacity {
@@ -360,7 +371,7 @@ impl MeshBatcher {
             timestamp_writes: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(&self.pipelines[pipeline].1);
         pass.set_bind_group(0, binds.camera, &[]);
         pass.set_bind_group(1, binds.scene, &[]);
         pass.set_vertex_buffer(1, self.instance_vb.slice(..));

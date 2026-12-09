@@ -39,6 +39,9 @@ pub struct GraphicsConfig {
     pub depth_format: Option<wgpu::TextureFormat>,
     /// MSAA sample count; `1` disables MSAA.
     pub msaa_samples: u32,
+    /// Draw meshes into a floating-point HDR target with bloom and an ACES tonemap. See
+    /// `AppConfig::hdr`.
+    pub hdr: bool,
     /// Device limits the game needs beyond the toolkit's own. `None` (default) requests only
     /// what the toolkit needs: `Limits::downlevel_defaults()` (`Limits::default()` with the
     /// `vector` feature, `downlevel_webgl2_defaults()` on WebGL2). With `Some(limits)`, each
@@ -92,6 +95,7 @@ impl Default for GraphicsConfig {
             vsync: true,
             depth_format: None,
             msaa_samples: 1,
+            hdr: false,
             required_limits: None,
             required_features: wgpu::Features::empty(),
             preferred_limits: None,
@@ -112,6 +116,7 @@ impl fmt::Debug for GraphicsConfig {
             .field("vsync", &self.vsync)
             .field("depth_format", &self.depth_format)
             .field("msaa_samples", &self.msaa_samples)
+            .field("hdr", &self.hdr)
             .field("required_limits", &self.required_limits)
             .field("required_features", &self.required_features)
             .field("preferred_limits", &self.preferred_limits)

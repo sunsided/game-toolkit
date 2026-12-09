@@ -14,6 +14,9 @@ pub struct Frame {
     pub(crate) canvas_virtual: bool,
     pub clear_color: [f32; 4],
     pub(crate) flushed: bool,
+    /// Whether 3D still draws into the HDR target: until the first 2D content or the end of
+    /// the frame tonemaps it into the painter's target.
+    pub(crate) scene_open: bool,
     /// Whether the canvas has been scaled onto the window this frame.
     pub(crate) composited: bool,
     /// Whether indexed colour was on when the frame began (the canvas holds indices).

@@ -16,6 +16,7 @@ mod frame;
 #[cfg(all(test, feature = "indexed", not(target_arch = "wasm32")))]
 mod gpu_tests;
 mod graphics;
+mod hdr;
 #[cfg(feature = "indexed")]
 mod indexed;
 mod lights;
@@ -54,6 +55,7 @@ pub use custom::CustomPass;
 pub use draw::{RectDraw, SpriteDraw, TextDraw};
 pub use frame::Frame;
 pub use graphics::Graphics;
+pub use hdr::{HDR_FORMAT, Tonemap};
 #[cfg(feature = "indexed")]
 pub use indexed::{
     INDEX_WGSL, IndexedImage, MAX_PALETTE_CYCLES, PALETTE_ROWS, Palette, PaletteCycle,

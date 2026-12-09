@@ -63,6 +63,14 @@ pub struct AppConfig {
     /// MSAA sample count for the surface. `1` (default) disables MSAA; `2`/`4`/`8` enable it
     /// (the value must be supported by the adapter for the surface format).
     pub msaa_samples: u32,
+    /// Draw the 3D scene (meshes, and `Frame::custom` passes before any 2D content) into a
+    /// floating-point target, so lights may be brighter than white, then bloom its bright
+    /// parts and tonemap it (ACES) under the 2D layers. Exposure and bloom are
+    /// `ctx.gfx.tonemap`. Off (default) draws meshes straight into the painter's target.
+    /// Falls back to off with a warning when the adapter can't render, filter and blend
+    /// `Rgba16Float` at `msaa_samples`; `ctx.gfx.hdr_active()` tells. Indexed colour turns it
+    /// off as well.
+    pub hdr: bool,
     /// Let the first finger on a touchscreen act as the mouse: it moves the cursor and
     /// presses, holds and releases [`MouseButton::Left`](game_toolkit_input::MouseButton),
     /// so a game written for the mouse also works on a phone. Off by default; toggle later
@@ -125,6 +133,7 @@ impl AppConfig {
             vsync: self.vsync,
             depth_format: self.depth_format,
             msaa_samples: self.msaa_samples,
+            hdr: self.hdr,
             required_limits: self.required_limits.clone(),
             required_features: self.required_features,
             preferred_limits: self.preferred_limits.clone(),
@@ -155,6 +164,7 @@ impl Default for AppConfig {
             random_seed: crate::Rng::DEFAULT_SEED,
             depth_format: None,
             msaa_samples: 1,
+            hdr: false,
             touch_emulates_mouse: false,
             required_limits: None,
             required_features: wgpu::Features::empty(),

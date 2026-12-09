@@ -63,7 +63,7 @@ task labels                # sync GitHub PR labels with .github/labeler.yml
 ```
 
 PRs are path-labelled (`.github/labeler.yml`); a new crate or top-level area needs an entry there
-and in `task labels`. Examples: `examples/` (`ex_01_window` … `ex_19_palette`, `bouncing_ball`);
+and in `task labels`. Examples: `examples/` (`ex_01_window` … `ex_20_lit_scene`, `bouncing_ball`);
 atlas-packer: `tools/atlas-packer`.
 
 ## Templates
