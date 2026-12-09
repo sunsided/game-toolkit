@@ -95,9 +95,10 @@ pub struct CustomPass<'a> {
     /// # Sampling
     ///
     /// With `AppConfig::msaa_samples == 1` the texture has `TEXTURE_BINDING`. Bind the view as
-    /// `texture_depth_2d` (`TextureSampleType::Depth`) and read it with `textureLoad`, or with
-    /// `textureSample` and a non-filtering sampler. With MSAA the texture is multisampled and
-    /// not bindable; there is no resolved copy.
+    /// `texture_2d<f32>` (`TextureSampleType::Float { filterable: false }`) and read the depth
+    /// from `textureLoad(..).x`. This also works on WebGL2, where naga cannot translate
+    /// `textureLoad` on a `texture_depth_2d`. With MSAA the texture is multisampled and not
+    /// bindable; there is no resolved copy.
     ///
     /// Do not sample it in a pass that also attaches it, as [`Self::begin_render_pass`]
     /// does: wgpu rejects that. Use a compute pass, or a render pass on

@@ -1265,7 +1265,7 @@ fn transparent_meshes_blend_back_to_front() {
     );
 }
 
-/// The single-sample depth buffer binds as `texture_depth_2d` once a pass has written it, the
+/// The single-sample depth buffer binds as `texture_2d<f32>` once a pass has written it, the
 /// way `CustomPass::depth_view` documents it; the multisampled one stays a plain attachment.
 #[test]
 fn single_sample_depth_buffer_is_sampleable() {
@@ -1302,7 +1302,7 @@ fn single_sample_depth_buffer_is_sampleable() {
             binding: 0,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Depth,
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
                 view_dimension: wgpu::TextureViewDimension::D2,
                 multisampled: false,
             },
@@ -1321,9 +1321,9 @@ fn single_sample_depth_buffer_is_sampleable() {
         &device,
         &mut encoder,
         &view,
-        "@group(0) @binding(0) var depth: texture_depth_2d;
+        "@group(0) @binding(0) var depth: texture_2d<f32>;
         @fragment fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-            return vec4<f32>(select(0.0, 1.0, textureLoad(depth, vec2<i32>(p.xy), 0) == 0.25));
+            return vec4<f32>(select(0.0, 1.0, textureLoad(depth, vec2<i32>(p.xy), 0).x == 0.25));
         }",
         Some((&bgl, &bg)),
     );

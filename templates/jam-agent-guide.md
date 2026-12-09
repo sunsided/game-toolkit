@@ -387,8 +387,9 @@ in a custom pass). For a long-lived renderer, `frame.custom(&mut ctx.gfx, |pass|
 away with a borrowing closure, on top of what painters drew so far.
 
 Reading scene depth (SSAO, soft particles, fog from depth, a depth pyramid): with
-`msaa_samples: 1` the depth buffer is bindable. Bind `pass.depth_view` as `texture_depth_2d`
-(`TextureSampleType::Depth`) and `textureLoad` it, in a compute pass or a render pass on
+`msaa_samples: 1` the depth buffer is bindable. Bind `pass.depth_view` as `texture_2d<f32>`
+(`TextureSampleType::Float { filterable: false }`; works on WebGL2 too) and read
+`textureLoad(..).x`, in a compute pass or a render pass on
 `pass.view` with no depth attachment (not `pass.begin_render_pass`, which attaches it). Depth is
 `[0, 1]` (near is 0), cleared to `1.0` once per frame, written by meshes with `Less`; 2D content
 and transparent materials don't write it. With MSAA it is not sampleable. A resize
