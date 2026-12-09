@@ -7,8 +7,8 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
 
-use crate::Game;
 use crate::context::{self, Context, GameEvent, Parts};
+use crate::{Game, Time};
 
 /// Runtime configuration passed to [`run`].
 ///
@@ -403,6 +403,9 @@ impl<G: Game> AppRunner<G> {
                 return;
             }
         };
+        // Start the clock after `G::init`, so a slow init does not show up as the first
+        // frame's `delta` or as a jump in `elapsed`.
+        ctx.time = Time::new();
         ctx.window.request_redraw();
         #[cfg(target_arch = "wasm32")]
         let canvas_watch = {
