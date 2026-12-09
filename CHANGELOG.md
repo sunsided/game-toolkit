@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-09
+
 ### Added
 
 - Default features `audio` and `gamepad` on `game-toolkit` (forwarded through
@@ -687,7 +689,8 @@ the `game-toolkit` umbrella; add one dependency and `use game_toolkit::prelude::
 - Top-level and per-crate `README.md`s, crates.io metadata, and `#![forbid(unsafe_code)]`
   across every crate.
 
-[Unreleased]: https://github.com/sunsided/game-toolkit/compare/v0.11.5...HEAD
+[Unreleased]: https://github.com/sunsided/game-toolkit/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/sunsided/game-toolkit/compare/v0.11.5...v0.12.0
 [0.11.5]: https://github.com/sunsided/game-toolkit/compare/v0.11.4...v0.11.5
 [0.11.4]: https://github.com/sunsided/game-toolkit/compare/v0.11.3...v0.11.4
 [0.11.3]: https://github.com/sunsided/game-toolkit/compare/v0.11.2...v0.11.3
