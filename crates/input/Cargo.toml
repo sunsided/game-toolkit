@@ -10,9 +10,14 @@ description = "Keyboard, mouse and gamepad input for game-toolkit."
 keywords = ["input", "gamepad", "keyboard", "gamedev", "winit"]
 categories = ["game-development"]
 
+[features]
+default = ["gamepad"]
+# Gamepads through gilrs (needs libudev on Linux).
+gamepad = ["dep:gilrs"]
+
 [dependencies]
 winit = { workspace = true }
-gilrs = { workspace = true }
+gilrs = { workspace = true, optional = true }
 log   = { workspace = true }
 
 [lints]

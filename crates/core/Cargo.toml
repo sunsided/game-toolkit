@@ -11,6 +11,11 @@ keywords = ["gamedev", "game-loop", "gamejam", "2d", "3d"]
 categories = ["game-development"]
 
 [features]
+default = ["audio", "gamepad"]
+# Sound through game-toolkit-audio (kira/cpal; needs ALSA and D-Bus on Linux).
+audio = ["dep:game-toolkit-audio"]
+# Gamepads through gilrs (needs libudev on Linux).
+gamepad = ["game-toolkit-input/gamepad"]
 # Indexed-colour canvas (forwards to game-toolkit-gfx).
 indexed = ["game-toolkit-gfx/indexed"]
 
@@ -22,7 +27,7 @@ web-time      = { workspace = true }
 wgpu          = { workspace = true }
 game-toolkit-gfx    = { workspace = true }
 game-toolkit-input  = { workspace = true }
-game-toolkit-audio  = { workspace = true }
+game-toolkit-audio  = { workspace = true, optional = true }
 game-toolkit-assets = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

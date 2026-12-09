@@ -2,8 +2,9 @@
 //!
 //! This is the umbrella entry-point crate. Depend on `game-toolkit` and write
 //! `use game_toolkit::prelude::*;` to pull in the runtime types from the `game-toolkit-*`
-//! crates behind one dependency. Optional features: `ui`, `aseprite`, `ecs`, `synth`,
-//! `vector`, `crt`, `indexed`, `compute`.
+//! crates behind one dependency. Default features: `audio`, `gamepad` (turn them off with
+//! `default-features = false` to drop their system libraries on Linux). Optional features:
+//! `ui`, `aseprite`, `ecs`, `synth`, `vector`, `crt`, `indexed`, `compute`.
 //!
 //! New here? The [`guide`] walks through the whole API on one page.
 
@@ -28,6 +29,7 @@ pub mod prelude {
     pub use winit;
 
     pub use game_toolkit_assets::Assets;
+    #[cfg(feature = "audio")]
     pub use game_toolkit_audio::{
         Audio, AudioError, AudioStream, PlayOptions, SoundHandle, SoundId, StereoStream,
         StreamHandle, kira,
@@ -40,9 +42,9 @@ pub mod prelude {
         PostStage, ScaleFilter, ScaleMode, ShaderEffect, SpriteInstance, TextureId, TextureWrap,
         Tilemap, transform, wgpu,
     };
-    pub use game_toolkit_input::{
-        Axis, Button, Gamepad, GamepadId, Input, Key, MouseButton, PointerMapping, Touch,
-    };
+    #[cfg(feature = "gamepad")]
+    pub use game_toolkit_input::{Axis, Button, Gamepad, GamepadId};
+    pub use game_toolkit_input::{Input, Key, MouseButton, PointerMapping, Touch};
 
     #[cfg(feature = "ui")]
     pub use game_toolkit_ui::{self, Ui, egui};
