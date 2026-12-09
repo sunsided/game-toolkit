@@ -22,13 +22,13 @@
 //!
 //! ```toml
 //! [dependencies]
-//! sillyecs = "0.2"
+//! sillyecs = "0.3"
 //!
 //! [target.'cfg(target_arch = "wasm32")'.dependencies]
-//! sillyecs = { version = "0.2", features = ["wasm"] }
+//! sillyecs = { version = "0.3", features = ["wasm"] }
 //!
 //! [build-dependencies]
-//! sillyecs-build = "0.2"
+//! sillyecs-build = "0.3"
 //! ```
 //!
 //! # Timing

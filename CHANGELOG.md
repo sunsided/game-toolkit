@@ -81,6 +81,8 @@ All notable changes to this project are documented here. The format is based on
 - **Breaking:** `synthie` 0.8 → 0.11 (re-exported by the `synth` feature). `AudioEvent` gained
   the `PitchBend`, `DrumVelocity` and `Vibrato` variants, so exhaustive matches need new arms;
   `ArpParams` lost `notes` and `count`. See synthie's changelog.
+- **Breaking:** `sillyecs` / `sillyecs-build` 0.2 → 0.3. `ChannelQueue` implements sillyecs 0.3's
+  `CommandSender` and `CommandReceiver`, so games using `game-toolkit-ecs` move to sillyecs 0.3 too.
 - egui / egui-wgpu / egui-winit 0.37 → 0.38, vello 0.11 → 0.12, notify 8 → 9.
 - wgpu stays on 30: glyphon, egui-wgpu and vello have no release on wgpu 31 yet.
 
