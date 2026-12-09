@@ -5,7 +5,7 @@
 
 /// Depth-stencil state for the built-in 2D pipelines: compatible with a depth attachment of
 /// `format` but never testing or writing depth, so enabling a depth buffer leaves the 2D
-/// painter's output unchanged. 3D pipelines (issue #2) will use a real depth test instead.
+/// painter's output unchanged. The 3D mesh pipelines use a real depth test instead.
 pub(crate) fn no_write_depth(format: wgpu::TextureFormat) -> wgpu::DepthStencilState {
     wgpu::DepthStencilState {
         format,
