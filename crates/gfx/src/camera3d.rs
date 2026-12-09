@@ -70,25 +70,37 @@ impl Camera3D {
 
 impl Camera for Camera3D {
     fn view_proj(&self) -> Mat4 {
+        // Public fields: keep a zero, negative or non-finite aspect or field of view from
+        // turning the whole projection into NaN.
+        let aspect = if self.aspect.is_finite() && self.aspect > 0.0 {
+            self.aspect
+        } else {
+            1.0
+        };
+        let fov_y = if self.fov_y.is_finite() {
+            self.fov_y.clamp(1e-3, std::f32::consts::PI - 1e-3)
+        } else {
+            std::f32::consts::FRAC_PI_4
+        };
         // How much taller than asked the view gets to keep the design aspect's width.
         let widen = self
             .design_aspect
             .filter(|a| a.is_finite() && *a > 0.0)
-            .map_or(1.0, |a| (a / self.aspect).max(1.0));
+            .map_or(1.0, |a| (a / aspect).max(1.0));
         let [sx, sy] = self.shift;
         let proj = match self.ortho_height {
             Some(h) => {
                 let h = if h.is_finite() { h.max(1e-4) } else { 1e-4 };
                 let hh = h * 0.5 * widen;
-                let hw = hh * self.aspect;
+                let hw = hh * aspect;
                 let (cx, cy) = (sx * hw, sy * hh);
                 ortho(cx - hw, cx + hw, cy - hh, cy + hh, self.near, self.far)
             }
             None => {
-                let half_tan = (self.fov_y * 0.5).tan() * widen;
-                let mut proj = perspective(2.0 * half_tan.atan(), self.aspect, self.near, self.far);
+                let half_tan = (fov_y * 0.5).tan() * widen;
+                let mut proj = perspective(2.0 * half_tan.atan(), aspect, self.near, self.far);
                 // Off-axis: points along (sx, sy) per unit of depth land in the centre.
-                proj[2][0] = sx / (half_tan * self.aspect);
+                proj[2][0] = sx / (half_tan * aspect);
                 proj[2][1] = sy / half_tan;
                 proj
             }
@@ -181,6 +193,32 @@ mod tests {
             cam.ortho_height = Some(h);
             assert!(cam.view_proj().iter().flatten().all(|v| v.is_finite()));
         }
+    }
+
+    #[test]
+    fn bad_aspect_or_fov_keeps_the_projection_finite() {
+        let mut cam = Camera3D::new(2.0);
+        cam.shift = [0.3, 0.2];
+        cam.design_aspect = Some(16.0 / 9.0);
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            cam.aspect = bad;
+            cam.fov_y = 0.8;
+            assert!(
+                cam.view_proj().iter().flatten().all(|v| v.is_finite()),
+                "aspect {bad}"
+            );
+            cam.aspect = 2.0;
+            cam.fov_y = bad;
+            assert!(
+                cam.view_proj().iter().flatten().all(|v| v.is_finite()),
+                "fov {bad}"
+            );
+        }
+        cam.fov_y = 4.0;
+        assert!(
+            cam.view_proj().iter().flatten().all(|v| v.is_finite()),
+            "fov past pi"
+        );
     }
 
     #[test]
