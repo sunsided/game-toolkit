@@ -262,4 +262,9 @@ impl MeshBatcher {
     pub fn clear(&mut self) {
         self.pending.clear();
     }
+
+    /// No instances queued since the last [`Self::clear`].
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
 }

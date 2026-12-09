@@ -48,6 +48,12 @@ pub struct AppConfig {
     /// Web only: `id` of an existing `<canvas>` to render into. `None` (default) appends a new
     /// canvas to `<body>`. Ignored natively.
     pub canvas_id: Option<String>,
+    /// Web only: leave the canvas's size to the page's CSS instead of pinning it to
+    /// `width` x `height` with inline styles, e.g. for a canvas that fills the window with
+    /// `canvas { width: 100vw; height: 100vh; display: block; }`. The toolkit renders at the
+    /// canvas's CSS size times `devicePixelRatio`. Without CSS, a browser canvas is 300 x 150.
+    /// Default `false`.
+    pub web_css_size: bool,
     /// Seed for deterministic runtime RNG (`ctx.rng`).
     pub random_seed: u64,
     /// Depth attachment format. `None` (default) keeps the 2D path depth-less; `Some(fmt)`
@@ -145,6 +151,7 @@ impl Default for AppConfig {
             asset_root: std::path::PathBuf::from("assets"),
             web_preload: None,
             canvas_id: None,
+            web_css_size: false,
             random_seed: crate::Rng::DEFAULT_SEED,
             depth_format: None,
             msaa_samples: 1,
@@ -430,6 +437,11 @@ impl<G: Game> AppRunner<G> {
                     .game
                     .event(&mut state.ctx, &GameEvent::CanvasAttached(attached));
             }
+        }
+        for error in state.ctx.gfx.take_device_errors() {
+            state
+                .game
+                .event(&mut state.ctx, &GameEvent::DeviceError(error));
         }
 
         let delta = match self.config.max_frame_time {

@@ -440,6 +440,11 @@ impl ShapeBatcher {
         self.shapes.clear();
         self.ranges.clear();
     }
+
+    /// Nothing queued since the last [`Self::clear`].
+    pub fn is_empty(&self) -> bool {
+        self.shapes.groups.is_empty()
+    }
 }
 
 #[cfg(test)]

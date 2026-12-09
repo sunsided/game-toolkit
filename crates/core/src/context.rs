@@ -27,6 +27,11 @@ pub enum GameEvent {
     /// (see `Audio::suspend` to keep it paused, e.g. behind a pause menu). Also see
     /// [`Context::canvas_attached`].
     CanvasAttached(bool),
+    /// Web only: the GPU device reported an error nothing caught, e.g. a validation error from
+    /// a custom pass or a surface that couldn't be configured. Also logged with `log::error!`.
+    /// Natively wgpu panics on these instead. See
+    /// [`Graphics::take_device_errors`](game_toolkit_gfx::Graphics::take_device_errors).
+    DeviceError(String),
 }
 
 pub struct Context {
@@ -59,9 +64,11 @@ pub(crate) fn create_window(
     event_loop: &ActiveEventLoop,
     config: &AppConfig,
 ) -> Result<Arc<Window>> {
-    let attrs = Window::default_attributes()
-        .with_title(&config.title)
-        .with_inner_size(winit::dpi::LogicalSize::new(config.width, config.height));
+    let mut attrs = Window::default_attributes().with_title(&config.title);
+    // On the web an inner size becomes inline CSS that overrides the page's own.
+    if !(cfg!(target_arch = "wasm32") && config.web_css_size) {
+        attrs = attrs.with_inner_size(winit::dpi::LogicalSize::new(config.width, config.height));
+    }
     #[cfg(target_arch = "wasm32")]
     let attrs = crate::web::canvas_attributes(attrs, config.canvas_id.as_deref())?;
     Ok(Arc::new(event_loop.create_window(attrs)?))

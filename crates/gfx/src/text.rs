@@ -200,6 +200,11 @@ impl TextSystem {
         &cached.buffer
     }
 
+    /// No text queued since the last prepare.
+    pub fn is_empty(&self) -> bool {
+        self.queued.is_empty()
+    }
+
     /// Record every 2D layer that has queued text, for interleaving with the other batchers.
     pub fn collect_layers(&self, out: &mut BTreeSet<i16>) {
         out.extend(self.queued.iter().filter_map(|q| q.layer));
@@ -291,8 +296,9 @@ impl TextSystem {
         }
     }
 
-    /// End-of-frame housekeeping, after every [`TextSystem::draw_layer`]: evict stale shaped
-    /// buffers and free atlas space held by glyphs no longer drawn.
+    /// Once-per-frame housekeeping, after the frame's last [`TextSystem::draw_layer`] (the
+    /// renderer runs it before the next frame's first prepare): evict stale shaped buffers and
+    /// free atlas space held by glyphs no longer drawn.
     pub fn finish(&mut self) {
         if self.prepared.is_empty() {
             return;
