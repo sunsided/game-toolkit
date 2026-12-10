@@ -204,6 +204,9 @@ p.custom(Layer::BOTTOM, move |pass| {
 });
 ```
 
+For passes set up by hand, `pass.view`, `pass.resolve_target` and `pass.depth_view` are fields
+next to `pass.encoder`, so `record(pass.encoder, pass.view)` borrow-checks.
+
 Draw order: lower layers draw under higher ones. Within one layer, call order holds only for
 draws with the same blend mode and texture, and untextured shapes (`rect`, `line`) sort under
 textured sprites. Filled shapes (`quad*`, `polygon*`, `triangles*`) draw above a layer's

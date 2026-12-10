@@ -51,11 +51,36 @@ impl CustomPasses {
 /// way the painter does (load, store, MSAA resolve, depth). Build the pipeline for it with
 /// [`Self::format`], [`Self::multisample`] and [`Self::depth_stencil`], so it matches the
 /// attachments whatever `AppConfig::msaa_samples` and `depth_format` are.
+///
+/// For passes set up by hand, the target views are public fields next to [`Self::encoder`].
+/// Borrow both at the same time:
+///
+/// ```no_run
+/// use game_toolkit_gfx::{CustomPass, wgpu};
+///
+/// type View = wgpu::TextureView;
+///
+/// fn record(_: &mut wgpu::CommandEncoder, _: &View, _: Option<&View>) {}
+///
+/// fn draw(pass: &mut CustomPass<'_>) {
+///     for _ in 0..2 {
+///         record(pass.encoder, pass.view, pass.depth_view);
+///     }
+/// }
+/// ```
 pub struct CustomPass<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
     pub encoder: &'a mut wgpu::CommandEncoder,
-    pub(crate) targets: Targets<'a>,
+    /// The colour view drawn into: the MSAA texture when multisampling, else the canvas (or
+    /// the window without one). A field, so it can be held while recording into
+    /// [`Self::encoder`]; same as [`Self::view()`].
+    pub view: &'a wgpu::TextureView,
+    /// `Some(view)` when multisampling: the MSAA colour resolves into it. Same as
+    /// [`Self::resolve_target()`].
+    pub resolve_target: Option<&'a wgpu::TextureView>,
+    /// The depth view, when `AppConfig::depth_format` is set. Same as [`Self::depth_view()`].
+    pub depth_view: Option<&'a wgpu::TextureView>,
     pub(crate) format: wgpu::TextureFormat,
     pub(crate) sample_count: u32,
     pub(crate) depth_format: Option<wgpu::TextureFormat>,
@@ -72,8 +97,8 @@ impl<'a> CustomPass<'a> {
     pub fn begin_render_pass(&mut self, label: &str) -> wgpu::RenderPass<'_> {
         self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),
-            color_attachments: &[Some(self.targets.color_attachment(wgpu::LoadOp::Load))],
-            depth_stencil_attachment: self.targets.depth_attachment(wgpu::LoadOp::Load),
+            color_attachments: &[Some(self.targets().color_attachment(wgpu::LoadOp::Load))],
+            depth_stencil_attachment: self.targets().depth_attachment(wgpu::LoadOp::Load),
             occlusion_query_set: None,
             timestamp_writes: None,
             multiview_mask: None,
@@ -83,17 +108,17 @@ impl<'a> CustomPass<'a> {
     /// The colour view drawn into: the MSAA texture when multisampling, else the canvas (or
     /// the window without one). For passes set up by hand; see [`Self::resolve_target`].
     pub fn view(&self) -> &wgpu::TextureView {
-        self.targets.color
+        self.view
     }
 
     /// `Some(view)` when multisampling: the MSAA colour resolves into it.
     pub fn resolve_target(&self) -> Option<&wgpu::TextureView> {
-        self.targets.resolve
+        self.resolve_target
     }
 
     /// The depth view, when `AppConfig::depth_format` is set.
     pub fn depth_view(&self) -> Option<&wgpu::TextureView> {
-        self.targets.depth
+        self.depth_view
     }
 
     /// The target's colour format: `HDR_FORMAT` for a `Frame::custom` pass into the open HDR
@@ -128,6 +153,15 @@ impl<'a> CustomPass<'a> {
     /// for shaders lit like the toolkit's meshes; see `SCENE_WGSL`.
     pub fn scene_bind_group(&self) -> &wgpu::BindGroup {
         self.scene
+    }
+
+    /// The views as the painter's [`Targets`], to build attachments from.
+    fn targets(&self) -> Targets<'a> {
+        Targets {
+            color: self.view,
+            resolve: self.resolve_target,
+            depth: self.depth_view,
+        }
     }
 
     /// Size of the target in pixels: the virtual resolution, else the window's size.
