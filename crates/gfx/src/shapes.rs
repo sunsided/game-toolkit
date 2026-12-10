@@ -139,11 +139,17 @@ fn reject(msg: std::fmt::Arguments<'_>) {
 /// Each drawn group with its range into the combined index buffer, in [`ShapeKey`] order.
 type GroupRanges = Vec<(ShapeKey, Range<u32>)>;
 
+/// Consecutive [`ShapeBuffer::clear`]s a group may stay empty before it is dropped. A frame
+/// can flush (and clear) several times, so one empty clear does not mean the key went idle.
+const IDLE_CLEARS: u8 = 8;
+
 /// One group's triangles: vertices plus indices local to this group's vertex list.
 #[derive(Default)]
 struct GroupGeometry {
     vertices: Vec<ShapeVertex>,
     indices: Vec<u32>,
+    /// Consecutive clears this group was already empty at; see [`IDLE_CLEARS`].
+    idle: u8,
 }
 
 impl GroupGeometry {
@@ -266,13 +272,19 @@ impl ShapeBuffer {
     }
 
     /// Empty every group but keep its allocations for the next frame. Groups that stayed
-    /// empty for a whole frame are removed, so keys no longer drawn do not pile up.
+    /// empty for [`IDLE_CLEARS`] clears in a row are removed, so keys no longer drawn do not
+    /// pile up.
     fn clear(&mut self) {
-        self.groups.retain(|_, geo| !geo.is_empty());
-        for geo in self.groups.values_mut() {
+        self.groups.retain(|_, geo| {
+            geo.idle = if geo.is_empty() {
+                geo.idle.saturating_add(1)
+            } else {
+                0
+            };
             geo.vertices.clear();
             geo.indices.clear();
-        }
+            geo.idle < IDLE_CLEARS
+        });
     }
 }
 
@@ -683,8 +695,15 @@ mod tests {
         assert_eq!(layers(&ranges), [(1, 0..3)]);
         assert_eq!((v.len(), i), (3, vec![0, 1, 2]));
 
+        // A later flush of the same frame with no shapes keeps both allocations.
         buf.clear();
-        assert_eq!(buf.groups.len(), 1);
+        buf.clear();
+        assert_eq!(buf.groups.len(), 2);
+
+        for _ in 0..IDLE_CLEARS {
+            buf.clear();
+        }
+        assert!(buf.groups.is_empty());
     }
 
     #[test]
