@@ -85,9 +85,15 @@ pub struct GraphicsConfig {
     /// game, not the toolkit, accepts wgpu's terms for these features. Without the token, wgpu
     /// refuses required experimental features, and the toolkit drops preferred ones.
     ///
-    /// When `EXPERIMENTAL_MESH_SHADER` is required or preferred and the adapter has it, the
-    /// mesh-shader limits (`max_task_workgroups_per_dimension`, `max_mesh_output_vertices`, ...)
-    /// follow the adapter, because every `Limits` preset sets them to 0.
+    /// Every `Limits` preset sets the limits of these features to 0, so when one is required or
+    /// preferred and the adapter has it, its limits follow the adapter:
+    /// - `EXPERIMENTAL_MESH_SHADER`: the mesh-shader limits (`max_task_workgroups_per_dimension`,
+    ///   `max_mesh_output_vertices`, ...).
+    /// - `EXPERIMENTAL_RAY_QUERY` or `EXPERIMENTAL_RAY_TRACING_PIPELINES`: the
+    ///   acceleration-structure limits (`max_tlas_instance_count`, `max_blas_primitive_count`,
+    ///   `max_acceleration_structures_per_shader_stage`, ...).
+    /// - `EXPERIMENTAL_RAY_TRACING_PIPELINES`: `max_ray_dispatch_count` and
+    ///   `max_ray_recursion_depth`.
     pub experimental_features: wgpu::ExperimentalFeatures,
     /// Last look at the device request before it is sent; see [`DeviceHook`].
     pub device_hook: Option<DeviceHook>,
@@ -227,8 +233,8 @@ pub(crate) fn toolkit_limits(backend: wgpu::Backend) -> wgpu::Limits {
 /// prefers `Limits::default()` (the WebGPU guarantees). Preferred limits and features are
 /// clamped to the adapter, so they never make the request fail; required ones are added as
 /// asked when `with_required` is set. Preferred experimental features need
-/// [`GraphicsConfig::experimental_features`], and with mesh shaders granted the mesh-shader
-/// limits follow the adapter.
+/// [`GraphicsConfig::experimental_features`], and with mesh shaders or ray tracing granted
+/// their limits follow the adapter.
 pub(crate) fn merged_requirements(
     config: &GraphicsConfig,
     backend: wgpu::Backend,
@@ -258,12 +264,44 @@ pub(crate) fn merged_requirements(
         features |= config.required_features;
     }
 
-    let mesh = wgpu::Features::EXPERIMENTAL_MESH_SHADER;
-    if features.contains(mesh) && adapter_features.contains(mesh) {
+    (
+        with_experimental_limits(limits, features & adapter_features, adapter_limits),
+        features,
+    )
+}
+
+/// Raise the limits of the granted experimental features to the adapter's values. Every
+/// `Limits` preset sets them to 0, so without this a mesh pipeline or an acceleration structure
+/// fails even with its feature on. `granted` holds the features both requested and offered.
+fn with_experimental_limits(
+    mut limits: wgpu::Limits,
+    granted: wgpu::Features,
+    adapter_limits: &wgpu::Limits,
+) -> wgpu::Limits {
+    let ray_query = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+    let ray_pipelines = wgpu::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES;
+
+    if granted.contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER) {
         limits = with_mesh_shader_limits(limits, adapter_limits);
     }
 
-    (limits, features)
+    if granted.intersects(ray_query | ray_pipelines) {
+        let structures = limits
+            .clone()
+            .using_acceleration_structure_values(adapter_limits.clone());
+        limits = limits.or_better_values_from(&structures);
+    }
+
+    if granted.contains(ray_pipelines) {
+        let rays = wgpu::Limits {
+            max_ray_dispatch_count: adapter_limits.max_ray_dispatch_count,
+            max_ray_recursion_depth: adapter_limits.max_ray_recursion_depth,
+            ..limits.clone()
+        };
+        limits = limits.or_better_values_from(&rays);
+    }
+
+    limits
 }
 
 /// Raise the mesh-shader limits in `limits` to the adapter's values. Every `Limits` preset
@@ -419,6 +457,86 @@ mod tests {
     fn mesh_adapter() -> (wgpu::Limits, wgpu::Features) {
         let limits = wgpu::Limits::default().using_recommended_minimum_mesh_shader_values();
         (limits, wgpu::Features::EXPERIMENTAL_MESH_SHADER)
+    }
+
+    /// An adapter with ray queries and ray-tracing pipelines and non-zero limits for both.
+    fn ray_adapter() -> (wgpu::Limits, wgpu::Features) {
+        let limits = wgpu::Limits {
+            max_ray_dispatch_count: 1 << 30,
+            max_ray_recursion_depth: 31,
+            ..wgpu::Limits::default().using_acceleration_structure_values(wgpu::Limits {
+                max_blas_primitive_count: 1 << 28,
+                max_blas_geometry_count: 1 << 24,
+                max_tlas_instance_count: 1 << 24,
+                max_acceleration_structures_per_shader_stage: 16,
+                max_buffers_and_acceleration_structures_per_shader_stage: 44,
+                ..wgpu::Limits::default()
+            })
+        };
+        let features = wgpu::Features::EXPERIMENTAL_RAY_QUERY
+            | wgpu::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES;
+        (limits, features)
+    }
+
+    /// Ray queries raise the acceleration-structure limits, ray-tracing pipelines also the
+    /// ray limits, and a higher value the game required stays.
+    #[test]
+    fn granted_ray_tracing_follows_the_adapter_limits() {
+        let (adapter, adapter_features) = ray_adapter();
+        let required = |features| GraphicsConfig {
+            required_features: features,
+            required_limits: Some(wgpu::Limits {
+                max_tlas_instance_count: 1 << 25,
+                ..wgpu::Limits::downlevel_defaults()
+            }),
+            ..Default::default()
+        };
+        let merge = |config: &GraphicsConfig| {
+            merged_requirements(
+                config,
+                wgpu::Backend::Vulkan,
+                &adapter,
+                adapter_features,
+                true,
+            )
+            .0
+        };
+
+        let limits = merge(&required(wgpu::Features::EXPERIMENTAL_RAY_QUERY));
+        assert_eq!(
+            limits.max_blas_primitive_count,
+            adapter.max_blas_primitive_count
+        );
+        assert_eq!(
+            limits.max_acceleration_structures_per_shader_stage,
+            adapter.max_acceleration_structures_per_shader_stage
+        );
+        assert_eq!(
+            limits.max_tlas_instance_count,
+            1 << 25,
+            "the game's value stays"
+        );
+        assert_eq!(limits.max_ray_dispatch_count, 0);
+
+        let limits = merge(&required(
+            wgpu::Features::EXPERIMENTAL_RAY_TRACING_PIPELINES,
+        ));
+        assert_eq!(
+            limits.max_blas_geometry_count,
+            adapter.max_blas_geometry_count
+        );
+        assert_eq!(
+            limits.max_ray_dispatch_count,
+            adapter.max_ray_dispatch_count
+        );
+        assert_eq!(
+            limits.max_ray_recursion_depth,
+            adapter.max_ray_recursion_depth
+        );
+
+        let limits = merge(&GraphicsConfig::default());
+        assert_eq!(limits.max_tlas_instance_count, 0);
+        assert_eq!(limits.max_ray_recursion_depth, 0);
     }
 
     #[test]

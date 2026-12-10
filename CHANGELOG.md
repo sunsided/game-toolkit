@@ -36,6 +36,10 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- With `EXPERIMENTAL_RAY_QUERY` or `EXPERIMENTAL_RAY_TRACING_PIPELINES` granted, the
+  acceleration-structure limits (and for pipelines `max_ray_dispatch_count` and
+  `max_ray_recursion_depth`) follow the adapter, like the mesh-shader limits. Before, they stayed
+  at 0 and the first `create_tlas` failed (#141).
 - `Time` starts after `Game::init` returns. Before, the first frame's `delta` was the whole init
   time and `elapsed` jumped by it, so a slow init fired timers due "2 s after start" at once.
   `fps` is seeded from the first frame instead of climbing up from zero (#128).
