@@ -6,7 +6,8 @@ use web_time::Instant;
 
 /// Frame timing, as `ctx.time`.
 pub struct Time {
-    /// Time since startup.
+    /// Time since the clock started, right after [`Game::init`](crate::Game::init) returned.
+    /// Init time does not count.
     pub elapsed: Duration,
     /// Real time since the previous frame, uncapped. The `dt` passed to `Game::update` is
     /// this capped at [`AppConfig::max_frame_time`](crate::AppConfig::max_frame_time) (or the
@@ -47,7 +48,12 @@ impl Time {
         self.last_frame = now;
         self.frame += 1;
         let inst = 1.0 / self.delta.as_secs_f32().max(1e-6);
-        self.fps_accum = self.fps_accum * 0.95 + inst * 0.05;
+        // Seed the average with the first frame, so `fps` does not climb up from zero.
+        self.fps_accum = if self.frame == 1 {
+            inst
+        } else {
+            self.fps_accum * 0.95 + inst * 0.05
+        };
         self.fps = self.fps_accum;
     }
 }
@@ -55,5 +61,24 @@ impl Time {
 impl Default for Time {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Time;
+
+    /// The first tick reports the instantaneous rate, not 5% of it.
+    #[test]
+    fn first_tick_seeds_fps() {
+        let mut time = Time::new();
+        time.tick();
+
+        let inst = 1.0 / time.delta.as_secs_f32().max(1e-6);
+        assert!(
+            (time.fps - inst).abs() <= inst * 1e-6,
+            "fps {} != {inst}",
+            time.fps
+        );
     }
 }

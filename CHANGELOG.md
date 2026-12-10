@@ -11,6 +11,14 @@ All notable changes to this project are documented here. The format is based on
 - `CustomPass::view`, `CustomPass::resolve_target` and `CustomPass::depth_view` are public
   fields as well as methods, so a pass can hold a target view while it records into
   `CustomPass::encoder` without cloning the view first (#126).
+- `DeviceHook` in `game_toolkit::prelude`, so a crate that hands out a ready-made
+  `AppConfig::device_hook` can name its type without depending on `game-toolkit-gfx` (#125).
+
+### Fixed
+
+- `Time` starts after `Game::init` returns. Before, the first frame's `delta` was the whole init
+  time and `elapsed` jumped by it, so a slow init fired timers due "2 s after start" at once.
+  `fps` is seeded from the first frame instead of climbing up from zero (#128).
 
 ## [0.12.0] - 2026-12-09
 
