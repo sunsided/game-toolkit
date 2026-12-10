@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-10
+
 ### Added
 
 - `CustomPass::view`, `CustomPass::resolve_target` and `CustomPass::depth_view` are public
@@ -779,7 +781,8 @@ the `game-toolkit` umbrella; add one dependency and `use game_toolkit::prelude::
 - Top-level and per-crate `README.md`s, crates.io metadata, and `#![forbid(unsafe_code)]`
   across every crate.
 
-[Unreleased]: https://github.com/sunsided/game-toolkit/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/sunsided/game-toolkit/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/sunsided/game-toolkit/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/sunsided/game-toolkit/compare/v0.11.5...v0.12.0
 [0.11.5]: https://github.com/sunsided/game-toolkit/compare/v0.11.4...v0.11.5
 [0.11.4]: https://github.com/sunsided/game-toolkit/compare/v0.11.3...v0.11.4
