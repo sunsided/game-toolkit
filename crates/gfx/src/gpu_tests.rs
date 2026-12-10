@@ -1,8 +1,8 @@
 //! Tests that render on a real GPU adapter, without a window. They skip (pass with a note)
 //! when the machine has no adapter, e.g. a CI runner without a software rasterizer.
 //!
-//! Set `GPU_TESTS_REQUIRED` (to any value, e.g. `1`) to make a missing adapter or device a
-//! test failure instead. CI sets it and installs lavapipe (Mesa's software Vulkan driver), so
+//! Set `GPU_TESTS_REQUIRED` (to any value, even `0`; e.g. `1`) to make a missing adapter or
+//! device a test failure instead. CI sets it and installs lavapipe (Mesa's software Vulkan driver), so
 //! these tests cannot pass there without running. The instance honours wgpu's `WGPU_BACKEND`
 //! (CI pins `vulkan`), so `WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`
 //! reproduces the CI adapter locally.
@@ -55,7 +55,8 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
 fn skip<T>(reason: &str) -> Option<T> {
     assert!(
         std::env::var_os(REQUIRED_ENV).is_none(),
-        "{reason}, but {REQUIRED_ENV} is set: install a GPU or software Vulkan driver (lavapipe)"
+        "{reason}, but {REQUIRED_ENV} is set (any value counts, even 0; unset it to skip): \
+         install a GPU or software Vulkan driver (lavapipe)"
     );
     eprintln!("{reason}; skipping");
     None
