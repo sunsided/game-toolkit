@@ -59,6 +59,7 @@ pub struct AppConfig {
     /// Depth attachment format. `None` (default) keeps the 2D path depth-less; `Some(fmt)`
     /// (e.g. `wgpu::TextureFormat::Depth32Float`) allocates a depth buffer for depth-tested
     /// rendering. The built-in 2D pipelines never write depth, so enabling it is harmless.
+    /// With `msaa_samples == 1` custom passes can sample it (`CustomPass::depth_view`).
     pub depth_format: Option<wgpu::TextureFormat>,
     /// MSAA sample count for the surface. `1` (default) disables MSAA; `2`/`4`/`8` enable it
     /// (the value must be supported by the adapter for the surface format).

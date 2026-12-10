@@ -80,6 +80,35 @@ pub struct CustomPass<'a> {
     /// [`Self::resolve_target()`].
     pub resolve_target: Option<&'a wgpu::TextureView>,
     /// The depth view, when `AppConfig::depth_format` is set. Same as [`Self::depth_view()`].
+    ///
+    /// # Depth convention
+    ///
+    /// - Format: `AppConfig::depth_format` (see [`Self::depth_stencil`] for a matching
+    ///   pipeline state).
+    /// - Range `[0, 1]`: 0 is the near plane, 1 the far plane (`Camera3D`). Not reversed.
+    /// - Cleared to `1.0` once per frame, before the first draw.
+    /// - Meshes test with `CompareFunction::Less` and write depth. Transparent materials and
+    ///   all 2D content do not write depth.
+    /// - It holds the meshes drawn so far: in a `Painter::custom` pass the meshes of this
+    ///   painter and earlier ones; in a `Frame::custom` pass everything queued before it.
+    ///
+    /// # Sampling
+    ///
+    /// With `AppConfig::msaa_samples == 1` the texture has `TEXTURE_BINDING`. Bind the view as
+    /// `texture_2d<f32>` (`TextureSampleType::Float { filterable: false }`) and read the depth
+    /// from `textureLoad(..).x`. This also works on WebGL2, where naga cannot translate
+    /// `textureLoad` on a `texture_depth_2d`. With MSAA the texture is multisampled and not
+    /// bindable; there is no resolved copy.
+    ///
+    /// Do not sample it in a pass that also attaches it, as [`Self::begin_render_pass`]
+    /// does: wgpu rejects that. Use a compute pass, or a render pass on
+    /// [`view`](field@Self::view) with no depth attachment and a pipeline with
+    /// `depth_stencil: None`.
+    ///
+    /// The view is valid for this pass. A resize or canvas change recreates the texture, so
+    /// build the bind group in the pass, or rebuild it when [`Self::size`] changes. For a
+    /// format with stencil, bind a `TextureAspect::DepthOnly` view of
+    /// `depth_view.texture()`.
     pub depth_view: Option<&'a wgpu::TextureView>,
     pub(crate) format: wgpu::TextureFormat,
     pub(crate) sample_count: u32,
@@ -116,7 +145,8 @@ impl<'a> CustomPass<'a> {
         self.resolve_target
     }
 
-    /// The depth view, when `AppConfig::depth_format` is set.
+    /// The depth view, when `AppConfig::depth_format` is set. Bindable without MSAA; see the
+    /// [`depth_view`](field@Self::depth_view) field for the depth convention and sampling.
     pub fn depth_view(&self) -> Option<&wgpu::TextureView> {
         self.depth_view
     }

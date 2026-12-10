@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format is based on
   `CustomPass::encoder` without cloning the view first (#126).
 - `DeviceHook` in `game_toolkit::prelude`, so a crate that hands out a ready-made
   `AppConfig::device_hook` can name its type without depending on `game-toolkit-gfx` (#125).
+- Custom passes can sample the depth buffer: with `AppConfig::msaa_samples == 1` the depth
+  texture also has `TEXTURE_BINDING`, so `CustomPass::depth_view` binds as an unfilterable
+  `texture_2d<f32>` for SSAO, soft particles or a depth pyramid. With MSAA it stays a plain attachment. The
+  rustdoc of `CustomPass::depth_view` documents the depth convention (range, clear value,
+  compare function, who writes it) and how to sample it without a usage conflict (#127).
 
 ### Fixed
 
