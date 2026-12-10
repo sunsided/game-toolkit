@@ -31,12 +31,13 @@ tasks:
       - cargo fmt --all
 
   lint:
-    desc: Lint the workspace (clippy, warnings are errors)
+    desc: Lint the workspace (clippy with default and all features, warnings are errors)
     preconditions:
       - sh: command -v cargo
         msg: "cargo not found — install Rust from https://rustup.rs/"
     cmds:
       - cargo clippy --workspace --all-targets -- -D warnings {{.CLI_ARGS}}
+      - cargo clippy --workspace --all-targets --all-features -- -D warnings {{.CLI_ARGS}}
 
   lint:fix:
     desc: Auto-fix clippy lints, then format
@@ -50,6 +51,7 @@ tasks:
     cmds:
       - cargo fmt --all --check
       - cargo clippy --workspace --all-targets -- -D warnings
+      - cargo clippy --workspace --all-targets --all-features -- -D warnings
       - task: check:wasm
       - task: check:templates
 

@@ -42,8 +42,9 @@ preload from `assets/manifest.txt` before `Game::init`. Test in browser with `ta
   (`examples/11_ecs`) carries its own allows.
 - **CI does not gate on fmt.** Tree is rustfmt-clean and local `task check`/`task ci` run
   `cargo fmt --all --check`, but don't churn the workspace reformatting. (Jam projects do gate on fmt.)
-- MSRV job uses `rust-version` in root `Cargo.toml`; bump it together with
-  `dtolnay/rust-toolchain@<msrv>` in `.github/workflows/ci.yml`.
+- MSRV job uses `rust-version` in root `Cargo.toml`; bump it together with the MSRV job's
+  `toolchain:` and its SHA-pinned `dtolnay/rust-toolchain` (`<msrv>` branch) in
+  `.github/workflows/ci.yml`. All actions are pinned by commit SHA.
 - Docs: `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps` - broken intra-doc links fail CI.
 - `Cargo.lock` committed; CI builds `--locked`.
 

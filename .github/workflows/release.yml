@@ -6,27 +6,33 @@ on:
   push:
     tags: ["v*"]
 
-# `gh release create` needs to write to the repository.
+# Read-only by default; only the `github-release` job gets write access, and it never sees
+# the crates.io token.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   publish:
     name: Publish to crates.io
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Install Linux build deps
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev libdbus-1-dev libudev-dev pkg-config
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: taiki-e/install-action@v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
         with:
-          tool: cargo-release
+          toolchain: "stable"
+
+      # Built from source with its lockfile rather than a prebuilt binary, since this job
+      # holds the crates.io token.
+      - name: Install cargo-release
+        run: cargo install cargo-release --locked --version 1.1.7
 
       # `cargo release publish` reads release.toml, skips `publish = false` members, and
       # publishes the rest in dependency order, waiting for the index between each.
@@ -36,6 +42,18 @@ jobs:
         run: cargo release publish --workspace --no-confirm --execute --allow-branch HEAD
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  github-release:
+    name: Create GitHub release
+    needs: publish
+    runs-on: ubuntu-latest
+    # `gh release create` needs to write to the repository.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       # Release notes are the tag's CHANGELOG.md section. Its hard-wrapped lines are joined,
       # because GitHub renders single newlines in release bodies as line breaks. Falls back to
