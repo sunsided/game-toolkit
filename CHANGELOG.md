@@ -36,6 +36,10 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- A required `EXPERIMENTAL_*` feature without `experimental_features` is reported as missing
+  (`DeviceRequirementsError`, or the `continue_without_requirements` fallback). Before, it passed
+  the check on an adapter that has it, and `request_device` then failed init with a plain error,
+  so the game broke only on the better hardware (#142).
 - With `EXPERIMENTAL_RAY_QUERY` or `EXPERIMENTAL_RAY_TRACING_PIPELINES` granted, the
   acceleration-structure limits (and for pipelines `max_ray_dispatch_count` and
   `max_ray_recursion_depth`) follow the adapter, like the mesh-shader limits. Before, they stayed

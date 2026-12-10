@@ -82,8 +82,9 @@ pub struct GraphicsConfig {
     /// Default `ExperimentalFeatures::disabled()`.
     ///
     /// The game makes the token with `unsafe { wgpu::ExperimentalFeatures::enabled() }`, so the
-    /// game, not the toolkit, accepts wgpu's terms for these features. Without the token, wgpu
-    /// refuses required experimental features, and the toolkit drops preferred ones.
+    /// game, not the toolkit, accepts wgpu's terms for these features. Without the token, required
+    /// experimental features count as missing (a [`DeviceRequirementsError`], or the
+    /// `continue_without_requirements` fallback), and the toolkit drops preferred ones.
     ///
     /// Every `Limits` preset sets the limits of these features to 0, so when one is required or
     /// preferred and the adapter has it, its limits follow the adapter:
@@ -201,6 +202,15 @@ impl fmt::Display for DeviceRequirementsError {
         if !self.missing_features.is_empty() {
             write!(f, "; missing features: {:?}", self.missing_features)?;
         }
+        if self
+            .missing_features
+            .intersects(wgpu::Features::all_experimental_mask())
+        {
+            write!(
+                f,
+                " (experimental features also need `experimental_features`)"
+            )?;
+        }
         for m in &self.missing_limits {
             write!(
                 f,
@@ -232,9 +242,9 @@ pub(crate) fn toolkit_limits(backend: wgpu::Backend) -> wgpu::Limits {
 /// adapter supports) unless the game asked for more. On every backend but GL the toolkit also
 /// prefers `Limits::default()` (the WebGPU guarantees). Preferred limits and features are
 /// clamped to the adapter, so they never make the request fail; required ones are added as
-/// asked when `with_required` is set. Preferred experimental features need
-/// [`GraphicsConfig::experimental_features`], and with mesh shaders or ray tracing granted
-/// their limits follow the adapter.
+/// asked when `with_required` is set. `adapter_features` is what [`usable_features`] returns,
+/// so experimental features need [`GraphicsConfig::experimental_features`]. With mesh shaders
+/// or ray tracing granted, their limits follow the adapter.
 pub(crate) fn merged_requirements(
     config: &GraphicsConfig,
     backend: wgpu::Backend,
@@ -244,10 +254,6 @@ pub(crate) fn merged_requirements(
 ) -> (wgpu::Limits, wgpu::Features) {
     let mut limits = toolkit_limits(backend).using_resolution(adapter_limits.clone());
     let mut features = config.preferred_features & adapter_features;
-    if !config.experimental_features.is_enabled() {
-        // wgpu refuses experimental features without the token, and a preference must not fail.
-        features.remove(wgpu::Features::all_experimental_mask());
-    }
 
     if backend != wgpu::Backend::Gl {
         // The WebGPU guarantees (e.g. 8 storage buffers per stage instead of 4), where the
@@ -336,6 +342,20 @@ fn prefer(
     adapter_limits: &wgpu::Limits,
 ) -> wgpu::Limits {
     limits.or_better_values_from(&preferred.clone().or_worse_values_from(adapter_limits))
+}
+
+/// The adapter's features a device can get. wgpu refuses experimental features without
+/// [`GraphicsConfig::experimental_features`], so without the token they count as missing:
+/// preferred ones are dropped, required ones fail [`check_requirements`].
+pub(crate) fn usable_features(
+    config: &GraphicsConfig,
+    adapter_features: wgpu::Features,
+) -> wgpu::Features {
+    if config.experimental_features.is_enabled() {
+        adapter_features
+    } else {
+        adapter_features - wgpu::Features::all_experimental_mask()
+    }
 }
 
 /// Check `limits` and `features` against what the adapter offers.
@@ -598,11 +618,40 @@ mod tests {
             &config,
             wgpu::Backend::Vulkan,
             &adapter,
-            adapter_features,
+            usable_features(&config, adapter_features),
             true,
         );
         assert!(features.is_empty());
         assert_eq!(limits.max_mesh_output_vertices, 0);
+    }
+
+    /// Without the token a required experimental feature is missing, also on an adapter
+    /// that has it, so it reaches `DeviceRequirementsError` and the fallback.
+    #[test]
+    fn required_experimental_features_need_the_token() {
+        let (adapter, adapter_features) = mesh_adapter();
+        let config = GraphicsConfig {
+            required_features: wgpu::Features::EXPERIMENTAL_MESH_SHADER,
+            ..Default::default()
+        };
+        let usable = usable_features(&config, adapter_features);
+        let (limits, features) =
+            merged_requirements(&config, wgpu::Backend::Vulkan, &adapter, usable, true);
+
+        let err = check_requirements(
+            "t",
+            wgpu::Backend::Vulkan,
+            &adapter,
+            usable,
+            &limits,
+            features,
+        )
+        .expect_err("the token is missing");
+        assert_eq!(
+            err.missing_features,
+            wgpu::Features::EXPERIMENTAL_MESH_SHADER
+        );
+        assert!(err.to_string().contains("experimental_features"));
     }
 
     #[test]
