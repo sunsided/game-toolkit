@@ -1,22 +1,48 @@
 //! The compute helpers on a device made here with plain wgpu: no window, no game-toolkit-gfx
-//! (run with `--no-default-features` to check that too). Skips when there is no GPU adapter.
+//! (run with `--no-default-features` to check that too). Skips when there is no GPU adapter,
+//! unless `GPU_TESTS_REQUIRED` is set (any value), as in CI; see `game-toolkit-gfx`'s GPU tests.
 
 use game_toolkit_compute::wgpu;
 use game_toolkit_compute::{Binding, ComputeSubmitter, Kernel, PingPong, ReadbackRing};
 
+/// Set (to any value) to turn a missing adapter or device into a test failure.
+const REQUIRED_ENV: &str = "GPU_TESTS_REQUIRED";
+
+/// A headless device and queue, or `None` (test skips) when there is no usable adapter. The
+/// instance honours `WGPU_BACKEND`.
+///
+/// # Panics
+///
+/// When no adapter or device is available and [`REQUIRED_ENV`] is set.
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::LowPower,
         compatible_surface: None,
         force_fallback_adapter: false,
         apply_limit_buckets: false,
     }));
-    let Ok(adapter) = adapter else {
-        eprintln!("no GPU adapter; skipping");
-        return None;
+    let adapter = match adapter {
+        Ok(adapter) => adapter,
+        Err(e) => return skip(&format!("no GPU adapter ({e})")),
     };
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+
+    match pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())) {
+        Ok(device) => Some(device),
+        Err(e) => skip(&format!("no GPU device ({e})")),
+    }
+}
+
+/// Skip the calling test with `reason`, or panic when [`REQUIRED_ENV`] is set.
+fn skip<T>(reason: &str) -> Option<T> {
+    assert!(
+        std::env::var_os(REQUIRED_ENV).is_none(),
+        "{reason}, but {REQUIRED_ENV} is set (any value counts, even 0; unset it to skip): \
+         install a GPU or software Vulkan driver (lavapipe)"
+    );
+    eprintln!("{reason}; skipping");
+    None
 }
 
 /// Each step adds 1 to every element (read front, write back); after `STEPS` steps through
