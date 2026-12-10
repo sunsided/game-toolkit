@@ -30,11 +30,12 @@ jobs:
       - name: Guide copies in sync
         run: tools/sync-guide.sh --check
 
-      # ALSA + D-Bus headers for kira (cpal backend; dbus via audio_thread_priority), udev for gilrs.
+      # ALSA + D-Bus headers for kira (cpal backend; dbus via audio_thread_priority), udev for gilrs,
+      # Mesa's lavapipe (software Vulkan) so the gfx GPU tests have an adapter.
       - name: Install Linux build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libdbus-1-dev libudev-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libasound2-dev libdbus-1-dev libudev-dev pkg-config mesa-vulkan-drivers
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -63,8 +64,12 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+      # GPU tests fail instead of skipping without an adapter; pin Vulkan so lavapipe is used.
       - name: Test
         run: cargo test --workspace --locked
+        env:
+          GPU_TESTS_REQUIRED: "1"
+          WGPU_BACKEND: vulkan
 
       # Fail on broken intra-doc links before docs.rs ever sees them.
       - name: Docs

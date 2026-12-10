@@ -1,5 +1,11 @@
 //! Tests that render on a real GPU adapter, without a window. They skip (pass with a note)
 //! when the machine has no adapter, e.g. a CI runner without a software rasterizer.
+//!
+//! Set `GPU_TESTS_REQUIRED` (to any value, e.g. `1`) to make a missing adapter or device a
+//! test failure instead. CI sets it and installs lavapipe (Mesa's software Vulkan driver), so
+//! these tests cannot pass there without running. The instance honours wgpu's `WGPU_BACKEND`
+//! (CI pins `vulkan`), so `WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`
+//! reproduces the CI adapter locally.
 
 use wgpu::util::DeviceExt;
 
@@ -12,25 +18,47 @@ use crate::texture::TextureRegistry;
 /// The canvas format on every platform the toolkit renders to (an sRGB colour target).
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
+/// Environment variable that turns a missing adapter or device into a panic instead of a skip.
+const REQUIRED_ENV: &str = "GPU_TESTS_REQUIRED";
+
+/// A headless device and queue, or `None` (test skips) when the machine has no usable adapter.
+///
+/// # Panics
+///
+/// When no adapter or device is available and [`REQUIRED_ENV`] is set.
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::LowPower,
         compatible_surface: None,
         force_fallback_adapter: false,
         apply_limit_buckets: false,
-    }))
-    .ok();
-    let Some(adapter) = adapter else {
-        eprintln!("no GPU adapter; skipping");
-        return None;
+    }));
+    let adapter = match adapter {
+        Ok(adapter) => adapter,
+        Err(e) => return skip(&format!("no GPU adapter ({e})")),
     };
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+
+    let device = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("test.device"),
         required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
         ..Default::default()
-    }))
-    .ok()
+    }));
+    match device {
+        Ok(device) => Some(device),
+        Err(e) => skip(&format!("no GPU device ({e})")),
+    }
+}
+
+/// Skip the calling test with `reason`, or panic when [`REQUIRED_ENV`] is set.
+fn skip<T>(reason: &str) -> Option<T> {
+    assert!(
+        std::env::var_os(REQUIRED_ENV).is_none(),
+        "{reason}, but {REQUIRED_ENV} is set: install a GPU or software Vulkan driver (lavapipe)"
+    );
+    eprintln!("{reason}; skipping");
+    None
 }
 
 fn target(device: &wgpu::Device, size: [u32; 2]) -> (wgpu::Texture, wgpu::TextureView) {
