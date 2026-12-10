@@ -80,12 +80,18 @@ opt-level = 3
 `depth_format` (`Some(wgpu::TextureFormat::Depth32Float)` to allocate a depth buffer;
 default `None`). The built-in 2D pipelines never write depth, so enabling it is harmless
 and is there to support depth-tested rendering. Games that record their own compute or render
-passes through `ctx.gfx.device()` can ask for more than the toolkit's downlevel defaults with
-`required_limits` and `required_features` (merged with the toolkit's; init fails with a
-`DeviceRequirementsError` naming what the adapter lacks, or with `continue_without_requirements`
-starts without them and reports them in `ctx.gfx.unmet_requirements()`), ask for
-`preferred_limits` / `preferred_features` that are clamped to the adapter and never fail, or
-edit the request in `device_hook`.
+passes through `ctx.gfx.device()` are bound by the device limits; the ones that bite first are
+usually `max_storage_buffers_per_shader_stage` and `max_storage_buffer_binding_size`. Outside
+WebGL2 the toolkit already prefers `wgpu::Limits::default()` (the WebGPU guarantees, e.g. 8
+storage buffers per stage) where the adapter has them. To be sure of more, ask with
+`required_limits` and `required_features` (merged with the toolkit's; only the fields you raise
+matter; init fails with a `DeviceRequirementsError` naming what the adapter lacks, or with
+`continue_without_requirements` starts without them and reports them in
+`ctx.gfx.unmet_requirements()`), ask for `preferred_limits` / `preferred_features` that are
+clamped to the adapter and never fail, or edit the request in `device_hook`. Experimental wgpu
+features such as mesh shaders also need `experimental_features` (the game makes the token with
+`unsafe { wgpu::ExperimentalFeatures::enabled() }`); with `EXPERIMENTAL_MESH_SHADER` granted,
+the mesh-shader limits follow the adapter.
 For pixel art, `virtual_resolution: Some((320, 180))` makes the painter draw into a canvas of
 that size, scaled onto the window by `scale_mode` (`ScaleMode::Integer` by default: whole
 multiples, the rest of the window is `border_color`; or `Fit` / `Stretch`). `ctx.gfx.size()`
