@@ -464,13 +464,21 @@ Option<wgpu::TextureFormat>` (default `None`; set `Some(wgpu::TextureFormat::Dep
 `msaa_samples` (default `1`; `4` for anti-aliasing), `touch_emulates_mouse` (default `false`),
 `required_limits: Option<wgpu::Limits>` / `required_features: wgpu::Features` (extra device
 limits and features for your own compute or render passes; merged with the toolkit's, and init
-fails naming whatever the adapter lacks), `preferred_limits` / `preferred_features` (the same,
+fails naming whatever the adapter lacks; set only the fields you raise, e.g.
+`Some(wgpu::Limits { max_storage_buffers_per_shader_stage: 8, ..wgpu::Limits::downlevel_defaults() })`), `preferred_limits` / `preferred_features` (the same,
 but each is clamped to what the adapter has and never fails; read the result from
 `ctx.gfx.device().limits()`), `continue_without_requirements` (default `false`; `true` starts
 without unmet required limits and reports them in `ctx.gfx.unmet_requirements()`, so `init` can
 draw a "WebGPU required" screen) and `device_hook` (edit the device request with the adapter at
 hand). WebGL2 has no compute: to degrade instead of failing, check
 `ctx.gfx.supports_compute()` in `init`.
+
+Your own passes are bound by the device limits. Outside WebGL2 the toolkit asks for the WebGPU
+defaults (`wgpu::Limits::default()`) as far as the adapter has them; the floor it requires is
+`Limits::downlevel_defaults()`. The limits custom passes hit first are
+`max_storage_buffers_per_shader_stage` (4 on the floor, 8 on WebGPU) and
+`max_storage_buffer_binding_size`. Going over one panics natively at `create_*_pipeline` ("Too
+many bindings of type StorageBuffers"). Put what your shaders need in `required_limits`.
 
 ## Features
 
