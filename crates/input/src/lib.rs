@@ -16,6 +16,11 @@ mod gamepad;
 #[cfg(feature = "gamepad")]
 pub use gamepad::{Axis, Button, Gamepad, GamepadId};
 
+/// Pixels of a [`MouseScrollDelta::PixelDelta`](winit::event::MouseScrollDelta::PixelDelta)
+/// that make one line. Browsers report wheels and touchpads in pixels, about 100 per wheel
+/// notch, where native wheels report lines; dividing keeps both at one unit per notch.
+const PIXELS_PER_SCROLL_LINE: f32 = 100.0;
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MouseButton {
     Left,
@@ -103,6 +108,9 @@ pub struct Input {
     mouse_pressed: HashSet<MouseButton>,
     mouse_released: HashSet<MouseButton>,
     mouse_pos: (f32, f32),
+    /// `mouse_pos` holds a real cursor position: false until the first `CursorMoved` and
+    /// after `CursorLeft`, so the next move sets the position without a `mouse_delta` jump.
+    cursor_known: bool,
     mouse_delta: (f32, f32),
     scroll: (f32, f32),
     touches: HashMap<u64, Touch>,
@@ -283,6 +291,8 @@ impl Input {
     pub fn pointer_mapping(&self) -> Option<PointerMapping> {
         self.pointer_mapping
     }
+    /// Wheel / touchpad scroll this frame, in lines (about one per wheel notch), with winit's
+    /// sign convention. Pixel-precise deltas (touchpads, browsers) are converted to lines.
     pub fn scroll(&self) -> (f32, f32) {
         self.scroll
     }
@@ -324,18 +334,23 @@ impl Input {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let new = (position.x as f32, position.y as f32);
-                self.mouse_delta.0 += new.0 - self.mouse_pos.0;
-                self.mouse_delta.1 += new.1 - self.mouse_pos.1;
+                if self.cursor_known {
+                    self.mouse_delta.0 += new.0 - self.mouse_pos.0;
+                    self.mouse_delta.1 += new.1 - self.mouse_pos.1;
+                }
+
                 self.mouse_pos = new;
+                self.cursor_known = true;
             }
+            WindowEvent::CursorLeft { .. } => self.cursor_known = false,
             WindowEvent::MouseWheel { delta, .. } => match delta {
                 MouseScrollDelta::LineDelta(x, y) => {
                     self.scroll.0 += x;
                     self.scroll.1 += y;
                 }
                 MouseScrollDelta::PixelDelta(p) => {
-                    self.scroll.0 += p.x as f32;
-                    self.scroll.1 += p.y as f32;
+                    self.scroll.0 += p.x as f32 / PIXELS_PER_SCROLL_LINE;
+                    self.scroll.1 += p.y as f32 / PIXELS_PER_SCROLL_LINE;
                 }
             },
             WindowEvent::Touch(t) => {
@@ -702,5 +717,48 @@ mod tests {
         assert_eq!(input.touch(7).map(Touch::pos), Some((10.0, 0.0)));
         input.set_pointer_mapping(None);
         assert_eq!(input.mouse_pos(), (23.0, 86.0));
+    }
+
+    /// Feed `input` a cursor move to window position `(x, y)`.
+    fn cursor_to(input: &mut Input, x: f64, y: f64) {
+        input.handle_window_event(&winit::event::WindowEvent::CursorMoved {
+            device_id: winit::event::DeviceId::dummy(),
+            position: winit::dpi::PhysicalPosition::new(x, y),
+        });
+    }
+
+    #[test]
+    fn cursor_entering_does_not_jump_the_delta() {
+        let mut input = Input::default();
+        cursor_to(&mut input, 500.0, 300.0);
+        assert_eq!(input.mouse_delta(), (0.0, 0.0));
+        assert_eq!(input.mouse_pos(), (500.0, 300.0));
+
+        cursor_to(&mut input, 510.0, 295.0);
+        assert_eq!(input.mouse_delta(), (10.0, -5.0));
+        input.end_frame();
+
+        input.handle_window_event(&winit::event::WindowEvent::CursorLeft {
+            device_id: winit::event::DeviceId::dummy(),
+        });
+        cursor_to(&mut input, 20.0, 40.0);
+        assert_eq!(input.mouse_delta(), (0.0, 0.0));
+        assert_eq!(input.mouse_pos(), (20.0, 40.0));
+    }
+
+    #[test]
+    fn pixel_scroll_is_converted_to_lines() {
+        use winit::event::{MouseScrollDelta, TouchPhase, WindowEvent};
+        let wheel = |delta| WindowEvent::MouseWheel {
+            device_id: winit::event::DeviceId::dummy(),
+            delta,
+            phase: TouchPhase::Moved,
+        };
+        let mut input = Input::default();
+        input.handle_window_event(&wheel(MouseScrollDelta::LineDelta(0.0, 1.0)));
+        input.handle_window_event(&wheel(MouseScrollDelta::PixelDelta(
+            winit::dpi::PhysicalPosition::new(-50.0, 200.0),
+        )));
+        assert_eq!(input.scroll(), (-0.5, 3.0));
     }
 }

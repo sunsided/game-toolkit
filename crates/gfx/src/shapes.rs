@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bytemuck::{Pod, Zeroable};
 
 use crate::sprite::BlendMode;
-use crate::target::Targets;
 use crate::texture::{TextureId, TextureRegistry};
 
 #[repr(C)]
@@ -140,17 +139,33 @@ fn reject(msg: std::fmt::Arguments<'_>) {
 /// Each drawn group with its range into the combined index buffer, in [`ShapeKey`] order.
 type GroupRanges = Vec<(ShapeKey, Range<u32>)>;
 
+/// Consecutive [`ShapeBuffer::clear`]s a group may stay empty before it is dropped. A frame
+/// can flush (and clear) several times, so one empty clear does not mean the key went idle.
+const IDLE_CLEARS: u8 = 8;
+
 /// One group's triangles: vertices plus indices local to this group's vertex list.
 #[derive(Default)]
 struct GroupGeometry {
     vertices: Vec<ShapeVertex>,
     indices: Vec<u32>,
+    /// Consecutive clears this group was already empty at; see [`IDLE_CLEARS`].
+    idle: u8,
+}
+
+impl GroupGeometry {
+    /// Nothing queued in this group since the last [`ShapeBuffer::clear`].
+    fn is_empty(&self) -> bool {
+        self.indices.is_empty()
+    }
 }
 
 /// CPU-side geometry for filled shapes, bucketed by [`ShapeKey`]. Kept free of GPU state so
 /// the triangulation and grouping can be unit-tested.
 #[derive(Default)]
 struct ShapeBuffer {
+    /// Queued geometry per key. Entries outlive [`ShapeBuffer::clear`] (emptied, not
+    /// removed) so their `Vec` allocations are reused next frame; empty groups are
+    /// skipped everywhere and dropped after a frame without use.
     groups: BTreeMap<ShapeKey, GroupGeometry>,
 }
 
@@ -221,28 +236,55 @@ impl ShapeBuffer {
         base
     }
 
-    fn collect_layers(&self, out: &mut std::collections::BTreeSet<i16>) {
-        out.extend(self.groups.keys().map(|k| k.layer));
+    fn collect_layers(&self, out: &mut Vec<i16>) {
+        out.extend(
+            self.groups
+                .iter()
+                .filter(|(_, geo)| !geo.is_empty())
+                .map(|(k, _)| k.layer),
+        );
     }
 
     /// Concatenate every group (in [`ShapeKey`] order) into one vertex and one index list,
-    /// with indices rebased onto the combined vertex list. Returns each group's index range.
-    fn flatten(&self, vertices: &mut Vec<ShapeVertex>, indices: &mut Vec<u32>) -> GroupRanges {
+    /// with indices rebased onto the combined vertex list, and fill `ranges` with each
+    /// non-empty group's index range. All three outputs are cleared first.
+    fn flatten(
+        &self,
+        vertices: &mut Vec<ShapeVertex>,
+        indices: &mut Vec<u32>,
+        ranges: &mut GroupRanges,
+    ) {
         vertices.clear();
         indices.clear();
-        let mut ranges = Vec::with_capacity(self.groups.len());
-        for (&key, geo) in &self.groups {
+        ranges.clear();
+        for (&key, geo) in self.groups.iter().filter(|(_, geo)| !geo.is_empty()) {
             let base = vertices.len() as u32;
             let start = indices.len() as u32;
             vertices.extend_from_slice(&geo.vertices);
             indices.extend(geo.indices.iter().map(|&i| base + i));
             ranges.push((key, start..indices.len() as u32));
         }
-        ranges
     }
 
+    /// Nothing queued in any group since the last [`ShapeBuffer::clear`].
+    fn is_empty(&self) -> bool {
+        self.groups.values().all(GroupGeometry::is_empty)
+    }
+
+    /// Empty every group but keep its allocations for the next frame. Groups that stayed
+    /// empty for [`IDLE_CLEARS`] clears in a row are removed, so keys no longer drawn do not
+    /// pile up.
     fn clear(&mut self) {
-        self.groups.clear();
+        self.groups.retain(|_, geo| {
+            geo.idle = if geo.is_empty() {
+                geo.idle.saturating_add(1)
+            } else {
+                0
+            };
+            geo.vertices.clear();
+            geo.indices.clear();
+            geo.idle < IDLE_CLEARS
+        });
     }
 }
 
@@ -378,14 +420,15 @@ impl ShapeBatcher {
     }
 
     /// Record every layer that has pending shapes, for cross-batcher interleaving.
-    pub fn collect_layers(&self, out: &mut std::collections::BTreeSet<i16>) {
+    pub fn collect_layers(&self, out: &mut Vec<i16>) {
         self.shapes.collect_layers(out);
     }
 
     /// Upload all pending shapes in one write per buffer. Must run before any
     /// [`ShapeBatcher::draw_layer`]; see `SpriteBatcher::upload` for why.
     pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        self.ranges = self.shapes.flatten(&mut self.vertices, &mut self.indices);
+        self.shapes
+            .flatten(&mut self.vertices, &mut self.indices, &mut self.ranges);
         if self.indices.is_empty() {
             return;
         }
@@ -401,13 +444,12 @@ impl ShapeBatcher {
         queue.write_buffer(&self.ib, 0, bytemuck::cast_slice(&self.indices));
     }
 
-    /// Draw the shapes on `layer` (already uploaded by [`ShapeBatcher::upload`]) into the
-    /// already-cleared target, one draw call per (blend mode, texture) group.
+    /// Draw the shapes on `layer` (already uploaded by [`ShapeBatcher::upload`]) into `pass`
+    /// (open on the painter's target), one draw call per (blend mode, texture) group.
     pub fn draw_layer(
         &self,
         layer: i16,
-        encoder: &mut wgpu::CommandEncoder,
-        targets: &Targets<'_>,
+        pass: &mut wgpu::RenderPass<'_>,
         camera_bg: &wgpu::BindGroup,
         textures: &TextureRegistry,
     ) {
@@ -418,14 +460,6 @@ impl ShapeBatcher {
             return;
         }
 
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("shape.pass"),
-            color_attachments: &[Some(targets.color_attachment(wgpu::LoadOp::Load))],
-            depth_stencil_attachment: targets.depth_attachment(wgpu::LoadOp::Load),
-            occlusion_query_set: None,
-            timestamp_writes: None,
-            multiview_mask: None,
-        });
         pass.set_bind_group(0, camera_bg, &[]);
         pass.set_vertex_buffer(0, self.vb.slice(..));
         pass.set_index_buffer(self.ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -443,7 +477,7 @@ impl ShapeBatcher {
 
     /// Nothing queued since the last [`Self::clear`].
     pub fn is_empty(&self) -> bool {
-        self.shapes.groups.is_empty()
+        self.shapes.is_empty()
     }
 }
 
@@ -471,8 +505,8 @@ mod tests {
     }
 
     fn flatten(buf: &ShapeBuffer) -> (Vec<ShapeVertex>, Vec<u32>, GroupRanges) {
-        let (mut v, mut i) = (Vec::new(), Vec::new());
-        let ranges = buf.flatten(&mut v, &mut i);
+        let (mut v, mut i, mut ranges) = (Vec::new(), Vec::new(), Vec::new());
+        buf.flatten(&mut v, &mut i, &mut ranges);
         (v, i, ranges)
     }
 
@@ -516,9 +550,10 @@ mod tests {
         let (_, _, ranges) = flatten(&buf);
         let keys: Vec<ShapeKey> = ranges.iter().map(|(k, _)| *k).collect();
         assert_eq!(keys, [key(0), textured, additive]);
-        let mut layers = std::collections::BTreeSet::new();
+        let mut layers = Vec::new();
         buf.collect_layers(&mut layers);
-        assert_eq!(layers.into_iter().collect::<Vec<_>>(), [0]);
+        // One entry per group; the caller dedups.
+        assert_eq!(layers, [0, 0, 0]);
     }
 
     #[test]
@@ -638,6 +673,37 @@ mod tests {
         assert_eq!(&i[6..], [4, 5, 6]);
         assert_eq!(v[0].color, BLUE);
         assert_eq!(v[4].color, RED);
+    }
+
+    /// Cleared groups stay allocated but invisible, and are pruned after an idle frame.
+    #[test]
+    fn clear_keeps_groups_hidden_then_prunes_idle_ones() {
+        let mut buf = ShapeBuffer::default();
+        let tri = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+        buf.triangles(key(0), &tri, Colors::Uniform(RED), Uvs::None, &[0, 1, 2]);
+        buf.triangles(key(1), &tri, Colors::Uniform(RED), Uvs::None, &[0, 1, 2]);
+        buf.clear();
+        assert!(buf.is_empty());
+        assert_eq!(buf.groups.len(), 2);
+
+        let mut seen = Vec::new();
+        buf.collect_layers(&mut seen);
+        assert!(seen.is_empty());
+
+        buf.triangles(key(1), &tri, Colors::Uniform(BLUE), Uvs::None, &[0, 1, 2]);
+        let (v, i, ranges) = flatten(&buf);
+        assert_eq!(layers(&ranges), [(1, 0..3)]);
+        assert_eq!((v.len(), i), (3, vec![0, 1, 2]));
+
+        // A later flush of the same frame with no shapes keeps both allocations.
+        buf.clear();
+        buf.clear();
+        assert_eq!(buf.groups.len(), 2);
+
+        for _ in 0..IDLE_CLEARS {
+            buf.clear();
+        }
+        assert!(buf.groups.is_empty());
     }
 
     #[test]

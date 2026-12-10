@@ -94,6 +94,10 @@ impl<T: Pod> ReadbackRing<T> {
     /// commands that produce the data. Returns `false` and records nothing when every slot is
     /// still in flight (take results more often, or add slots) or `range` is empty or longer
     /// than [`Self::capacity`].
+    ///
+    /// Submit or drop `encoder` soon: until one of those happens the request stays pending,
+    /// and because results come back in request order, [`Self::try_take`] returns nothing
+    /// newer while it waits.
     pub fn request(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -117,17 +121,19 @@ impl<T: Pod> ReadbackRing<T> {
         encoder.copy_buffer_to_buffer(src, offset, staging, 0, Some(size));
 
         let flag = Arc::new(AtomicU8::new(PENDING));
-        let in_callback = Arc::clone(&flag);
+        let guard = MapGuard(Arc::clone(&flag));
         encoder.map_buffer_on_submit(staging, wgpu::MapMode::Read, 0..size, move |result| {
             let state = if result.is_ok() { MAPPED } else { FAILED };
-            in_callback.store(state, Ordering::Release);
+            guard.0.store(state, Ordering::Release);
         });
         self.status[slot] = Some(flag);
         true
     }
 
-    /// The oldest request whose data has arrived, if any; `None` while the GPU is still
-    /// busy. Never blocks: natively it polls the device once without waiting, on the web the
+    /// The oldest outstanding request's data, once it has arrived; `None` while that request
+    /// is still in flight, even if newer ones have landed, so results always come back in
+    /// request order. Failed or abandoned requests are dropped and skipped. Never blocks:
+    /// natively it polls the device once without waiting, on the web the
     /// browser delivers the mapping between frames. Call it every frame, or in a `while let`
     /// loop to drain everything that arrived and keep the newest.
     pub fn try_take(&mut self, device: &wgpu::Device) -> Option<Vec<T>> {
@@ -138,9 +144,6 @@ impl<T: Pod> ReadbackRing<T> {
             let Some(flag) = &self.status[slot] else {
                 continue;
             };
-            // Read the count before the state: the callback stores the state, then drops its
-            // clone, so a count of 1 with the state still pending means it never ran.
-            let abandoned = Arc::strong_count(flag) == 1;
             match flag.load(Ordering::Acquire) {
                 MAPPED => {
                     let data = self.read(slot);
@@ -149,10 +152,10 @@ impl<T: Pod> ReadbackRing<T> {
                         return data;
                     }
                 }
+                // Also an encoder dropped unsubmitted: its callback's `MapGuard` marks it.
                 FAILED => self.release(slot),
-                // The encoder holding the request was dropped without being submitted.
-                _ if abandoned => self.release(slot),
-                _ => {}
+                // Still pending: newer slots must wait behind it to keep request order.
+                _ => break,
             }
         }
         None
@@ -177,6 +180,19 @@ impl<T: Pod> ReadbackRing<T> {
     fn release(&mut self, slot: usize) {
         self.status[slot] = None;
         self.slots.release(slot);
+    }
+}
+
+/// Moved into a request's map callback; marks the request [`FAILED`] if the callback is
+/// dropped without running (its encoder was never submitted), so the slot gets freed.
+struct MapGuard(Arc<AtomicU8>);
+
+impl Drop for MapGuard {
+    fn drop(&mut self) {
+        // A callback that ran already stored MAPPED or FAILED; leave that alone.
+        let _ = self
+            .0
+            .compare_exchange(PENDING, FAILED, Ordering::AcqRel, Ordering::Acquire);
     }
 }
 
@@ -272,6 +288,21 @@ mod tests {
         assert_eq!(s.len_of(d), Some(4));
         // The reused slot holds the newest request, so it comes last.
         assert_eq!(s.oldest_first(), vec![b, c, d]);
+    }
+
+    /// A guard dropped without its callback running marks the request failed; one whose
+    /// callback already stored a result leaves it.
+    #[test]
+    fn map_guard_fails_only_pending_requests() {
+        let pending = Arc::new(AtomicU8::new(PENDING));
+        drop(MapGuard(Arc::clone(&pending)));
+        assert_eq!(pending.load(Ordering::Acquire), FAILED);
+
+        let mapped = Arc::new(AtomicU8::new(PENDING));
+        let guard = MapGuard(Arc::clone(&mapped));
+        guard.0.store(MAPPED, Ordering::Release);
+        drop(guard);
+        assert_eq!(mapped.load(Ordering::Acquire), MAPPED);
     }
 
     #[test]

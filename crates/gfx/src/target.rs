@@ -65,6 +65,30 @@ impl<'a> Targets<'a> {
         }
     }
 
+    /// Begin a pass that loads these targets' colour and depth (resolving when multisampled),
+    /// for the painter's 2D batchers. Every 2D pipeline uses the painter's sample count and
+    /// a non-writing depth state for the same optional depth format, so one pass serves them
+    /// all.
+    ///
+    /// The pass does not borrow `encoder` ([`wgpu::RenderPass::forget_lifetime`]): drop it
+    /// before recording anything else on `encoder`, or wgpu reports a validation error.
+    pub fn begin_load_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        label: &str,
+    ) -> wgpu::RenderPass<'static> {
+        encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(label),
+                color_attachments: &[Some(self.color_attachment(wgpu::LoadOp::Load))],
+                depth_stencil_attachment: self.depth_attachment(wgpu::LoadOp::Load),
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            })
+            .forget_lifetime()
+    }
+
     pub fn depth_attachment(
         &self,
         load: wgpu::LoadOp<f32>,

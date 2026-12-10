@@ -220,6 +220,10 @@ pub(crate) struct IndexedState {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     pub resolved: Option<RenderTexture>,
+    /// The resolve bind group with the canvas view it reads. Rebuilt only when
+    /// [`IndexedState::resolve`] gets a different view (the canvas was recreated); `TextureView`
+    /// compares by identity and the held clone keeps the old one from being reused.
+    bind_group: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     row_a: u32,
     row_b: u32,
     blend: f32,
@@ -322,6 +326,7 @@ impl IndexedState {
         let mut me = Self {
             palette_tex,
             palette_view,
+            bind_group: None,
             uniform,
             layout,
             pipeline,
@@ -395,6 +400,41 @@ impl IndexedState {
         self.cycles.len() != before
     }
 
+    /// The resolve bind group reading `indices`, reused from the last frame when it is the
+    /// same view, else built and cached in the `bind_group` field.
+    fn bind_group(
+        &mut self,
+        device: &wgpu::Device,
+        indices: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        if let Some((view, bind_group)) = &self.bind_group
+            && view == indices
+        {
+            return bind_group.clone();
+        }
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("palette.resolve.bg"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(indices),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.palette_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.uniform.as_entire_binding(),
+                },
+            ],
+        });
+        self.bind_group = Some((indices.clone(), bind_group.clone()));
+        bind_group
+    }
+
     /// Resolve `indices` (the canvas) into `self.resolved`, `size` pixels.
     pub fn resolve(
         &mut self,
@@ -433,24 +473,7 @@ impl IndexedState {
             *slot = [u32::from(c.start), len, c.offset_at(time), 0];
         }
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("palette.resolve.bg"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(indices),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&self.palette_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: self.uniform.as_entire_binding(),
-                },
-            ],
-        });
+        let bind_group = self.bind_group(device, indices);
         let Some(out) = &self.resolved else {
             return;
         };

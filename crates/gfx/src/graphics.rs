@@ -49,6 +49,9 @@ pub struct Graphics {
     pub(crate) textures: TextureRegistry,
     /// Passes queued with `Painter::custom`, run at their layer.
     pub(crate) custom: crate::custom::CustomPasses,
+    /// Scratch for [`Self::flush_into`]: the flush's distinct 2D layers, sorted ascending.
+    /// Kept between flushes so steady-state flushes do not allocate.
+    layer_scratch: Vec<i16>,
     pub(crate) clear_color: [f32; 4],
     texture_paths: HashMap<PathBuf, TextureId>,
     sample_count: u32,
@@ -434,7 +437,13 @@ impl Graphics {
         // `camera_bgl` moves into `Self` below; everything that needs it is built by now.
         #[cfg(feature = "vector")]
         let vector = if supports_compute {
-            Some(VectorPass::new(&device, format, width, height))
+            Some(VectorPass::new(
+                &device,
+                format,
+                sample_count,
+                width,
+                height,
+            ))
         } else {
             log::error!("vector graphics disabled: adapter has no compute shaders ({backend:?})");
             None
@@ -456,6 +465,7 @@ impl Graphics {
             text,
             textures,
             custom: crate::custom::CustomPasses::default(),
+            layer_scratch: Vec::new(),
             clear_color: [0.0, 0.0, 0.0, 1.0],
             texture_paths: HashMap::new(),
             sample_count,
@@ -1025,6 +1035,13 @@ impl Graphics {
         self.meshes.create(&self.device, vertices, indices)
     }
 
+    /// Free a mesh made by [`Graphics::create_mesh`] and its GPU buffers. Returns `false` for
+    /// an unknown (or already removed) id. Ids are never reused: later draws of a removed id
+    /// are skipped, and draws already queued this frame are dropped too.
+    pub fn remove_mesh(&mut self, id: MeshId) -> bool {
+        self.meshes.remove(id)
+    }
+
     /// The GPU buffers of `mesh`, for drawing it with your own pipeline (see
     /// [`MESH_WGSL`](crate::MESH_WGSL)). `None` for an unknown id.
     pub fn mesh_buffers(&self, mesh: MeshId) -> Option<MeshBuffers<'_>> {
@@ -1143,16 +1160,17 @@ impl Graphics {
                 view_proj: self.camera3d.view_proj(),
             }),
         );
+        let views = ShadowViews::new(&self.lights);
         self.queue.write_buffer(
             &self.scene_buf,
             0,
-            bytemuck::bytes_of(&SceneUniform::new(
+            bytemuck::bytes_of(&SceneUniform::with_shadows(
                 &self.lights,
+                &views,
                 self.camera3d.eye,
                 self.start.elapsed().as_secs_f32(),
             )),
         );
-        let views = ShadowViews::new(&self.lights);
         if self
             .shadows
             .prepare(&self.device, &self.queue, &self.camera_bgl, &views)
@@ -1255,7 +1273,9 @@ impl Graphics {
     ///
     /// With a canvas (virtual resolution, post effects or indexed colour), painter draws after
     /// this land in the canvas, which has already been scaled onto the window: they don't show.
-    /// Without one they draw onto the window, over whatever was stacked on it.
+    /// Without one they draw onto the window, over whatever was stacked on it, unless MSAA is
+    /// on: then each painter pass resolves the whole multisampled texture over the window,
+    /// erasing what was stacked on it directly. Stack window overlays after the last painter.
     pub fn flush_pending(&mut self, frame: &mut Frame) {
         self.flush_into(frame);
         self.close_scene(frame);
@@ -1510,12 +1530,15 @@ impl Graphics {
         // Interleave sprites, filled shapes, circles and layered text by layer so a circle on
         // layer -1 draws under a sprite on layer 0; within a layer, sprites draw first, then
         // shapes, then circles, then text. Unlayered text (`Painter::text`) draws on top.
-        let mut layers = std::collections::BTreeSet::new();
+        let mut layers = std::mem::take(&mut self.layer_scratch);
+        layers.clear();
         self.sprites.collect_layers(&mut layers);
         self.shapes.collect_layers(&mut layers);
         self.primitives.collect_layers(&mut layers);
         self.text.collect_layers(&mut layers);
         self.custom.collect_layers(&mut layers);
+        layers.sort_unstable();
+        layers.dedup();
 
         // 2D content goes on top of the finished 3D scene, which is tonemapped before it.
         // Checked before the uploads below, which drain the text queue.
@@ -1602,18 +1625,58 @@ impl Graphics {
             encoder = frame.encoder.take().expect("close_scene keeps the encoder");
         }
 
+        self.draw_2d_layers(&mut encoder, frame, &layers);
+        self.layer_scratch = layers;
+
+        // Vector content composites on top of the 2D layers, through the MSAA texture like
+        // them: a later flush resolves that texture over the target again.
+        #[cfg(feature = "vector")]
+        if let Some(vector) = self.vector.as_mut() {
+            let targets = painter_targets(frame, self.msaa_view.as_ref(), self.depth_view.as_ref());
+            vector.render_and_composite(&self.device, &self.queue, &mut encoder, &targets);
+        }
+
+        self.sprites.clear();
+        self.shapes.clear();
+        self.primitives.clear();
+        self.mesh_batcher.clear();
+        self.custom.clear();
+        frame.flushed = true;
+        frame.encoder = Some(encoder);
+    }
+}
+
+impl Graphics {
+    /// Draw the uploaded 2D batchers' `layers` (sorted ascending), then the unlayered text,
+    /// onto the painter's target.
+    ///
+    /// Within a layer: custom passes, sprites, shapes, circles, text. The batchers share one
+    /// render pass across layers (every pass end resolves the whole MSAA texture); a layer's
+    /// custom passes end it, since they record passes of their own on `encoder`.
+    fn draw_2d_layers(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &Frame,
+        layers: &[i16],
+    ) {
         let targets = painter_targets(frame, self.msaa_view.as_ref(), self.depth_view.as_ref());
         let size = frame.canvas.as_ref().map_or(
             [self.surface_config.width, self.surface_config.height],
             |_| frame.canvas_size,
         );
-        for &layer in &layers {
+        let mut pass: Option<wgpu::RenderPass<'static>> = None;
+        for &layer in layers {
             // Custom passes first: within a layer they draw under the painter's own content.
-            for f in self.custom.take_layer(layer) {
+            let customs = self.custom.take_layer(layer);
+            if !customs.is_empty() {
+                pass = None;
+            }
+
+            for f in customs {
                 f(&mut CustomPass {
                     device: &self.device,
                     queue: &self.queue,
-                    encoder: &mut encoder,
+                    encoder,
                     view: targets.color,
                     resolve_target: targets.resolve,
                     depth_view: targets.depth,
@@ -1626,41 +1689,20 @@ impl Graphics {
                     scene: &self.scene_bg,
                 });
             }
-            self.sprites.draw_layer(
-                layer,
-                &mut encoder,
-                &targets,
-                &self.camera_bg,
-                &self.textures,
-            );
-            self.shapes.draw_layer(
-                layer,
-                &mut encoder,
-                &targets,
-                &self.camera_bg,
-                &self.textures,
-            );
-            self.primitives
-                .draw_layer(layer, &mut encoder, &targets, &self.camera_bg);
-            self.text.draw_layer(Some(layer), &mut encoder, &targets);
+
+            let p = pass.get_or_insert_with(|| targets.begin_load_pass(encoder, "painter.pass"));
+            self.sprites
+                .draw_layer(layer, p, &self.camera_bg, &self.textures);
+            self.shapes
+                .draw_layer(layer, p, &self.camera_bg, &self.textures);
+            self.primitives.draw_layer(layer, p, &self.camera_bg);
+            self.text.draw_layer(Some(layer), p);
         }
 
-        self.text.draw_layer(None, &mut encoder, &targets);
-
-        // Vector content composites on top of the 2D layers, directly onto the target.
-        #[cfg(feature = "vector")]
-        if let Some(vector) = self.vector.as_mut() {
-            let target = frame.canvas.as_ref().unwrap_or(&frame.view);
-            vector.render_and_composite(&self.device, &self.queue, &mut encoder, target);
+        if self.text.has_layer(None) {
+            let p = pass.get_or_insert_with(|| targets.begin_load_pass(encoder, "painter.pass"));
+            self.text.draw_layer(None, p);
         }
-
-        self.sprites.clear();
-        self.shapes.clear();
-        self.primitives.clear();
-        self.mesh_batcher.clear();
-        self.custom.clear();
-        frame.flushed = true;
-        frame.encoder = Some(encoder);
     }
 }
 

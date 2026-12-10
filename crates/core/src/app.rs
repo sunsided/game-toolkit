@@ -32,6 +32,8 @@ pub struct AppConfig {
     ///
     /// Input edges (`key_pressed`, `mouse_delta`, ...) are seen by the first `update` of a
     /// frame and carried over to the next frame when no step ran, so presses aren't dropped.
+    ///
+    /// `Some(Duration::ZERO)` is treated as `None`.
     pub fixed_timestep: Option<Duration>,
     /// Upper bound on the time one frame advances the game (default 250 ms). After a long
     /// frame - the window was dragged, the tab was in the background, a breakpoint hit - the
@@ -202,7 +204,8 @@ type InitDone = Box<(Arc<Window>, Result<Parts>)>;
 /// Natively this blocks until the window closes. On the web it installs a panic hook and a
 /// console logger (unless a logger is already set), hands the loop to the browser and returns
 /// immediately; `G::init` runs once the GPU is ready and the assets are preloaded.
-pub fn run<G: Game>(config: AppConfig) -> Result<()> {
+pub fn run<G: Game>(mut config: AppConfig) -> Result<()> {
+    config.fixed_timestep = nonzero_step(config.fixed_timestep);
     #[cfg(target_arch = "wasm32")]
     crate::web::install_hooks();
     let event_loop = EventLoop::<InitDone>::with_user_event().build()?;
@@ -311,6 +314,9 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
                 state.game.event(&mut state.ctx, &GameEvent::CloseRequested);
                 event_loop.exit();
             }
+            // A minimized window (Windows) reports 0 x 0: nothing to lay out, and a game
+            // dividing by it would get inf / NaN.
+            WindowEvent::Resized(size) if !has_area(size) => {}
             WindowEvent::Resized(size) => {
                 state.ctx.gfx.resize(size.width, size.height);
                 state.ctx.sync_pointer_mapping();
@@ -326,6 +332,7 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
                 if focused {
                     // Don't replay time accumulated while the window was in the background.
                     self.accumulator = Duration::ZERO;
+                    state.ctx.time.skip_next_delta();
                 }
                 state
                     .ctx
@@ -338,7 +345,9 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
             WindowEvent::RedrawRequested => {
                 self.frame(event_loop);
             }
-            ref other if !consumed => {
+            // Releases always reach `Input`, so a key or button pressed in the game and
+            // released over an egui panel doesn't stay held.
+            ref other if !consumed || is_release(other) => {
                 state.ctx.input.handle_window_event(other);
             }
             _ => {}
@@ -366,14 +375,43 @@ fn alpha(accumulator: Duration, step: Duration) -> f32 {
     (accumulator.as_secs_f64() / step.as_secs_f64()).clamp(0.0, 1.0) as f32
 }
 
+/// A fixed timestep of zero would never drain the accumulator: treat it as no fixed step.
+fn nonzero_step(step: Option<Duration>) -> Option<Duration> {
+    step.filter(|s| !s.is_zero())
+}
+
+/// Whether `event` lets go of a key, mouse button or finger. These reach `Input` even when
+/// [`Game::raw_window_event`] consumed them, so nothing stays held.
+fn is_release(event: &WindowEvent) -> bool {
+    use winit::event::{ElementState, TouchPhase};
+    match event {
+        WindowEvent::KeyboardInput { event, .. } => event.state == ElementState::Released,
+        WindowEvent::MouseInput { state, .. } => *state == ElementState::Released,
+        WindowEvent::Touch(t) => matches!(t.phase, TouchPhase::Ended | TouchPhase::Cancelled),
+        _ => false,
+    }
+}
+
+/// Whether a window size is non-zero on both sides, i.e. there is something to draw into.
+fn has_area(size: winit::dpi::PhysicalSize<u32>) -> bool {
+    size.width > 0 && size.height > 0
+}
+
+/// Whether `event` is one the browser counts as user activation, the gesture it requires
+/// before audio may play: a key press other than Escape, a mouse button press, or a finger
+/// lifting. A finger going down is not one (HTML activation runs on `pointerup`/`touchend`
+/// for touch), so starting audio on it would leave the `AudioContext` suspended for good.
 #[cfg(feature = "audio")]
 fn is_user_gesture(event: &WindowEvent) -> bool {
+    use winit::event::{ElementState, TouchPhase};
+    use winit::keyboard::{KeyCode, PhysicalKey};
     match event {
         WindowEvent::KeyboardInput { event, .. } => {
-            event.state == winit::event::ElementState::Pressed
+            event.state == ElementState::Pressed
+                && event.physical_key != PhysicalKey::Code(KeyCode::Escape)
         }
-        WindowEvent::MouseInput { state, .. } => *state == winit::event::ElementState::Pressed,
-        WindowEvent::Touch(_) => true,
+        WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
+        WindowEvent::Touch(t) => t.phase == TouchPhase::Ended,
         _ => false,
     }
 }
@@ -444,19 +482,14 @@ impl<G: Game> AppRunner<G> {
         let Some(state) = self.state.as_mut() else {
             return;
         };
-        state.ctx.time.tick();
-        #[cfg(feature = "gamepad")]
-        state.ctx.input.poll_gamepads();
-        // The game may have changed the virtual resolution or scale mode last frame.
-        state.ctx.sync_pointer_mapping();
-        #[cfg(all(target_arch = "wasm32", feature = "audio"))]
-        state.ctx.poll_autoplay();
+        // Before the tick, so a reattach zeroes this frame's delta.
         #[cfg(target_arch = "wasm32")]
         if let Some(watch) = &state.canvas_watch {
             for attached in watch.take_changes() {
                 if attached {
                     // Don't replay the time the canvas spent out of the page.
                     self.accumulator = Duration::ZERO;
+                    state.ctx.time.skip_next_delta();
                 }
                 state.ctx.canvas_attached = attached;
                 state
@@ -464,6 +497,14 @@ impl<G: Game> AppRunner<G> {
                     .event(&mut state.ctx, &GameEvent::CanvasAttached(attached));
             }
         }
+
+        state.ctx.time.tick();
+        #[cfg(feature = "gamepad")]
+        state.ctx.input.poll_gamepads();
+        // The game may have changed the virtual resolution or scale mode last frame.
+        state.ctx.sync_pointer_mapping();
+        #[cfg(all(target_arch = "wasm32", feature = "audio"))]
+        state.ctx.poll_autoplay();
         for error in state.ctx.gfx.take_device_errors() {
             state
                 .game
@@ -505,6 +546,11 @@ impl<G: Game> AppRunner<G> {
             return;
         }
 
+        // Minimized: the surface can't be acquired, so don't try (and warn) every frame.
+        if !has_area(state.ctx.window.inner_size()) {
+            return;
+        }
+
         match state.ctx.gfx.begin_frame() {
             Ok(mut frame) => {
                 state.game.render(&mut state.ctx, &mut frame);
@@ -512,8 +558,9 @@ impl<G: Game> AppRunner<G> {
             }
             Err(e) => {
                 log::warn!("begin_frame failed: {e:?}");
-                let (w, h) = state.ctx.gfx.size();
-                state.ctx.gfx.resize(w, h);
+                // The window's size, not `gfx.size()`: that is the virtual canvas when one is set.
+                let size = state.ctx.window.inner_size();
+                state.ctx.gfx.resize(size.width, size.height);
             }
         }
     }
@@ -529,5 +576,83 @@ mod tests {
         assert_eq!(alpha(Duration::ZERO, step), 0.0);
         assert!((alpha(Duration::from_millis(5), step) - 0.5).abs() < 1e-6);
         assert_eq!(alpha(Duration::from_millis(5), Duration::ZERO), 0.0);
+    }
+
+    /// A zero fixed step would loop forever; it falls back to variable `dt`.
+    #[test]
+    fn zero_fixed_step_is_none() {
+        let step = Duration::from_millis(10);
+        assert_eq!(nonzero_step(Some(Duration::ZERO)), None);
+        assert_eq!(nonzero_step(Some(step)), Some(step));
+        assert_eq!(nonzero_step(None), None);
+    }
+
+    /// Zero on either side means there is nothing to draw into.
+    #[test]
+    fn zero_sizes_have_no_area() {
+        use winit::dpi::PhysicalSize;
+        assert!(has_area(PhysicalSize::new(1, 1)));
+        assert!(!has_area(PhysicalSize::new(0, 0)));
+        assert!(!has_area(PhysicalSize::new(640, 0)));
+        assert!(!has_area(PhysicalSize::new(0, 480)));
+    }
+
+    /// Only a lifting finger and a button press count as activation, matching the browser.
+    #[cfg(feature = "audio")]
+    #[test]
+    fn touch_gesture_is_the_lift() {
+        use winit::event::{DeviceId, ElementState, MouseButton, Touch, TouchPhase};
+
+        let touch = |phase| {
+            WindowEvent::Touch(Touch {
+                device_id: DeviceId::dummy(),
+                phase,
+                location: winit::dpi::PhysicalPosition::new(0.0, 0.0),
+                force: None,
+                id: 0,
+            })
+        };
+        let mouse = |state| WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state,
+            button: MouseButton::Left,
+        };
+
+        assert!(is_user_gesture(&touch(TouchPhase::Ended)));
+        assert!(!is_user_gesture(&touch(TouchPhase::Started)));
+        assert!(!is_user_gesture(&touch(TouchPhase::Moved)));
+        assert!(!is_user_gesture(&touch(TouchPhase::Cancelled)));
+        assert!(is_user_gesture(&mouse(ElementState::Pressed)));
+        assert!(!is_user_gesture(&mouse(ElementState::Released)));
+        assert!(!is_user_gesture(&WindowEvent::Focused(true)));
+    }
+
+    /// Releases pass the egui filter; presses and moves do not.
+    #[test]
+    fn releases_are_always_forwarded() {
+        use winit::event::{DeviceId, ElementState, MouseButton, Touch, TouchPhase};
+
+        let mouse = |state| WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state,
+            button: MouseButton::Left,
+        };
+        let touch = |phase| {
+            WindowEvent::Touch(Touch {
+                device_id: DeviceId::dummy(),
+                phase,
+                location: winit::dpi::PhysicalPosition::new(0.0, 0.0),
+                force: None,
+                id: 0,
+            })
+        };
+
+        assert!(is_release(&mouse(ElementState::Released)));
+        assert!(!is_release(&mouse(ElementState::Pressed)));
+        assert!(is_release(&touch(TouchPhase::Ended)));
+        assert!(is_release(&touch(TouchPhase::Cancelled)));
+        assert!(!is_release(&touch(TouchPhase::Started)));
+        assert!(!is_release(&touch(TouchPhase::Moved)));
+        assert!(!is_release(&WindowEvent::Focused(true)));
     }
 }

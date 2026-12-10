@@ -174,6 +174,9 @@ impl TextureRegistry {
         let img = image::open(path).with_context(|| format!("loading {}", path.display()))?;
         let rgba = img.to_rgba8();
         let (w, h) = rgba.dimensions();
+        check_rgba_upload(device, w, h, rgba.len())
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("loading {}", path.display()))?;
         Ok(self.create_from_rgba(
             device,
             queue,
@@ -196,6 +199,9 @@ impl TextureRegistry {
             .with_context(|| format!("decoding {}", label.unwrap_or("image")))?;
         let rgba = img.to_rgba8();
         let (w, h) = rgba.dimensions();
+        check_rgba_upload(device, w, h, rgba.len())
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("decoding {}", label.unwrap_or("image")))?;
         Ok(self.create_from_rgba(device, queue, w, h, rgba.as_raw(), label))
     }
 
@@ -212,6 +218,9 @@ impl TextureRegistry {
         let img = image::open(path).with_context(|| format!("reloading {}", path.display()))?;
         let rgba = img.to_rgba8();
         let (w, h) = rgba.dimensions();
+        check_rgba_upload(device, w, h, rgba.len())
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("reloading {}", path.display()))?;
         self.replace(
             device,
             queue,
@@ -235,6 +244,15 @@ impl TextureRegistry {
         rgba: &[u8],
         label: Option<&str>,
     ) {
+        // Without this, an invalid upload would yield the white fallback and move it to `id`.
+        if let Err(e) = check_rgba_upload(device, width, height, rgba.len()) {
+            log::error!(
+                "replace texture {}: {e}; keeping the old contents",
+                label.unwrap_or("?")
+            );
+            return;
+        }
+
         let wrap = self.map.get(&id).map(|t| t.wrap).unwrap_or_default();
         let new_id = self.create_from_rgba(device, queue, width, height, rgba, label);
         // Keep the wrap mode across hot-reloads.
@@ -309,6 +327,11 @@ impl TextureRegistry {
         id
     }
 
+    /// Upload `width` x `height` tightly packed RGBA8 (sRGB) pixels as a new texture.
+    ///
+    /// Invalid input (a zero side, a side above the device's `max_texture_dimension_2d`, or
+    /// `rgba.len() != width * height * 4`) is logged and yields the [`white`](Self::white)
+    /// fallback instead of a wgpu validation error.
     pub fn create_from_rgba(
         &mut self,
         device: &wgpu::Device,
@@ -318,6 +341,11 @@ impl TextureRegistry {
         rgba: &[u8],
         label: Option<&str>,
     ) -> TextureId {
+        if let Err(e) = check_rgba_upload(device, width, height, rgba.len()) {
+            log::error!("create texture {}: {e}; using white", label.unwrap_or("?"));
+            return self.white;
+        }
+
         let size = wgpu::Extent3d {
             width,
             height,
@@ -353,9 +381,57 @@ impl TextureRegistry {
     }
 }
 
+/// Check an RGBA8 upload against `device`'s limits; see [`validate_rgba_upload`].
+fn check_rgba_upload(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    len: usize,
+) -> Result<(), String> {
+    validate_rgba_upload(width, height, len, device.limits().max_texture_dimension_2d)
+}
+
+/// Whether a `width` x `height` RGBA8 upload of `len` bytes makes a valid 2D texture: both
+/// sides in `1..=max_side` and exactly `width * height * 4` bytes. The error says which rule
+/// failed.
+fn validate_rgba_upload(width: u32, height: u32, len: usize, max_side: u32) -> Result<(), String> {
+    if width == 0 || height == 0 {
+        return Err(format!("zero-sized texture {width}x{height}"));
+    }
+
+    if width > max_side || height > max_side {
+        return Err(format!(
+            "texture {width}x{height} exceeds the device limit of {max_side} per side"
+        ));
+    }
+
+    // u64 so the expected size cannot wrap on 32-bit targets (wasm32).
+    let expected = u64::from(width) * u64::from(height) * 4;
+    if len as u64 != expected {
+        return Err(format!(
+            "texture {width}x{height} needs {expected} bytes of RGBA, got {len}"
+        ));
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each invalid shape is rejected and a well-formed upload passes.
+    #[test]
+    fn validate_rgba_upload_rejects_bad_shapes() {
+        assert!(validate_rgba_upload(2, 2, 16, 8).is_ok());
+        assert!(validate_rgba_upload(8, 8, 256, 8).is_ok());
+        assert!(validate_rgba_upload(0, 2, 0, 8).is_err());
+        assert!(validate_rgba_upload(2, 0, 0, 8).is_err());
+        assert!(validate_rgba_upload(9, 1, 36, 8).is_err());
+        assert!(validate_rgba_upload(1, 9, 36, 8).is_err());
+        assert!(validate_rgba_upload(2, 2, 15, 8).is_err());
+        assert!(validate_rgba_upload(2, 2, 17, 8).is_err());
+    }
 
     #[test]
     fn index_matches_position_in_all() {

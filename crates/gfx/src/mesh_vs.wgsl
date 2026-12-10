@@ -21,8 +21,14 @@ fn mesh_vertex(in: MeshVertexIn) -> VsOut {
 
     var out: VsOut;
     out.clip = camera.view_proj * world;
-    // Rotate the normal by the model's upper-left 3x3 (assumes uniform scale).
-    out.normal = mat3x3<f32>(in.model_0.xyz, in.model_1.xyz, in.model_2.xyz) * in.normal;
+    // Transform the normal by the cofactor of the model's upper-left 3x3: the inverse
+    // transpose up to scale, so it stays perpendicular under non-uniform scale. The
+    // determinant's sign flips it back outward under mirroring.
+    let m0 = in.model_0.xyz;
+    let m1 = in.model_1.xyz;
+    let m2 = in.model_2.xyz;
+    let cofactor = mat3x3<f32>(cross(m1, m2), cross(m2, m0), cross(m0, m1));
+    out.normal = cofactor * in.normal * sign(dot(cross(m0, m1), m2));
     let tint = in.inst_color * in.color;
     out.color = vec4<f32>(srgb_to_linear(tint.rgb), tint.a);
     out.world = world.xyz;

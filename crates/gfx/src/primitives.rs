@@ -1,8 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use crate::target::Targets;
-
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
 struct PrimVertex {
@@ -34,6 +32,9 @@ pub(crate) struct PrimitiveBatcher {
     capacity: usize,
     pipeline: wgpu::RenderPipeline,
     pending: Vec<(i16, CircleInstance)>,
+    /// Reused staging buffer for the per-frame instance upload; cleared and refilled in
+    /// [`PrimitiveBatcher::upload`] so the flush does not allocate once it has grown.
+    flat: Vec<CircleInstance>,
 }
 
 impl PrimitiveBatcher {
@@ -123,6 +124,7 @@ impl PrimitiveBatcher {
             capacity,
             pipeline,
             pending: Vec::new(),
+            flat: Vec::new(),
         }
     }
 
@@ -131,7 +133,7 @@ impl PrimitiveBatcher {
     }
 
     /// Record every layer that has pending circles, for cross-batcher interleaving.
-    pub fn collect_layers(&self, out: &mut std::collections::BTreeSet<i16>) {
+    pub fn collect_layers(&self, out: &mut Vec<i16>) {
         out.extend(self.pending.iter().map(|(layer, _)| *layer));
     }
 
@@ -152,17 +154,17 @@ impl PrimitiveBatcher {
                 mapped_at_creation: false,
             });
         }
-        let flat: Vec<CircleInstance> = self.pending.iter().map(|(_, c)| *c).collect();
-        queue.write_buffer(&self.instance_vb, 0, bytemuck::cast_slice(&flat));
+        self.flat.clear();
+        self.flat.extend(self.pending.iter().map(|(_, c)| *c));
+        queue.write_buffer(&self.instance_vb, 0, bytemuck::cast_slice(&self.flat));
     }
 
-    /// Draw the circles on `layer` (already uploaded by [`PrimitiveBatcher::upload`]) into the
-    /// already-cleared target.
+    /// Draw the circles on `layer` (already uploaded by [`PrimitiveBatcher::upload`]) into `pass`
+    /// (open on the painter's target).
     pub fn draw_layer(
         &self,
         layer: i16,
-        encoder: &mut wgpu::CommandEncoder,
-        targets: &Targets<'_>,
+        pass: &mut wgpu::RenderPass<'_>,
         camera_bg: &wgpu::BindGroup,
     ) {
         // `pending` is sorted by layer, so this layer's circles are a contiguous range.
@@ -172,14 +174,6 @@ impl PrimitiveBatcher {
             return;
         }
 
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("prim.circle.pass"),
-            color_attachments: &[Some(targets.color_attachment(wgpu::LoadOp::Load))],
-            depth_stencil_attachment: targets.depth_attachment(wgpu::LoadOp::Load),
-            occlusion_query_set: None,
-            timestamp_writes: None,
-            multiview_mask: None,
-        });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, camera_bg, &[]);
         pass.set_vertex_buffer(0, self.quad_vb.slice(..));

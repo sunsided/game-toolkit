@@ -13,7 +13,6 @@ categories = ["game-development", "gui"]
 
 [dependencies]
 anyhow      = { workspace = true }
-log         = { workspace = true }
 wgpu        = { workspace = true }
 winit       = { workspace = true }
 egui        = { workspace = true }

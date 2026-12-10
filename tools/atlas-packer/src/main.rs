@@ -9,6 +9,7 @@
 //! atlas-packer --input sprites/ --output atlas.png --metadata atlas.json [--max-size 2048] [--padding 2]
 //! ```
 
+use std::cmp::Ordering;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
@@ -16,6 +17,10 @@ use clap::Parser;
 use etagere::{AtlasAllocator, size2};
 use image::RgbaImage;
 use serde_json::json;
+
+/// Largest square side `etagere`'s allocator accepts: it asserts the area fits in an `i32`,
+/// and `46_340` is `floor(sqrt(i32::MAX))`.
+const MAX_ALLOCATOR_SIZE: i64 = 46_340;
 
 #[derive(Parser)]
 #[command(
@@ -33,10 +38,10 @@ struct Args {
     #[arg(long)]
     metadata: PathBuf,
     /// Maximum atlas size (square), in pixels.
-    #[arg(long, default_value_t = 2048)]
+    #[arg(long, default_value_t = 2048, value_parser = clap::value_parser!(u32).range(1..=MAX_ALLOCATOR_SIZE))]
     max_size: u32,
     /// Gutter between sprites, in pixels.
-    #[arg(long, default_value_t = 2)]
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(0..=MAX_ALLOCATOR_SIZE))]
     padding: u32,
 }
 
@@ -87,7 +92,10 @@ fn main() -> Result<()> {
         std::cmp::Reverse(w as u64 * h as u64)
     });
 
-    let mut atlas = AtlasAllocator::new(size2(args.max_size as i32, args.max_size as i32));
+    // Every rect carries `pad` on its right and bottom, so give the allocator that much extra:
+    // a sprite may then end flush with `max_size`, and `x + w <= max_size` still holds.
+    let side = (args.max_size + args.padding).min(MAX_ALLOCATOR_SIZE as u32) as i32;
+    let mut atlas = AtlasAllocator::new(size2(side, side));
     let pad = args.padding as i32;
     let mut placed: Vec<Placed> = Vec::with_capacity(sprites.len());
     let (mut used_w, mut used_h) = (0u32, 0u32);
@@ -116,7 +124,9 @@ fn main() -> Result<()> {
     out.save(&args.output)
         .with_context(|| format!("write atlas {}", args.output.display()))?;
 
-    // Aseprite-compatible "hash" sheet JSON (BTreeMap-backed, so frame keys are sorted).
+    // Aseprite-compatible "hash" sheet JSON. The loader takes frame order from key order, so
+    // keys go in natural order (`f_2` before `f_10`); `preserve_order` keeps that order.
+    placed.sort_by(|a, b| natural_cmp(&sprites[a.src].name, &sprites[b.src].name));
     let atlas_name = args
         .output
         .file_name()
@@ -156,4 +166,58 @@ fn main() -> Result<()> {
         args.metadata.display()
     );
     Ok(())
+}
+
+/// Compare `a` and `b` with runs of ASCII digits taken as numbers, so `f_2` sorts before
+/// `f_10`. Equal numbers with different leading zeros order the shorter run first.
+fn natural_cmp(mut a: &str, mut b: &str) -> Ordering {
+    loop {
+        let (Some(x), Some(y)) = (a.chars().next(), b.chars().next()) else {
+            return a.len().cmp(&b.len());
+        };
+        if x.is_ascii_digit() && y.is_ascii_digit() {
+            let (na, ra) = split_digits(a);
+            let (nb, rb) = split_digits(b);
+            let (ta, tb) = (na.trim_start_matches('0'), nb.trim_start_matches('0'));
+            let ord = ta
+                .len()
+                .cmp(&tb.len())
+                .then_with(|| ta.cmp(tb))
+                .then_with(|| na.len().cmp(&nb.len()));
+            if ord != Ordering::Equal {
+                return ord;
+            }
+            (a, b) = (ra, rb);
+        } else {
+            if x != y {
+                return x.cmp(&y);
+            }
+            (a, b) = (&a[x.len_utf8()..], &b[y.len_utf8()..]);
+        }
+    }
+}
+
+/// `s` split after its leading run of ASCII digits.
+fn split_digits(s: &str) -> (&str, &str) {
+    s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::natural_cmp;
+
+    /// Digit runs compare by value, the rest character by character.
+    #[test]
+    fn natural_order() {
+        let mut names = vec![
+            "f_10.png", "f_2.png", "f_1.png", "g.png", "f_02.png", "f.png",
+        ];
+        names.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(
+            names,
+            [
+                "f.png", "f_1.png", "f_2.png", "f_02.png", "f_10.png", "g.png"
+            ]
+        );
+    }
 }

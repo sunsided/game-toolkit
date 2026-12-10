@@ -10,24 +10,37 @@ pub(crate) type CustomFn = Box<dyn FnOnce(&mut CustomPass<'_>)>;
 /// Queued custom passes, in call order per layer.
 #[derive(Default)]
 pub(crate) struct CustomPasses {
+    /// Queued passes. In call order until the first [`CustomPasses::take_layer`], which
+    /// stably sorts them by descending layer so each layer is a contiguous run (call order
+    /// kept) and the lowest layer sits at the tail, where taking it is a cheap truncate.
     pending: Vec<(i16, CustomFn)>,
+    /// `pending` is sorted by descending layer; reset by [`CustomPasses::push`].
+    sorted: bool,
 }
 
 impl CustomPasses {
     pub fn push(&mut self, layer: i16, f: CustomFn) {
         self.pending.push((layer, f));
+        self.sorted = false;
     }
 
-    pub fn collect_layers(&self, out: &mut std::collections::BTreeSet<i16>) {
+    pub fn collect_layers(&self, out: &mut Vec<i16>) {
         out.extend(self.pending.iter().map(|(layer, _)| *layer));
     }
 
     /// Take this layer's passes, in the order they were queued.
+    ///
+    /// Taking layers in ascending order (as the frame loop does) drains from the tail, so a
+    /// frame costs one sort plus O(passes), not O(layers x passes).
     pub fn take_layer(&mut self, layer: i16) -> Vec<CustomFn> {
-        self.pending
-            .extract_if(.., |(l, _)| *l == layer)
-            .map(|(_, f)| f)
-            .collect()
+        if !self.sorted {
+            self.pending.sort_by_key(|(l, _)| std::cmp::Reverse(*l));
+            self.sorted = true;
+        }
+
+        let lo = self.pending.partition_point(|(l, _)| *l > layer);
+        let hi = self.pending.partition_point(|(l, _)| *l >= layer);
+        self.pending.drain(lo..hi).map(|(_, f)| f).collect()
     }
 
     pub fn clear(&mut self) {
@@ -202,5 +215,62 @@ impl<'a> CustomPass<'a> {
     /// Size of the target in pixels: the virtual resolution, else the window's size.
     pub fn size(&self) -> [u32; 2] {
         self.size
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use super::*;
+
+    /// Records its id into the shared log when dropped, so a test can see pass order
+    /// without a GPU to run the passes on.
+    struct DropTag(u32, Rc<RefCell<Vec<u32>>>);
+
+    impl Drop for DropTag {
+        fn drop(&mut self) {
+            self.1.borrow_mut().push(self.0);
+        }
+    }
+
+    /// A pass that only carries a [`DropTag`].
+    fn tagged(id: u32, log: &Rc<RefCell<Vec<u32>>>) -> CustomFn {
+        let tag = DropTag(id, Rc::clone(log));
+        Box::new(move |_| drop(tag))
+    }
+
+    /// Drop the passes `take_layer` returns, in order, and return the ids they logged.
+    fn take(passes: &mut CustomPasses, layer: i16, log: &Rc<RefCell<Vec<u32>>>) -> Vec<u32> {
+        drop(passes.take_layer(layer));
+        log.borrow_mut().drain(..).collect()
+    }
+
+    #[test]
+    fn take_layer_returns_each_layer_in_call_order() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut passes = CustomPasses::default();
+        for (id, layer) in [(1, 2), (2, -1), (3, 2), (4, 0), (5, -1)] {
+            passes.push(layer, tagged(id, &log));
+        }
+
+        assert_eq!(take(&mut passes, -1, &log), [2, 5]);
+        assert_eq!(take(&mut passes, 0, &log), [4]);
+        assert_eq!(take(&mut passes, 1, &log), [0u32; 0]);
+        assert_eq!(take(&mut passes, 2, &log), [1, 3]);
+        assert!(passes.is_empty());
+    }
+
+    #[test]
+    fn take_layer_works_out_of_order_and_after_more_pushes() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut passes = CustomPasses::default();
+        passes.push(0, tagged(1, &log));
+        passes.push(3, tagged(2, &log));
+
+        assert_eq!(take(&mut passes, 3, &log), [2]);
+        passes.push(0, tagged(3, &log));
+        assert_eq!(take(&mut passes, 0, &log), [1, 3]);
+        assert!(passes.is_empty());
     }
 }

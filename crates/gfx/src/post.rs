@@ -399,6 +399,26 @@ pub struct ShaderEffect {
     /// Whether the missing `source` has been reported, so it is logged once rather than
     /// every frame; cleared when it resolves or changes.
     source_warned: bool,
+    /// Bind groups built for recent sets of input views, so a steady frame reuses them
+    /// instead of creating one per run. See [`ShaderEffect::bind_group`].
+    bind_groups: Vec<CachedBindGroup>,
+    /// Number of [`PostEffect::apply`] runs so far; ages [`Self::bind_groups`] entries.
+    runs: u64,
+}
+
+/// The views a [`ShaderEffect`] bind group samples: `input_tex`, `history_tex`, the
+/// palette indices and `source_tex`, in binding order. `TextureView` compares by identity,
+/// and holding these clones keeps the views alive, so a match means the very same views.
+type BoundViews = [wgpu::TextureView; 4];
+
+/// A [`ShaderEffect`] bind group with the views it was built for.
+struct CachedBindGroup {
+    /// The views bound at bindings 0, 4, 5 and 6.
+    views: BoundViews,
+    /// The group-0 bind group built from `views`.
+    bind_group: wgpu::BindGroup,
+    /// The [`ShaderEffect::runs`] count when this entry was last used.
+    last_run: u64,
 }
 
 struct Params {
@@ -569,7 +589,83 @@ impl ShaderEffect {
             history: false,
             source: None,
             source_warned: false,
+            bind_groups: Vec::new(),
+            runs: 0,
         }
+    }
+
+    /// The bind group for `views` (see [`BoundViews`]), reused from an earlier run when the
+    /// views are the same, else built and cached.
+    ///
+    /// Entries unused for two runs are dropped: the stage's ping-pong history alternates
+    /// between two sets of views, and anything older belongs to targets that were recreated
+    /// (resize) or a source texture that was replaced (hot reload), which this lets go of.
+    fn bind_group(
+        &mut self,
+        device: &wgpu::Device,
+        views: [&wgpu::TextureView; 4],
+    ) -> wgpu::BindGroup {
+        self.runs += 1;
+        let run = self.runs;
+        self.bind_groups.retain(|c| c.last_run + 2 >= run);
+        if let Some(cached) = self
+            .bind_groups
+            .iter_mut()
+            .find(|c| c.views.iter().eq(views))
+        {
+            cached.last_run = run;
+            return cached.bind_group.clone();
+        }
+
+        let bind_group = self.create_bind_group(device, views);
+        self.bind_groups.push(CachedBindGroup {
+            views: views.map(Clone::clone),
+            bind_group: bind_group.clone(),
+            last_run: run,
+        });
+        bind_group
+    }
+
+    /// Build the group-0 bind group with `input`, `history`, `indices` and `source` views.
+    fn create_bind_group(
+        &self,
+        device: &wgpu::Device,
+        [input, history, indices, source]: [&wgpu::TextureView; 4],
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("post.bg"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(input),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.samplers[0]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.samplers[1]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.globals.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(history),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(indices),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(source),
+                },
+            ],
+        })
     }
 
     /// Bind painter texture `source` as `source_tex`, besides the scene in `input_tex`: an
@@ -652,40 +748,10 @@ impl PostEffect for ShaderEffect {
         }
         let history = pass.history.filter(|_| self.history).unwrap_or(pass.input);
         let indices = pass.indices.unwrap_or(pass.input);
-        let bind_group = pass.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("post.bg"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(pass.input),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.samplers[0]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.samplers[1]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: self.globals.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(history),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(indices),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::TextureView(source.unwrap_or(pass.input)),
-                },
-            ],
-        });
+        let bind_group = self.bind_group(
+            pass.device,
+            [pass.input, history, indices, source.unwrap_or(pass.input)],
+        );
         let mut rp = pass.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("post.pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {

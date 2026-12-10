@@ -98,7 +98,11 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<ParsedSheet> {
         .meta
         .frame_tags
         .into_iter()
-        .map(parse_tag)
+        .map(|t| {
+            let tag = parse_tag(t)?;
+            tag.validate(frames.len())?;
+            Ok(tag)
+        })
         .collect::<Result<Vec<_>>>()?;
     Ok(ParsedSheet {
         sheet_size: (doc.meta.size.w, doc.meta.size.h),
@@ -202,5 +206,26 @@ mod tests {
                        "frameTags":[{"name":"t","from":0,"to":0,"direction":"pingpong_reverse"}]}}"#;
         let err = parse(json.as_bytes()).unwrap_err().to_string();
         assert!(err.contains("unsupported direction"), "{err}");
+    }
+
+    /// A tag whose `from` is after its `to` is an error, not an empty or wrapped animation.
+    #[test]
+    fn rejects_inverted_tag_range() {
+        let json = r#"{"frames":[{"frame":{"x":0,"y":0,"w":8,"h":8}},{"frame":{"x":8,"y":0,"w":8,"h":8}}],
+                       "meta":{"size":{"w":16,"h":8},"frameTags":[{"name":"t","from":1,"to":0}]}}"#;
+        let err = parse(json.as_bytes()).unwrap_err().to_string();
+        assert!(
+            err.contains("starts at frame 1 after it ends at frame 0"),
+            "{err}"
+        );
+    }
+
+    /// A tag reaching past the last frame is an error, not an out-of-bounds index later.
+    #[test]
+    fn rejects_tag_past_last_frame() {
+        let json = r#"{"frames":[{"frame":{"x":0,"y":0,"w":8,"h":8}}],
+                       "meta":{"size":{"w":8,"h":8},"frameTags":[{"name":"t","from":0,"to":1}]}}"#;
+        let err = parse(json.as_bytes()).unwrap_err().to_string();
+        assert!(err.contains("only 1 frames"), "{err}");
     }
 }

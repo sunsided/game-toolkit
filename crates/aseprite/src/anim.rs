@@ -56,26 +56,53 @@ impl AnimationPlayer {
     }
 
     /// Accumulate `dt` seconds, stepping through as many frames as their durations allow.
+    ///
+    /// A `dt` that is zero, negative, NaN or infinite is ignored.
     pub fn advance(&mut self, sheet: &SpriteSheet, dt: f32) {
         let len = self.anim.len();
-        if len <= 1 {
+        // A non-finite `dt` would leave `elapsed` above every duration and loop forever.
+        if len <= 1 || !dt.is_finite() || dt <= 0.0 {
             return;
         }
         self.elapsed += dt;
-        // Guard against a zero-duration frame spinning the loop forever.
+        // Whole cycles end where they started, so dropping them leaves the frame unchanged
+        // and bounds the loop below to one cycle's steps however large `dt` is.
+        let cycle = self.cycle_duration(sheet);
+        if self.elapsed >= cycle {
+            self.elapsed %= cycle;
+        }
+
         loop {
-            let dur = sheet
-                .frames
-                .get(self.current_index())
-                .map(|f| f.duration)
-                .unwrap_or(0.1)
-                .max(1e-4);
+            let dur = self.frame_duration(sheet, self.local);
             if self.elapsed < dur {
                 break;
             }
             self.elapsed -= dur;
             self.step(len);
         }
+    }
+
+    /// Seconds frame `local` (an offset within the tag) shows for. A missing frame counts as
+    /// 0.1 s, and every frame lasts at least 0.1 ms so a zero duration cannot spin the loop.
+    fn frame_duration(&self, sheet: &SpriteSheet, local: usize) -> f32 {
+        sheet
+            .frames
+            .get(self.anim.from + local)
+            .map_or(0.1, |f| f.duration)
+            .max(1e-4)
+    }
+
+    /// Seconds until playback returns to the same frame and sweep direction: every frame once,
+    /// plus the inner frames a second time on the way back for ping-pong.
+    fn cycle_duration(&self, sheet: &SpriteSheet) -> f32 {
+        let len = self.anim.len();
+        let once: f32 = (0..len).map(|i| self.frame_duration(sheet, i)).sum();
+        let back: f32 = match self.anim.direction {
+            Direction::PingPong => (1..len - 1).map(|i| self.frame_duration(sheet, i)).sum(),
+            Direction::Forward | Direction::Reverse => 0.0,
+        };
+
+        once + back
     }
 
     fn step(&mut self, len: usize) {
@@ -209,5 +236,61 @@ mod tests {
         let mut p = AnimationPlayer::new(&s, "t").unwrap();
         p.advance(&s, 1.0);
         assert_eq!(p.current_index(), 0);
+    }
+
+    /// NaN or infinite `dt` returns at once instead of spinning, and leaves the frame alone.
+    #[test]
+    fn non_finite_dt_is_ignored() {
+        let s = sheet(3, 0.1, Direction::Forward);
+        let mut p = AnimationPlayer::new(&s, "t").unwrap();
+        for dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
+            p.advance(&s, dt);
+        }
+        assert_eq!(p.current_index(), 0);
+        p.advance(&s, 0.1);
+        assert_eq!(p.current_index(), 1);
+    }
+
+    /// A huge finite `dt` wraps whole cycles away instead of stepping through each one.
+    #[test]
+    fn huge_dt_terminates() {
+        for dir in [Direction::Forward, Direction::Reverse, Direction::PingPong] {
+            let s = sheet(3, 0.1, dir);
+            let mut p = AnimationPlayer::new(&s, "t").unwrap();
+            p.advance(&s, 1e30);
+            assert!(p.current_index() < 3);
+        }
+    }
+
+    /// Whole cycles (ping-pong: 0 1 2 1, i.e. 0.4 s) land back on the same frame.
+    #[test]
+    fn whole_cycles_keep_the_frame() {
+        let s = sheet(3, 0.125, Direction::PingPong);
+        let mut p = AnimationPlayer::new(&s, "t").unwrap();
+        p.advance(&s, 0.125);
+        assert_eq!(p.current_index(), 1);
+        p.advance(&s, 0.5 * 4.0);
+        assert_eq!(p.current_index(), 1);
+        p.advance(&s, 0.125);
+        assert_eq!(p.current_index(), 2);
+    }
+
+    #[test]
+    fn wrapped_ping_pong_matches_step_by_step_playback() {
+        // Frames 0 1 2 3 2 1 | 0 ...: one cycle is 6 frame times, the inner frames twice.
+        let s = sheet(4, 0.125, Direction::PingPong);
+        for steps in 0..20 {
+            let mut stepped = AnimationPlayer::new(&s, "t").unwrap();
+            for _ in 0..steps {
+                stepped.advance(&s, 0.125);
+            }
+            let mut wrapped = AnimationPlayer::new(&s, "t").unwrap();
+            wrapped.advance(&s, 0.125 * steps as f32 + 0.75 * 1000.0);
+            assert_eq!(
+                wrapped.current_index(),
+                stepped.current_index(),
+                "after {steps} steps"
+            );
+        }
     }
 }

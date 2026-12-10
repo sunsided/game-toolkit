@@ -54,6 +54,9 @@ pub struct Assets {
     #[cfg(not(target_arch = "wasm32"))]
     rx: Option<Receiver<PathBuf>>,
     pending: HashSet<PathBuf>,
+    /// Web: resolved paths whose preload fetch failed, so [`Assets::read`] can say so.
+    #[cfg(target_arch = "wasm32")]
+    failed: HashSet<PathBuf>,
     /// Native debug builds: the web preload list, to warn about reads it doesn't cover.
     #[cfg(not(target_arch = "wasm32"))]
     web_list: Option<WebList>,
@@ -69,9 +72,11 @@ struct WebList {
     warned: Mutex<HashSet<PathBuf>>,
 }
 
-/// Parse a `manifest.txt`: one path per line, blank lines and `#` comments ignored.
+/// Parse a `manifest.txt`: one path per line, blank lines and `#` comments ignored. A leading
+/// UTF-8 byte-order mark (as some Windows editors write) is skipped.
 pub fn parse_manifest(text: &str) -> Vec<String> {
-    text.lines()
+    text.trim_start_matches('\u{feff}')
+        .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(str::to_owned)
@@ -84,6 +89,35 @@ fn normalize(path: &Path) -> PathBuf {
     path.components()
         .filter(|c| !matches!(c, Component::CurDir))
         .collect()
+}
+
+/// Error text for a web read of `path` that isn't in memory: either its preload fetch failed
+/// (`fetch_failed`), or it was never listed in the manifest under `root`.
+#[cfg_attr(
+    not(any(target_arch = "wasm32", test)),
+    expect(dead_code, reason = "web only")
+)]
+fn not_preloaded_message(path: &Path, root: &Path, fetch_failed: bool) -> String {
+    if fetch_failed {
+        format!(
+            "asset {} is listed but failed to preload; see the earlier fetch warning",
+            path.display()
+        )
+    } else {
+        format!(
+            "asset {} was not preloaded; list it in {}/{MANIFEST_FILE}",
+            path.display(),
+            root.display()
+        )
+    }
+}
+
+/// The paths in `listed` that do not exist on disk, sorted for stable output.
+#[cfg(not(target_arch = "wasm32"))]
+fn missing_on_disk(listed: &HashSet<PathBuf>) -> Vec<&PathBuf> {
+    let mut missing: Vec<_> = listed.iter().filter(|p| !p.exists()).collect();
+    missing.sort();
+    missing
 }
 
 impl Assets {
@@ -107,6 +141,8 @@ impl Assets {
             #[cfg(not(target_arch = "wasm32"))]
             rx: None,
             pending: HashSet::new(),
+            #[cfg(target_arch = "wasm32")]
+            failed: HashSet::new(),
             #[cfg(not(target_arch = "wasm32"))]
             web_list: None,
         };
@@ -150,9 +186,19 @@ impl Assets {
         let _ = paths;
     }
 
+    /// Install `paths` as the web preload list, warning about entries missing on disk, since
+    /// the web build would fail to fetch those.
     #[cfg(not(target_arch = "wasm32"))]
     fn set_web_list(&mut self, source: String, hint: &'static str, paths: Vec<String>) {
-        let listed = paths.iter().map(|p| normalize(&self.resolve(p))).collect();
+        let listed: HashSet<PathBuf> = paths.iter().map(|p| normalize(&self.resolve(p))).collect();
+        for missing in missing_on_disk(&listed) {
+            log::warn!(
+                "{} lists {}, which does not exist; the web build will fail to fetch it",
+                source,
+                missing.display()
+            );
+        }
+
         self.web_list = Some(WebList {
             source,
             hint,
@@ -220,11 +266,11 @@ impl Assets {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            anyhow::bail!(
-                "asset {} was not preloaded; list it in {}/{MANIFEST_FILE}",
-                p.display(),
-                self.root.display()
-            )
+            anyhow::bail!(not_preloaded_message(
+                &p,
+                &self.root,
+                self.failed.contains(&p)
+            ))
         }
     }
 
@@ -307,6 +353,40 @@ mod tests {
     fn parse_manifest_skips_comments_and_blanks() {
         let text = "# header\n\nsprites/a.png\n  b.wav  \n#c.png\n";
         assert_eq!(parse_manifest(text), ["sprites/a.png", "b.wav"]);
+    }
+
+    /// A UTF-8 BOM before the first entry must not become part of its path.
+    #[test]
+    fn parse_manifest_strips_leading_bom() {
+        let text = "\u{feff}sprites/a.png\r\nb.wav\n";
+        assert_eq!(parse_manifest(text), ["sprites/a.png", "b.wav"]);
+        assert_eq!(
+            parse_manifest("\u{feff}# only a comment\n"),
+            Vec::<String>::new()
+        );
+    }
+
+    /// A failed fetch is reported as such, not as a missing manifest entry.
+    #[test]
+    fn not_preloaded_message_distinguishes_failed_fetches() {
+        let (path, root) = (Path::new("assets/a.png"), Path::new("assets"));
+        assert!(not_preloaded_message(path, root, true).contains("failed to preload"));
+        let unlisted = not_preloaded_message(path, root, false);
+        assert!(unlisted.contains("list it in assets/manifest.txt"));
+    }
+
+    /// Listed paths that are absent on disk are reported; present ones are not.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn missing_on_disk_reports_only_absent_paths() {
+        let listed: HashSet<PathBuf> = ["Cargo.toml", "does-not-exist.bin"]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        assert_eq!(
+            missing_on_disk(&listed),
+            [&PathBuf::from("does-not-exist.bin")]
+        );
     }
 
     #[test]
