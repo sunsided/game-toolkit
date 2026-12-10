@@ -10,6 +10,14 @@ impl Assets {
     /// Fetch every path in `paths` (relative to the asset root) into memory, so later
     /// [`Assets::read`] calls succeed synchronously. All requests are issued before the first
     /// one is awaited, so they download in parallel.
+    ///
+    /// A file that fails to download is logged and skipped rather than failing the whole
+    /// preload, so one bad manifest entry doesn't keep the game from starting; reading that
+    /// file later returns an error saying its fetch failed.
+    ///
+    /// # Errors
+    ///
+    /// Fails only when there is no browser `window` to fetch with.
     pub async fn preload<I, S>(&mut self, paths: I) -> Result<()>
     where
         I: IntoIterator<Item = S>,
@@ -26,8 +34,14 @@ impl Assets {
             })
             .collect();
         for (rel, promise) in pending {
-            let bytes = response_bytes(promise, &self.url(&rel)).await?;
-            self.insert(rel, bytes);
+            match response_bytes(promise, &self.url(&rel)).await {
+                Ok(bytes) => self.insert(rel, bytes),
+                Err(e) => {
+                    log::warn!("skipping asset {rel}: {e:#}");
+                    let path = self.resolve(&rel);
+                    self.failed.insert(path);
+                }
+            }
         }
         Ok(())
     }
