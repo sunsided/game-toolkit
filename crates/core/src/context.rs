@@ -16,6 +16,8 @@ use crate::time::Time;
 pub enum GameEvent {
     /// The window's new size in physical pixels. Never zero on either side: the `0 x 0`
     /// resize of a minimized window (Windows) is dropped, and the game keeps its last size.
+    /// While minimized the game is paused (no `update` or `render`); the first frame after
+    /// the restore has a zero `delta`.
     Resized {
         width: u32,
         height: u32,

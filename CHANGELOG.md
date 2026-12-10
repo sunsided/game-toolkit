@@ -36,6 +36,9 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- A minimized window (Windows, `0 x 0`) pauses the game: the loop sleeps until the next event
+  instead of running `update` at full speed with nothing to present. The paused time is not
+  replayed after the restore.
 - A required `EXPERIMENTAL_*` feature without `experimental_features` is reported as missing
   (`DeviceRequirementsError`, or the `continue_without_requirements` fallback). Before, it passed
   the check on an adapter that has it, and `request_device` then failed init with a plain error,
