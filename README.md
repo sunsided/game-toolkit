@@ -90,8 +90,8 @@ matter; init fails with a `DeviceRequirementsError` naming what the adapter lack
 `ctx.gfx.unmet_requirements()`), ask for `preferred_limits` / `preferred_features` that are
 clamped to the adapter and never fail, or edit the request in `device_hook`. Experimental wgpu
 features such as mesh shaders also need `experimental_features` (the game makes the token with
-`unsafe { wgpu::ExperimentalFeatures::enabled() }`); with `EXPERIMENTAL_MESH_SHADER` granted,
-the mesh-shader limits follow the adapter.
+`unsafe { wgpu::ExperimentalFeatures::enabled() }`); with a mesh-shader or ray-tracing feature
+granted, its limits follow the adapter.
 For pixel art, `virtual_resolution: Some((320, 180))` makes the painter draw into a canvas of
 that size, scaled onto the window by `scale_mode` (`ScaleMode::Integer` by default: whole
 multiples, the rest of the window is `border_color`; or `Fit` / `Stretch`). `ctx.gfx.size()`
