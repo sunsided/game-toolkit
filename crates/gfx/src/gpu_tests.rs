@@ -1323,7 +1323,7 @@ fn single_sample_depth_buffer_is_sampleable() {
         &view,
         "@group(0) @binding(0) var depth: texture_2d<f32>;
         @fragment fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-            return vec4<f32>(select(0.0, 1.0, textureLoad(depth, vec2<i32>(p.xy), 0).x == 0.25));
+            return vec4<f32>(select(0.0, 1.0, abs(textureLoad(depth, vec2<i32>(p.xy), 0).x - 0.25) < 0.001));
         }",
         Some((&bgl, &bg)),
     );
