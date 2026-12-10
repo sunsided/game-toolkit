@@ -59,14 +59,11 @@ impl SpriteSheet {
             return Err(anyhow!("{path} has no drawable frames"));
         }
 
-        // All native frames share the canvas size, so a uniform grid packs them tightly.
-        let cols = (n as f64).sqrt().ceil() as u32;
-        let cols = cols.max(1);
-        let rows = n.div_ceil(cols);
-        let atlas_w = cols * fw;
-        let atlas_h = rows * fh;
+        let max_side = gfx.device().limits().max_texture_dimension_2d;
+        let (cols, atlas_w, atlas_h) =
+            grid_atlas_size(n, fw, fh, max_side).map_err(|e| anyhow!("{path}: {e}"))?;
 
-        let mut atlas = vec![0u8; (atlas_w * atlas_h * 4) as usize];
+        let mut atlas = vec![0u8; atlas_w as usize * atlas_h as usize * 4];
         let mut frames = Vec::with_capacity(n as usize);
         for i in 0..n {
             let frame = ase.frame(i);
@@ -88,15 +85,16 @@ impl SpriteSheet {
                 AnimationDirection::PingPong => Direction::PingPong,
             };
             let name = tag.name().to_string();
-            animations.insert(
-                name.clone(),
-                Animation {
-                    name,
-                    from: tag.from_frame() as usize,
-                    to: tag.to_frame() as usize,
-                    direction,
-                },
-            );
+            let animation = Animation {
+                name: name.clone(),
+                from: tag.from_frame() as usize,
+                to: tag.to_frame() as usize,
+                direction,
+            };
+            animation
+                .validate(n as usize)
+                .map_err(|e| anyhow!("{path}: {e}"))?;
+            animations.insert(name, animation);
         }
 
         Ok(Self {
@@ -210,14 +208,54 @@ fn uv_frame(x: u32, y: u32, w: u32, h: u32, aw: u32, ah: u32, duration_ms: u32) 
     }
 }
 
+/// Columns and pixel size `(cols, width, height)` of a square-ish grid holding `n` frames of
+/// `fw x fh` pixels. All native frames share the canvas size, so a uniform grid packs them
+/// tightly.
+///
+/// # Errors
+///
+/// If either side would exceed `max_side` (the device's `max_texture_dimension_2d`).
+fn grid_atlas_size(n: u32, fw: u32, fh: u32, max_side: u32) -> Result<(u32, u32, u32)> {
+    let cols = ((n as f64).sqrt().ceil() as u32).max(1);
+    let rows = n.div_ceil(cols);
+    let w = u64::from(cols) * u64::from(fw);
+    let h = u64::from(rows) * u64::from(fh);
+    if w > u64::from(max_side) || h > u64::from(max_side) {
+        return Err(anyhow!(
+            "{n} frames of {fw}x{fh} need a {w}x{h} atlas, above the GPU's {max_side} pixel limit"
+        ));
+    }
+
+    Ok((cols, w as u32, h as u32))
+}
+
 /// Copy `src` into `dst` (an RGBA8 buffer `dst_w` pixels wide) at top-left `(ox, oy)`.
 fn blit(dst: &mut [u8], dst_w: u32, src: &RgbaImage, ox: u32, oy: u32) {
     let (sw, sh) = src.dimensions();
     let src = src.as_raw();
-    let row_bytes = (sw * 4) as usize;
-    for row in 0..sh {
-        let s = (row * sw * 4) as usize;
-        let d = (((oy + row) * dst_w + ox) * 4) as usize;
+    let (sw, dst_w, ox, oy) = (sw as usize, dst_w as usize, ox as usize, oy as usize);
+    let row_bytes = sw * 4;
+    for row in 0..sh as usize {
+        let s = row * row_bytes;
+        let d = ((oy + row) * dst_w + ox) * 4;
         dst[d..d + row_bytes].copy_from_slice(&src[s..s + row_bytes]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grid_atlas_size;
+
+    /// Five frames pack into a 3x2 grid.
+    #[test]
+    fn grid_fits_within_limit() {
+        assert_eq!(grid_atlas_size(5, 16, 8, 8192).unwrap(), (3, 48, 16));
+    }
+
+    /// A grid over the device limit is an error, and huge sizes do not overflow `u32`.
+    #[test]
+    fn grid_over_limit_is_rejected() {
+        assert!(grid_atlas_size(5, 16, 8, 47).is_err());
+        assert!(grid_atlas_size(4, u32::MAX, 1, u32::MAX).is_err());
     }
 }

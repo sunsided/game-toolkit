@@ -98,3 +98,41 @@ fn simulation_steps_and_reads_back_without_a_window() {
     let expected: Vec<u32> = (0..LEN).map(|i| i + STEPS).collect();
     assert_eq!(values, expected);
 }
+
+/// A newer request that maps first waits behind an older one still in flight, so
+/// `try_take` hands results back in request order.
+#[test]
+fn readback_ring_returns_results_in_request_order() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let src = PingPong::new(&device, "src", &[7u32, 9]);
+    let mut ring = ReadbackRing::<u32>::new(&device, "order", 1, 2);
+
+    // The older request stays unsubmitted while the newer one is submitted and mapped.
+    let mut older = device.create_command_encoder(&Default::default());
+    assert!(ring.request(&mut older, src.front(), 0..1));
+    let mut newer = device.create_command_encoder(&Default::default());
+    assert!(ring.request(&mut newer, src.front(), 1..2));
+    queue.submit([newer.finish()]);
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    assert_eq!(
+        ring.try_take(&device),
+        None,
+        "newer result jumped the queue"
+    );
+
+    queue.submit([older.finish()]);
+    let take = |ring: &mut ReadbackRing<u32>| loop {
+        if let Some(values) = ring.try_take(&device) {
+            break values;
+        }
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+    };
+    assert_eq!(take(&mut ring), vec![7]);
+    assert_eq!(take(&mut ring), vec![9]);
+}

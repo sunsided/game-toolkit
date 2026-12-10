@@ -30,6 +30,31 @@ impl Animation {
         self.to.saturating_sub(self.from) + 1
     }
 
+    /// Check that the tag spans `from..=to` within a sheet of `frames` frames.
+    ///
+    /// # Errors
+    ///
+    /// If `from > to`, or `to` is past the last frame.
+    pub(crate) fn validate(&self, frames: usize) -> anyhow::Result<()> {
+        if self.from > self.to {
+            anyhow::bail!(
+                "tag {:?} starts at frame {} after it ends at frame {}",
+                self.name,
+                self.from,
+                self.to
+            );
+        }
+        if self.to >= frames {
+            anyhow::bail!(
+                "tag {:?} ends at frame {}, but the sheet has only {frames} frames",
+                self.name,
+                self.to
+            );
+        }
+
+        Ok(())
+    }
+
     /// A tag always spans at least its single `from` frame; provided for lint symmetry.
     pub fn is_empty(&self) -> bool {
         self.to < self.from

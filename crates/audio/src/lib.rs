@@ -599,11 +599,15 @@ impl Audio {
 }
 
 /// Linear amplitude (`1.0` unity, `0.0` silence) to kira's decibels.
+///
+/// Zero, negative and NaN volumes map to [`Decibels::SILENCE`]; infinity clamps to
+/// [`f32::MAX`] first, so kira never sees a non-finite decibel value.
 pub(crate) fn amplitude_to_db(volume: f32) -> Decibels {
-    if volume <= 0.0 {
-        Decibels::SILENCE
+    // `> 0.0` is false for NaN, so NaN lands in the silent branch too.
+    if volume > 0.0 {
+        Decibels::from(20.0 * volume.min(f32::MAX).log10())
     } else {
-        Decibels::from(20.0 * volume.log10())
+        Decibels::SILENCE
     }
 }
 
@@ -616,6 +620,15 @@ mod tests {
         assert_eq!(amplitude_to_db(1.0), Decibels::IDENTITY);
         assert_eq!(amplitude_to_db(0.0), Decibels::SILENCE);
         assert!((amplitude_to_db(0.5).0 + 6.02).abs() < 0.01);
+    }
+
+    /// Non-finite and negative volumes must never reach kira as NaN or infinite decibels.
+    #[test]
+    fn amplitude_to_db_handles_non_finite_volumes() {
+        assert_eq!(amplitude_to_db(f32::NAN), Decibels::SILENCE);
+        assert_eq!(amplitude_to_db(-1.0), Decibels::SILENCE);
+        assert_eq!(amplitude_to_db(f32::NEG_INFINITY), Decibels::SILENCE);
+        assert!(amplitude_to_db(f32::INFINITY).0.is_finite());
     }
 
     #[test]

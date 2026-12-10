@@ -74,6 +74,10 @@ impl<'a> KernelBuilder<'a> {
     /// `WORKGROUP_SIZE_Z` (`u32` constants) ahead of the source, so writing
     /// `@workgroup_size(WORKGROUP_SIZE_X, WORKGROUP_SIZE_Y)` keeps the two in step.
     ///
+    /// The workgroup count per dimension is capped by the device's
+    /// `max_compute_workgroups_per_dimension` (65535 by default), so a grid can be at most
+    /// that many times this size along each axis; see [`Kernel::dispatch`].
+    ///
     /// # Panics
     ///
     /// [`Self::build`] panics if a component is zero.
@@ -137,8 +141,15 @@ impl<'a> KernelBuilder<'a> {
             pipeline,
             layout,
             workgroup_size: self.workgroup_size,
+            max_workgroups: device.limits().max_compute_workgroups_per_dimension,
         }
     }
+}
+
+/// Whether every component of `workgroups` is at most `max` (the device's
+/// `max_compute_workgroups_per_dimension`).
+fn within_dispatch_limit(workgroups: [u32; 3], max: u32) -> bool {
+    workgroups.iter().all(|&n| n <= max)
 }
 
 /// The constants injected ahead of a kernel's source, on one line.
@@ -207,6 +218,8 @@ pub struct Kernel {
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     workgroup_size: [u32; 3],
+    /// The device's `max_compute_workgroups_per_dimension`, checked before every dispatch.
+    max_workgroups: u32,
 }
 
 impl Kernel {
@@ -271,6 +284,9 @@ impl Kernel {
 
     /// Record one dispatch of exactly `workgroups` (`[x, y, z]`) into `encoder`, in its own
     /// compute pass.
+    ///
+    /// A count above the device's `max_compute_workgroups_per_dimension` (65535 by default)
+    /// would be a wgpu validation error, so the dispatch is skipped and logged instead.
     pub fn dispatch(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -281,6 +297,17 @@ impl Kernel {
         if x == 0 || y == 0 || z == 0 {
             return;
         }
+
+        if !within_dispatch_limit(workgroups, self.max_workgroups) {
+            log::error!(
+                "Kernel `{}`: dispatch of {workgroups:?} workgroups exceeds the device limit of {} \
+                 per dimension; skipped (use a larger workgroup size or split the grid)",
+                self.label,
+                self.max_workgroups
+            );
+            return;
+        }
+
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some(&self.label),
             timestamp_writes: None,
@@ -291,7 +318,8 @@ impl Kernel {
     }
 
     /// Record a dispatch with one thread per cell of a `width x height` grid (enough
-    /// workgroups to cover it, see [`Self::workgroups_for`]).
+    /// workgroups to cover it, see [`Self::workgroups_for`]). Grids needing more workgroups
+    /// per axis than the device allows are skipped, as in [`Self::dispatch`].
     pub fn dispatch_for(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -316,6 +344,15 @@ mod tests {
         assert_eq!(workgroups(256, 64), 4);
         assert_eq!(workgroups(u32::MAX, 1), u32::MAX);
         assert_eq!(workgroups(u32::MAX, 2), u32::MAX / 2 + 1);
+    }
+
+    /// Each axis is checked on its own against the per-dimension limit.
+    #[test]
+    fn dispatch_limit_checks_each_component() {
+        assert!(within_dispatch_limit([65_535, 65_535, 65_535], 65_535));
+        assert!(!within_dispatch_limit([65_536, 1, 1], 65_535));
+        assert!(!within_dispatch_limit([1, 65_536, 1], 65_535));
+        assert!(!within_dispatch_limit([1, 1, 65_536], 65_535));
     }
 
     #[test]
