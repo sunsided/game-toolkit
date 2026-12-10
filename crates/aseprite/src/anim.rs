@@ -274,4 +274,23 @@ mod tests {
         p.advance(&s, 0.125);
         assert_eq!(p.current_index(), 2);
     }
+
+    #[test]
+    fn wrapped_ping_pong_matches_step_by_step_playback() {
+        // Frames 0 1 2 3 2 1 | 0 ...: one cycle is 6 frame times, the inner frames twice.
+        let s = sheet(4, 0.125, Direction::PingPong);
+        for steps in 0..20 {
+            let mut stepped = AnimationPlayer::new(&s, "t").unwrap();
+            for _ in 0..steps {
+                stepped.advance(&s, 0.125);
+            }
+            let mut wrapped = AnimationPlayer::new(&s, "t").unwrap();
+            wrapped.advance(&s, 0.125 * steps as f32 + 0.75 * 1000.0);
+            assert_eq!(
+                wrapped.current_index(),
+                stepped.current_index(),
+                "after {steps} steps"
+            );
+        }
+    }
 }
