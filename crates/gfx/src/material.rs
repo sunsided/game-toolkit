@@ -260,6 +260,9 @@ pub(crate) struct MeshBatcher {
     solid: Vec<Draw>,
     /// Transparent instances; sorted back to front on upload. In `instance_vb` after `solid`.
     transparent: Vec<Draw>,
+    /// Scratch for the flattened `solid` then `transparent` instances on upload, kept to
+    /// reuse its allocation across frames.
+    flat: Vec<MeshInstance>,
 }
 
 impl MeshBatcher {
@@ -279,6 +282,7 @@ impl MeshBatcher {
             capacity,
             solid: Vec::new(),
             transparent: Vec::new(),
+            flat: Vec::new(),
         }
     }
 
@@ -332,13 +336,14 @@ impl MeshBatcher {
                 mapped_at_creation: false,
             });
         }
-        let flat: Vec<MeshInstance> = self
-            .solid
-            .iter()
-            .chain(&self.transparent)
-            .map(|(_, _, i)| *i)
-            .collect();
-        queue.write_buffer(&self.instance_vb, 0, bytemuck::cast_slice(&flat));
+        self.flat.clear();
+        self.flat.extend(
+            self.solid
+                .iter()
+                .chain(&self.transparent)
+                .map(|(_, _, i)| *i),
+        );
+        queue.write_buffer(&self.instance_vb, 0, bytemuck::cast_slice(&self.flat));
     }
 
     /// Draw `draws` (whose instances start at `first` in the buffer) into `pass`, with each

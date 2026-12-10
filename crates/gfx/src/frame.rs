@@ -89,7 +89,9 @@ impl Frame {
     /// would encode a second time.
     ///
     /// Record overlays after [`Graphics::flush_pending`]: with a canvas, scaling it onto the
-    /// window clears this view, so anything drawn into it before the flush is lost.
+    /// window clears this view, so anything drawn into it before the flush is lost. With MSAA,
+    /// record them after the frame's last painter (and custom pass) too: each painter pass
+    /// resolves the whole multisampled texture over the window, erasing overlays drawn on it.
     pub fn overlay_view_and_encoder(&mut self) -> (&wgpu::TextureView, &mut wgpu::CommandEncoder) {
         (
             &self.overlay_view,

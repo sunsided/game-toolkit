@@ -1,6 +1,5 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
-use crate::target::Targets;
 use glyphon::{
     Attrs, Buffer, Cache, Color, ColorMode, FontSystem, Metrics, Resolution, Shaping, SwashCache,
     TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
@@ -62,11 +61,22 @@ pub(crate) struct TextSystem {
     /// One renderer per text layer (`None` = above all layers): glyphon draws everything a
     /// renderer prepared in one call, so each layer needs its own vertex buffer.
     renderers: HashMap<Option<i16>, TextRenderer>,
-    /// Layers prepared this frame, i.e. the renderers with something to draw.
-    prepared: BTreeSet<Option<i16>>,
+    /// Layers prepared this frame, i.e. the renderers with something to draw. A `Vec` (a
+    /// handful of layers, searched linearly) so clearing it keeps its allocation.
+    prepared: Vec<Option<i16>>,
+    /// Scratch for [`TextSystem::prepare`]: the distinct layers of the queued text, sorted.
+    /// Kept between frames so steady-state prepares do not allocate.
+    layer_scratch: Vec<Option<i16>>,
+    /// Set when [`TextSystem::prepare`] prepared any text since the last
+    /// [`TextSystem::finish`]. Unlike `prepared`, a later empty prepare in the same frame
+    /// does not reset it, so the housekeeping still runs.
+    needs_finish: bool,
     sample_count: u32,
     depth_format: Option<wgpu::TextureFormat>,
     queued: Vec<Queued>,
+    /// Emptied `String`s of earlier frames' [`Queued`] entries, reused by
+    /// [`TextSystem::queue`] so steady-state text does not allocate per call.
+    spare_strings: Vec<String>,
     /// Shaped buffers cached across frames, keyed by quantized size then text so a cache hit
     /// needs no allocation. Nested maps let the inner lookup borrow `&str` directly.
     buffers: HashMap<u32, HashMap<String, CachedBuffer>>,
@@ -76,6 +86,12 @@ pub(crate) struct TextSystem {
 /// Quantize a pixel size into a stable integer cache key (hundredths of a pixel).
 fn size_key(size_px: f32) -> u32 {
     (size_px.max(0.0) * 100.0).round() as u32
+}
+
+/// Whether text at `size_px` can be laid out: cosmic-text panics on a zero line height, so
+/// zero, negative and NaN sizes draw and measure as nothing.
+fn is_drawable_size(size_px: f32) -> bool {
+    size_px > 0.0
 }
 
 /// Bundled fallback font for platforms without system fonts (the web).
@@ -127,10 +143,13 @@ impl TextSystem {
             atlas,
             viewport,
             renderers: HashMap::new(),
-            prepared: BTreeSet::new(),
+            prepared: Vec::new(),
+            layer_scratch: Vec::new(),
+            needs_finish: false,
             sample_count,
             depth_format,
             queued: Vec::new(),
+            spare_strings: Vec::new(),
             buffers: HashMap::new(),
             frame: 0,
         }
@@ -154,9 +173,15 @@ impl TextSystem {
         color: [f32; 4],
         layer: Option<i16>,
     ) {
+        if !is_drawable_size(size_px) {
+            return;
+        }
+
         let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u8;
+        let mut owned = self.spare_strings.pop().unwrap_or_default();
+        owned.push_str(text);
         self.queued.push(Queued {
-            text: text.to_string(),
+            text: owned,
             left: pos[0],
             top: pos[1],
             size_px,
@@ -169,6 +194,10 @@ impl TextSystem {
     /// total height. Shapes through the same cache as drawing, so measuring a string and then
     /// drawing it shapes it once.
     pub fn measure(&mut self, text: &str, size_px: f32) -> [f32; 2] {
+        if !is_drawable_size(size_px) {
+            return [0.0, 0.0];
+        }
+
         let buffer = self.shaped(text, size_px);
         let (mut width, mut height) = (0.0f32, 0.0f32);
         for run in buffer.layout_runs() {
@@ -206,7 +235,7 @@ impl TextSystem {
     }
 
     /// Record every 2D layer that has queued text, for interleaving with the other batchers.
-    pub fn collect_layers(&self, out: &mut BTreeSet<i16>) {
+    pub fn collect_layers(&self, out: &mut Vec<i16>) {
         out.extend(self.queued.iter().filter_map(|q| q.layer));
     }
 
@@ -227,8 +256,12 @@ impl TextSystem {
             self.shaped(&q.text, q.size_px);
         }
 
-        let layers: BTreeSet<Option<i16>> = queued.iter().map(|q| q.layer).collect();
-        for layer in layers {
+        let mut layers = std::mem::take(&mut self.layer_scratch);
+        layers.clear();
+        layers.extend(queued.iter().map(|q| q.layer));
+        layers.sort_unstable();
+        layers.dedup();
+        for &layer in &layers {
             let areas = queued
                 .iter()
                 .filter(|q| q.layer == layer)
@@ -259,39 +292,37 @@ impl TextSystem {
                 &mut self.swash_cache,
             ) {
                 Ok(()) => {
-                    self.prepared.insert(layer);
+                    self.prepared.push(layer);
+                    self.needs_finish = true;
                 }
                 Err(e) => log::warn!("glyphon prepare failed: {e:?}"),
             }
         }
-        // Hand the (now empty) Vec back to keep its allocation for the next frame.
+        self.layer_scratch = layers;
+        // Hand the Vec and its Strings back to keep their allocations for the next frame.
         self.queued = queued;
-        self.queued.clear();
+        self.spare_strings
+            .extend(self.queued.drain(..).map(|q| q.text).map(|mut text| {
+                text.clear();
+                text
+            }));
     }
 
-    /// Draw the text prepared for `layer` (`None`: the unlayered text above everything) in
-    /// its own pass. No-op if that layer has no text this frame.
-    pub fn draw_layer(
-        &self,
-        layer: Option<i16>,
-        encoder: &mut wgpu::CommandEncoder,
-        targets: &Targets<'_>,
-    ) {
-        if !self.prepared.contains(&layer) {
+    /// Whether text was prepared for `layer` this frame (`None`: the unlayered text).
+    pub fn has_layer(&self, layer: Option<i16>) -> bool {
+        self.prepared.contains(&layer)
+    }
+
+    /// Draw the text prepared for `layer` (`None`: the unlayered text above everything) into
+    /// `pass`. No-op if that layer has no text this frame.
+    pub fn draw_layer(&self, layer: Option<i16>, pass: &mut wgpu::RenderPass<'_>) {
+        if !self.has_layer(layer) {
             return;
         }
         let Some(renderer) = self.renderers.get(&layer) else {
             return;
         };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("text.pass"),
-            color_attachments: &[Some(targets.color_attachment(wgpu::LoadOp::Load))],
-            depth_stencil_attachment: targets.depth_attachment(wgpu::LoadOp::Load),
-            occlusion_query_set: None,
-            timestamp_writes: None,
-            multiview_mask: None,
-        });
-        if let Err(e) = renderer.render(&self.atlas, &self.viewport, &mut pass) {
+        if let Err(e) = renderer.render(&self.atlas, &self.viewport, pass) {
             log::warn!("glyphon render failed: {e:?}");
         }
     }
@@ -300,7 +331,7 @@ impl TextSystem {
     /// renderer runs it before the next frame's first prepare): evict stale shaped buffers and
     /// free atlas space held by glyphs no longer drawn.
     pub fn finish(&mut self) {
-        if self.prepared.is_empty() {
+        if !std::mem::take(&mut self.needs_finish) {
             return;
         }
         self.prepared.clear();
@@ -315,5 +346,18 @@ impl TextSystem {
             inner.retain(|_, c| c.last_used + EVICT_AFTER_FRAMES >= frame);
             !inner.is_empty()
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_positive_sizes_are_drawable() {
+        assert!(is_drawable_size(0.5));
+        assert!(!is_drawable_size(0.0));
+        assert!(!is_drawable_size(-3.0));
+        assert!(!is_drawable_size(f32::NAN));
     }
 }

@@ -4,7 +4,6 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 use crate::color::Color;
-use crate::target::Targets;
 use crate::texture::{TextureId, TextureRegistry};
 
 #[repr(C)]
@@ -184,6 +183,9 @@ pub(crate) struct SpriteBatcher {
     instance_capacity: usize,
     pipelines: HashMap<BlendMode, wgpu::RenderPipeline>,
     pending: Vec<(BatchKey, SpriteInstance)>,
+    /// Reused staging buffer for the per-frame instance upload; cleared and refilled in
+    /// [`SpriteBatcher::upload`] so the flush does not allocate once it has grown.
+    flat: Vec<SpriteInstance>,
 }
 
 impl SpriteBatcher {
@@ -290,6 +292,7 @@ impl SpriteBatcher {
             instance_capacity,
             pipelines,
             pending: Vec::new(),
+            flat: Vec::new(),
         }
     }
 
@@ -305,7 +308,7 @@ impl SpriteBatcher {
     }
 
     /// Record every layer that has pending sprites, for cross-batcher interleaving.
-    pub fn collect_layers(&self, out: &mut std::collections::BTreeSet<i16>) {
+    pub fn collect_layers(&self, out: &mut Vec<i16>) {
         out.extend(self.pending.iter().map(|(k, _)| k.layer));
     }
 
@@ -332,17 +335,17 @@ impl SpriteBatcher {
                 mapped_at_creation: false,
             });
         }
-        let flat: Vec<SpriteInstance> = self.pending.iter().map(|(_, i)| *i).collect();
-        queue.write_buffer(&self.instance_vb, 0, bytemuck::cast_slice(&flat));
+        self.flat.clear();
+        self.flat.extend(self.pending.iter().map(|(_, i)| *i));
+        queue.write_buffer(&self.instance_vb, 0, bytemuck::cast_slice(&self.flat));
     }
 
-    /// Draw the sprites on `layer` (already uploaded by [`SpriteBatcher::upload`]) into the
-    /// already-cleared target, grouped by blend then texture to minimize state changes.
+    /// Draw the sprites on `layer` (already uploaded by [`SpriteBatcher::upload`]) into `pass`
+    /// (open on the painter's target), grouped by blend then texture to minimize state changes.
     pub fn draw_layer(
         &self,
         layer: i16,
-        encoder: &mut wgpu::CommandEncoder,
-        targets: &Targets<'_>,
+        pass: &mut wgpu::RenderPass<'_>,
         camera_bg: &wgpu::BindGroup,
         textures: &TextureRegistry,
     ) {
@@ -352,15 +355,6 @@ impl SpriteBatcher {
         if lo == hi {
             return;
         }
-
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("sprite.pass"),
-            color_attachments: &[Some(targets.color_attachment(wgpu::LoadOp::Load))],
-            depth_stencil_attachment: targets.depth_attachment(wgpu::LoadOp::Load),
-            occlusion_query_set: None,
-            timestamp_writes: None,
-            multiview_mask: None,
-        });
 
         pass.set_bind_group(0, camera_bg, &[]);
         pass.set_vertex_buffer(0, self.quad_vb.slice(..));

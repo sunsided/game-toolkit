@@ -6,7 +6,8 @@ use crate::texture::TextureId;
 /// top-to-bottom; index `0` is treated as empty and skipped.
 ///
 /// The map is split into square chunks (default 32x32 tiles). Each chunk caches its sprite
-/// instances and only rebuilds them when a tile in it changes (or the origin moves). On
+/// instances, relative to the origin, and only rebuilds them when a tile in it changes;
+/// moving the origin (scrolling) rebuilds nothing. On
 /// `draw`, chunks whose world-space AABB does not intersect the camera's visible rectangle
 /// are skipped, so a large map only touches the tiles actually on screen.
 pub struct Tilemap {
@@ -22,7 +23,6 @@ pub struct Tilemap {
     chunk_size: u32,
     chunk_cols: u32,
     chunks: Vec<Chunk>,
-    last_origin: [f32; 2],
 }
 
 /// Cached sprite instances for one chunk, rebuilt only when `dirty`.
@@ -72,7 +72,6 @@ impl Tilemap {
             chunk_size,
             chunk_cols,
             chunks,
-            last_origin: [0.0, 0.0],
         }
     }
 
@@ -150,6 +149,8 @@ impl Tilemap {
         )
     }
 
+    /// Sprite instances for the non-empty tiles of chunk `ci`, positioned relative to the
+    /// map's origin; [`Tilemap::draw`] adds `origin` when emitting them.
     fn build_chunk(&self, ci: usize) -> Vec<SpriteInstance> {
         let (x0, y0, x1, y1) = self.chunk_cells(ci);
         let tw = self.tile_size[0] as f32;
@@ -162,10 +163,7 @@ impl Tilemap {
                     continue;
                 }
                 let (uv_min, uv_max) = self.uv_for(t);
-                let pos = [
-                    self.origin[0] + x as f32 * tw,
-                    self.origin[1] + y as f32 * th,
-                ];
+                let pos = [x as f32 * tw, y as f32 * th];
                 instances.push(SpriteInstance::at(pos, [tw, th]).with_uv(uv_min, uv_max));
             }
         }
@@ -175,11 +173,6 @@ impl Tilemap {
     /// Rebuild dirty chunks, then emit the instances of every chunk that overlaps the
     /// camera's visible rectangle into the sprite batcher.
     pub fn draw(&mut self, painter: &mut Painter<'_>) {
-        // Moving the origin shifts every tile's world position, so all caches go stale.
-        if self.origin != self.last_origin {
-            self.mark_all_dirty();
-            self.last_origin = self.origin;
-        }
         for ci in 0..self.chunks.len() {
             if self.chunks[ci].dirty {
                 self.chunks[ci].instances = self.build_chunk(ci);
@@ -194,7 +187,9 @@ impl Tilemap {
                 continue;
             }
             for inst in &self.chunks[ci].instances {
-                painter.sprite_ex(self.atlas, *inst, self.layer, BlendMode::Alpha);
+                let mut inst = *inst;
+                inst.pos = [inst.pos[0] + self.origin[0], inst.pos[1] + self.origin[1]];
+                painter.sprite_ex(self.atlas, inst, self.layer, BlendMode::Alpha);
             }
         }
     }
@@ -253,5 +248,14 @@ mod tests {
         m.set(3, 3, 5);
         let insts = m.build_chunk(0);
         assert_eq!(insts.len(), 1);
+    }
+
+    #[test]
+    fn cached_instances_ignore_origin_but_culling_follows_it() {
+        let mut m = map();
+        m.set(1, 2, 5);
+        m.origin = [1000.0, -500.0];
+        assert_eq!(m.build_chunk(0)[0].pos, [16.0, 32.0]);
+        assert_eq!(m.chunk_aabb(0).0, [1000.0, -500.0]);
     }
 }

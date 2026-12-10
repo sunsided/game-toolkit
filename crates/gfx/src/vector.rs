@@ -1,13 +1,19 @@
 //! Vello vector-graphics backend (feature `vector`).
 //!
 //! Vello is a compute-based 2D renderer. It renders a [`vello::Scene`] into an offscreen
-//! `Rgba8Unorm` storage texture, which is then composited onto the surface with a fullscreen
-//! blit after the sprite/primitive/text layers. The caller draws via
+//! `Rgba8Unorm` storage texture, which is then composited onto the painter's target with a
+//! fullscreen blit after the sprite/primitive/text layers. The caller draws via
 //! [`crate::Painter::vector`].
+//!
+//! With MSAA the blit draws into the multisampled colour texture (and resolves), like every
+//! layer pass: drawn straight onto the resolve target, a later flush's resolve would overwrite
+//! it.
 
 use std::num::NonZeroUsize;
 
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene};
+
+use crate::target::Targets;
 
 /// Vello requires its target to be `Rgba8Unorm` with `STORAGE_BINDING`.
 const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -27,9 +33,12 @@ pub(crate) struct VectorPass {
 }
 
 impl VectorPass {
+    /// A vector pass whose composite draws into `surface_format` targets with `sample_count`
+    /// samples (the painter's).
     pub fn new(
         device: &wgpu::Device,
         surface_format: wgpu::TextureFormat,
+        sample_count: u32,
         width: u32,
         height: u32,
     ) -> Self {
@@ -103,7 +112,7 @@ impl VectorPass {
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: crate::target::multisample(sample_count),
             multiview_mask: None,
             cache: None,
         });
@@ -159,13 +168,14 @@ impl VectorPass {
     }
 
     /// Render the queued scene to the offscreen target (a separate vello submit) and composite
-    /// it onto `surface_view`. No-op when nothing was drawn this frame.
+    /// it onto the painter's `targets` (into the MSAA texture, resolved, when multisampling).
+    /// No-op when nothing was drawn this frame.
     pub fn render_and_composite(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        surface_view: &wgpu::TextureView,
+        targets: &Targets<'_>,
     ) {
         if !self.has_content {
             return;
@@ -186,15 +196,8 @@ impl VectorPass {
             Ok(()) => {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("vector.composite.pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: surface_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
+                    color_attachments: &[Some(targets.color_attachment(wgpu::LoadOp::Load))],
+                    // The composite pipeline has no depth state.
                     depth_stencil_attachment: None,
                     occlusion_query_set: None,
                     timestamp_writes: None,

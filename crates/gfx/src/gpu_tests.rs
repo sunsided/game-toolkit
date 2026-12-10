@@ -59,12 +59,22 @@ fn create_device() -> Option<(wgpu::Device, wgpu::Queue)> {
 
     let device = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("test.device"),
-        required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+        required_limits: test_limits().using_resolution(adapter.limits()),
         ..Default::default()
     }));
     match device {
         Ok(device) => Some(device),
         Err(e) => skip(&format!("no GPU device ({e})")),
+    }
+}
+
+/// The limits the test device asks for: vello (feature `vector`) needs the WebGPU defaults,
+/// like [`Graphics`](crate::Graphics) asks for with that feature; else the downlevel ones.
+fn test_limits() -> wgpu::Limits {
+    if cfg!(feature = "vector") {
+        wgpu::Limits::default()
+    } else {
+        wgpu::Limits::downlevel_defaults()
     }
 }
 
@@ -343,7 +353,9 @@ fn bitmap_text_tinted_with_an_index_writes_exactly_that_index() {
                 .with_color(Color::index(index)),
         );
         sprites.upload(&device, &queue);
-        sprites.draw_layer(0, &mut encoder, &targets, &camera_bg, &textures);
+        let mut pass = targets.begin_load_pass(&mut encoder, "test.sprites");
+        sprites.draw_layer(0, &mut pass, &camera_bg, &textures);
+        drop(pass);
         sprites.clear();
 
         let pixels = read_back(&device, &queue, encoder, &tex, size);
@@ -1378,4 +1390,61 @@ fn single_sample_depth_buffer_is_sampleable() {
         pixels.iter().all(|&b| b == 255),
         "depth read back as 0.25: {pixels:?}"
     );
+}
+
+/// With MSAA, vector content composites into the multisampled texture: a later painter pass
+/// (which loads that texture and resolves it over the target) keeps it instead of resolving
+/// the pre-vector contents over it.
+#[cfg(feature = "vector")]
+#[test]
+fn msaa_vector_composite_survives_a_later_resolve() {
+    use vello::kurbo::{Affine, Rect};
+    use vello::peniko::{Color as VelloColor, Fill};
+
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let size = [8, 8];
+    let (tex, view) = target(&device, size);
+    let (msaa, _) = crate::graphics::make_attachments(&device, size, FORMAT, 4, None);
+    let targets = Targets {
+        color: msaa.as_ref().expect("4 samples make an MSAA texture"),
+        resolve: Some(&view),
+        depth: None,
+    };
+    let mut vector = crate::vector::VectorPass::new(&device, FORMAT, 4, size[0], size[1]);
+    let red = VelloColor::from_rgba8(255, 0, 0, 255);
+    vector.scene().fill(
+        Fill::NonZero,
+        Affine::IDENTITY,
+        red,
+        None,
+        &Rect::new(0.0, 0.0, 4.0, 8.0),
+    );
+
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let blue = wgpu::Color {
+        r: 0.0,
+        g: 0.0,
+        b: 1.0,
+        a: 1.0,
+    };
+    let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(targets.color_attachment(wgpu::LoadOp::Clear(blue)))],
+        ..Default::default()
+    });
+    vector.render_and_composite(&device, &queue, &mut encoder, &targets);
+    // A later painter pass: loads the MSAA texture and resolves it over the target.
+    let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(targets.color_attachment(wgpu::LoadOp::Load))],
+        ..Default::default()
+    });
+    let pixels = read_back(&device, &queue, encoder, &tex, size);
+
+    let pixel = |x: usize, y: usize| {
+        let i = (y * size[0] as usize + x) * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+    };
+    assert_pixel(pixel(1, 4), [255, 0, 0, 255]);
+    assert_pixel(pixel(6, 4), [0, 0, 255, 255]);
 }

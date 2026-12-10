@@ -204,6 +204,12 @@ impl MeshRegistry {
         id
     }
 
+    /// Drop `id` and its GPU buffers; `false` if it was unknown. Ids are never reused, so a
+    /// stale id stays unknown.
+    pub fn remove(&mut self, id: MeshId) -> bool {
+        self.map.remove(&id).is_some()
+    }
+
     /// The buffers of `id`, if it exists.
     pub fn buffers(&self, id: MeshId) -> Option<MeshBuffers<'_>> {
         self.map.get(&id).map(|mesh| MeshBuffers {

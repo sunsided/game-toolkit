@@ -11,7 +11,7 @@ struct VsIn {
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
-    @location(0) local: vec2<f32>,        // in pixel space, centered
+    @location(0) local: vec2<f32>,        // world units, relative to the center
     @location(1) radius: f32,
     @location(2) thickness: f32,
     @location(3) color: vec4<f32>,
@@ -19,7 +19,10 @@ struct VsOut {
 
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
-    let r = in.i_radius + 1.0;            // expand by 1px for antialiased edge
+    // The quad is exactly the circle's bounding box: the antialiasing band lies inside the
+    // edge (see fs_main), so no expansion is needed. Expanding by one screen pixel would need
+    // the viewport size, which the shared camera uniform doesn't carry.
+    let r = in.i_radius;
     let local = (in.v_pos - vec2<f32>(0.5)) * vec2<f32>(2.0 * r);
     let world = in.i_center + local;
     var out: VsOut;
@@ -34,16 +37,14 @@ fn vs_main(in: VsIn) -> VsOut {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let d = length(in.local);
-    let aa = 1.0;
-    var alpha: f32;
-    if (in.thickness <= 0.0) {
-        // filled disk
-        alpha = 1.0 - smoothstep(in.radius - aa, in.radius + aa, d);
-    } else {
-        // ring: keep band between (radius - thickness) .. radius
-        let outer = 1.0 - smoothstep(in.radius - aa, in.radius + aa, d);
-        let inner = smoothstep(in.radius - in.thickness - aa, in.radius - in.thickness + aa, d);
-        alpha = outer * inner;
+    // One screen pixel in world units, so edges stay ~1px soft at any camera zoom.
+    let aa = max(fwidth(d), 1e-6);
+    // Fade over the last pixel inside the outer edge, so the band never leaves the quad.
+    let outer = clamp((in.radius - d) / aa, 0.0, 1.0);
+    var alpha = outer;
+    if (in.thickness > 0.0) {
+        // ring: keep band between (radius - thickness) .. radius, fading inside it too
+        alpha = outer * clamp((d - (in.radius - in.thickness)) / aa, 0.0, 1.0);
     }
     if (alpha <= 0.0) { discard; }
     return vec4<f32>(in.color.rgb, in.color.a * alpha);

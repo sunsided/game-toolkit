@@ -164,7 +164,8 @@ impl<'a> Painter<'a> {
         );
     }
 
-    /// 4 thin lines around the rectangle (layer 0, alpha blending).
+    /// Outline of the rectangle, `thickness` wide and centred on its edges (layer 0, alpha
+    /// blending).
     pub fn rect_outline(
         &mut self,
         pos: [f32; 2],
@@ -186,12 +187,11 @@ impl<'a> Painter<'a> {
         blend: BlendMode,
     ) {
         let (color, layer) = (color.into(), layer.into());
-        let [x, y] = pos;
-        let [w, h] = size;
-        self.line_ex([x, y], [x + w, y], thickness, color, layer, blend);
-        self.line_ex([x + w, y], [x + w, y + h], thickness, color, layer, blend);
-        self.line_ex([x + w, y + h], [x, y + h], thickness, color, layer, blend);
-        self.line_ex([x, y + h], [x, y], thickness, color, layer, blend);
+        for (pos, size) in outline_rects(pos, size, thickness) {
+            if size[0] > 0.0 && size[1] > 0.0 {
+                self.rect_ex(pos, size, color, layer, blend);
+            }
+        }
     }
 
     /// Line segment, drawn as a rotated thin quad through the sprite batcher (layer 0, alpha
@@ -652,5 +652,46 @@ impl<'a> Painter<'a> {
 impl<'a> Drop for Painter<'a> {
     fn drop(&mut self) {
         self.gfx.flush_into(self.frame);
+    }
+}
+
+/// The four non-overlapping `(pos, size)` rects of a rectangle outline whose stroke of width
+/// `t` is centred on the edges: top and bottom span the full outer width including the
+/// corners, the sides fill only the gap between them. Side heights go negative when `t`
+/// exceeds the rectangle's height; the caller skips those.
+fn outline_rects(pos: [f32; 2], size: [f32; 2], t: f32) -> [([f32; 2], [f32; 2]); 4] {
+    let [x, y] = pos;
+    let [w, h] = size;
+    let half = t * 0.5;
+    let side_h = h - t;
+
+    [
+        ([x - half, y - half], [w + t, t]),
+        ([x - half, y + h - half], [w + t, t]),
+        ([x - half, y + half], [t, side_h]),
+        ([x + w - half, y + half], [t, side_h]),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The outline rects tile the stroke exactly: full outer corners, no overlap.
+    #[test]
+    fn outline_rects_cover_corners_without_overlap() {
+        let rects = outline_rects([10.0, 20.0], [100.0, 50.0], 4.0);
+        assert_eq!(
+            rects,
+            [
+                ([8.0, 18.0], [104.0, 4.0]),
+                ([8.0, 68.0], [104.0, 4.0]),
+                ([8.0, 22.0], [4.0, 46.0]),
+                ([108.0, 22.0], [4.0, 46.0]),
+            ]
+        );
+        let area: f32 = rects.iter().map(|(_, s)| s[0] * s[1]).sum();
+        // Outer box minus inner box.
+        assert!((area - (104.0 * 54.0 - 96.0 * 46.0)).abs() < 1e-3);
     }
 }

@@ -271,7 +271,20 @@ fn linear(color: Color, intensity: f32) -> [f32; 4] {
 }
 
 impl SceneUniform {
+    /// The uniform for `lights` seen from `eye`, computing the shadow views itself. Use
+    /// [`Self::with_shadows`] when the caller already has them.
     pub(crate) fn new(lights: &Lights, eye: [f32; 3], time: f32) -> Self {
+        Self::with_shadows(lights, &ShadowViews::new(lights), eye, time)
+    }
+
+    /// The uniform for `lights` seen from `eye`, taking the directional shadow matrix from
+    /// `shadows` (built from the same `lights`) so a frame builds [`ShadowViews`] only once.
+    pub(crate) fn with_shadows(
+        lights: &Lights,
+        shadows: &ShadowViews,
+        eye: [f32; 3],
+        time: f32,
+    ) -> Self {
         let (dir_direction, dir_color) = match lights.directional {
             Some(d) => {
                 let [x, y, z] = d.direction;
@@ -309,7 +322,7 @@ impl SceneUniform {
                 cube += 1;
             }
         }
-        let dir_shadow = ShadowViews::new(lights).directional;
+        let dir_shadow = shadows.directional;
         // About one and a half shadow texels, against acne on surfaces facing the light.
         let dir_offset = lights
             .directional
