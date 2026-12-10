@@ -106,9 +106,10 @@ impl Input {
         self.pads.gamepads.values().filter(|g| g.connected)
     }
 
-    /// The first connected gamepad, if any. Convenient for single-player input.
+    /// The connected gamepad with the lowest id, if any. Convenient for single-player input;
+    /// stays the same pad from frame to frame while it is connected.
     pub fn first_gamepad(&self) -> Option<&Gamepad> {
-        self.pads.gamepads.values().find(|g| g.connected)
+        self.gamepads().min_by_key(|g| usize::from(g.id))
     }
 
     /// Look up a connected gamepad by id.
