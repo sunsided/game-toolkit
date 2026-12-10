@@ -478,7 +478,7 @@ but each is clamped to what the adapter has and never fails; read the result fro
 without unmet required limits and reports them in `ctx.gfx.unmet_requirements()`, so `init` can
 draw a "WebGPU required" screen), `experimental_features` (the token for wgpu's `EXPERIMENTAL_*`
 features such as mesh shaders: `unsafe { wgpu::ExperimentalFeatures::enabled() }`; with
-`EXPERIMENTAL_MESH_SHADER` granted, the mesh-shader limits follow the adapter) and `device_hook`
+a granted mesh-shader or ray-tracing feature, its limits follow the adapter) and `device_hook`
 (edit the device request with the adapter at hand). WebGL2 has no compute: to degrade instead of failing, check
 `ctx.gfx.supports_compute()` in `init`.
 
