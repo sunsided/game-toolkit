@@ -25,6 +25,7 @@ All notable changes to this project are documented here. The format is based on
   and the adapter has it, the mesh-shader limits follow the adapter, as every `Limits` preset
   sets them to 0. Preferred experimental features without the token are skipped instead of
   failing init (#124).
+- `Graphics::remove_mesh` frees a mesh's GPU buffers; draws that still name it are skipped (#151).
 
 ### Changed
 
@@ -33,12 +34,56 @@ All notable changes to this project are documented here. The format is based on
   compute and render passes get 8 storage buffers per shader stage instead of 4 wherever the
   adapter has them. `CustomPass`, `GraphicsConfig::required_limits` and the agent guide name the
   limits custom passes hit first and how to raise them (#123).
+- Circle edges are antialiased over about one screen pixel at any camera zoom (`fwidth`) instead
+  of one world unit. The fade sits inside the radius, so circles look about half a pixel smaller
+  (#151).
+- `rect_outline` draws four non-overlapping rects: solid corners, no double-blended overlap
+  (#151).
+- Pixel scroll deltas (browsers, macOS touchpads) are converted to lines at 100 px per line, so
+  `scroll()` is in lines everywhere. Before, it ran about 100x faster in Chrome (#151).
+- The first `mouse_delta` after the cursor enters the window is zero instead of the jump from
+  `(0, 0)` or the exit point (#151).
+- After focus returns or the canvas is reattached, the next frame's `delta` is zero instead of
+  replaying up to `max_frame_time` (#151).
+- `first_gamepad()` returns the connected pad with the lowest id; before, it depended on hash
+  order (#151).
+- On the web, touch unlocks audio when the finger lifts, and Escape does not unlock it, following
+  the browser's user-activation rules (#151).
+- On the web, an asset that fails to download during preload is logged and skipped instead of
+  stopping the game from starting; reading it later says it failed to preload (#151).
+- `AnimationPlayer::advance` ignores a `dt` that is zero, negative, NaN or infinite (#151).
+- Aseprite tags whose range is inverted or past the last frame, and native `.aseprite` atlases
+  larger than the GPU texture limit, fail to load with an error (#151).
+- Texture uploads with a zero side, a wrong byte count or a side over the device limit log an
+  error and use the white texture instead of hitting a wgpu validation error (#151).
+- With MSAA, vector content is composited into the multisampled target, so a later painter no
+  longer erases it. Window overlays (egui) must be drawn after the last painter (#151).
+- The 2D batchers share one render pass across layers; only custom passes end it, which saves an
+  MSAA resolve per batcher and layer. Scrolling a tilemap by `origin` no longer rebuilds every
+  chunk, and per-frame allocations and bind groups are reused (#151).
+- `ReadbackRing::try_take` returns results strictly in request order (#151).
+- `atlas-packer` orders frames naturally (`f_2` before `f_10`), validates `--max-size` and
+  `--padding`, and packs sprites that fit the atlas exactly (#151).
 
 ### Fixed
 
 - A minimized window (Windows, `0 x 0`) pauses the game: the loop sleeps until the next event
   instead of running `update` at full speed with nothing to present. The paused time is not
-  replayed after the restore.
+  replayed after the restore, and the `0 x 0` resize is not passed to the game (#151, #153).
+- Text at size 0 or NaN no longer panics, and the text cache and glyph atlas are trimmed even
+  when a later painter of the frame draws no text; before, they grew without bound (#151).
+- Key, mouse-button and touch releases reach `Input` even when egui consumed them, so nothing
+  stays held after releasing over an egui panel (#151).
+- `AppConfig::fixed_timestep = Some(Duration::ZERO)` counts as no fixed step instead of hanging
+  the first frame (#151).
+- Recovering from a lost surface resizes it to the window, not to the virtual resolution (#151).
+- Mesh normals stay correct under non-uniform and mirrored instance scale (#151).
+- A NaN or infinite volume no longer reaches kira as NaN decibels, and
+  `AnimationPlayer::advance` can no longer hang on a huge `dt` (#151).
+- A `manifest.txt` with a UTF-8 BOM loads; native debug builds warn about listed files that do
+  not exist (#151).
+- Compute dispatches above `max_compute_workgroups_per_dimension` are logged and skipped instead
+  of panicking in wgpu (#151).
 - A required `EXPERIMENTAL_*` feature without `experimental_features` is reported as missing
   (`DeviceRequirementsError`, or the `continue_without_requirements` fallback). Before, it passed
   the check on an adapter that has it, and `request_device` then failed init with a plain error,
