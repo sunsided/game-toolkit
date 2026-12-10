@@ -36,6 +36,10 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- A required `EXPERIMENTAL_*` feature without `experimental_features` is reported as missing
+  (`DeviceRequirementsError`, or the `continue_without_requirements` fallback). Before, it passed
+  the check on an adapter that has it, and `request_device` then failed init with a plain error,
+  so the game broke only on the better hardware (#142).
 - `Time` starts after `Game::init` returns. Before, the first frame's `delta` was the whole init
   time and `elapsed` jumped by it, so a slow init fired timers due "2 s after start" at once.
   `fps` is seeded from the first frame instead of climbing up from zero (#128).

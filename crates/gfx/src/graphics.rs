@@ -166,7 +166,7 @@ impl Graphics {
         let backend = info.backend;
         log::info!("wgpu adapter: {:?} ({backend:?})", info.name);
         let adapter_limits = adapter.limits();
-        let adapter_features = adapter.features();
+        let adapter_features = config::usable_features(config, adapter.features());
         let (required_limits, required_features) =
             config::merged_requirements(config, backend, &adapter_limits, adapter_features, true);
         let checked = config::check_requirements(
