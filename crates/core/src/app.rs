@@ -215,6 +215,7 @@ pub fn run<G: Game>(mut config: AppConfig) -> Result<()> {
         config,
         state: None,
         accumulator: Duration::ZERO,
+        minimized: false,
         #[cfg(target_arch = "wasm32")]
         proxy: event_loop.create_proxy(),
         #[cfg(target_arch = "wasm32")]
@@ -234,6 +235,9 @@ struct AppRunner<G: Game> {
     config: AppConfig,
     state: Option<RunState<G>>,
     accumulator: Duration,
+    /// The window last reported a 0 x 0 size (minimized on Windows). The loop sleeps until
+    /// the next event instead of spinning `update` with nothing to present.
+    minimized: bool,
     #[cfg(target_arch = "wasm32")]
     proxy: winit::event_loop::EventLoopProxy<InitDone>,
     /// Set while the web init task is in flight, so another `resumed` doesn't start a second.
@@ -316,8 +320,13 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
             }
             // A minimized window (Windows) reports 0 x 0: nothing to lay out, and a game
             // dividing by it would get inf / NaN.
-            WindowEvent::Resized(size) if !has_area(size) => {}
+            WindowEvent::Resized(size) if !has_area(size) => self.minimized = true,
             WindowEvent::Resized(size) => {
+                if std::mem::take(&mut self.minimized) {
+                    // The game was paused while minimized: don't replay that time.
+                    self.accumulator = Duration::ZERO;
+                    state.ctx.time.skip_next_delta();
+                }
                 state.ctx.gfx.resize(size.width, size.height);
                 state.ctx.sync_pointer_mapping();
                 state.game.event(
@@ -354,7 +363,16 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        use winit::event_loop::ControlFlow;
+        // Minimized, the game pauses: no redraw is requested and the loop sleeps until the
+        // next event (the restoring resize, a close request), as a browser does for a hidden
+        // tab.
+        if self.minimized {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
+        event_loop.set_control_flow(ControlFlow::Poll);
         if let Some(state) = self.state.as_ref() {
             state.ctx.window.request_redraw();
         }
