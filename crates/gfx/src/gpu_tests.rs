@@ -2,10 +2,11 @@
 //! when the machine has no adapter, e.g. a CI runner without a software rasterizer.
 //!
 //! Set `GPU_TESTS_REQUIRED` (to any value, even `0`; e.g. `1`) to make a missing adapter or
-//! device a test failure instead. CI sets it and installs lavapipe (Mesa's software Vulkan driver), so
-//! these tests cannot pass there without running. The instance honours wgpu's `WGPU_BACKEND`
-//! (CI pins `vulkan`), so `WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json`
-//! reproduces the CI adapter locally.
+//! device a test failure instead. CI sets it and installs lavapipe (Mesa's software Vulkan
+//! driver), so these tests cannot pass there without running. The instance honours wgpu's
+//! `WGPU_BACKEND` (CI pins `vulkan`), so
+//! `WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` reproduces the CI
+//! adapter locally. All tests share one device (see [`device`]).
 
 use wgpu::util::DeviceExt;
 
@@ -21,12 +22,28 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Environment variable that turns a missing adapter or device into a panic instead of a skip.
 const REQUIRED_ENV: &str = "GPU_TESTS_REQUIRED";
 
-/// A headless device and queue, or `None` (test skips) when the machine has no usable adapter.
+/// The device and queue every test shares, or `None` (test skips) when the machine has no
+/// usable adapter. One device for all tests: lavapipe crashed (SIGSEGV) in CI when the test
+/// threads created and dropped a device each in parallel (#149). `Device` and `Queue` are
+/// handles, so the clones are cheap.
+///
+/// # Panics
+///
+/// When no adapter or device is available and [`REQUIRED_ENV`] is set. The cell then stays
+/// empty, so every test that asks fails with the same message.
+fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    static SHARED: std::sync::OnceLock<Option<(wgpu::Device, wgpu::Queue)>> =
+        std::sync::OnceLock::new();
+    SHARED.get_or_init(create_device).clone()
+}
+
+/// A new headless device and queue on the adapter wgpu picks (honouring `WGPU_BACKEND`), or
+/// `None` when there is none.
 ///
 /// # Panics
 ///
 /// When no adapter or device is available and [`REQUIRED_ENV`] is set.
-fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+fn create_device() -> Option<(wgpu::Device, wgpu::Queue)> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
