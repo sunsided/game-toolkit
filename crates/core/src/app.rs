@@ -7,8 +7,8 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
 
-use crate::Game;
 use crate::context::{self, Context, GameEvent, Parts};
+use crate::{Game, Time};
 
 /// Runtime configuration passed to [`run`].
 ///
@@ -59,6 +59,7 @@ pub struct AppConfig {
     /// Depth attachment format. `None` (default) keeps the 2D path depth-less; `Some(fmt)`
     /// (e.g. `wgpu::TextureFormat::Depth32Float`) allocates a depth buffer for depth-tested
     /// rendering. The built-in 2D pipelines never write depth, so enabling it is harmless.
+    /// With `msaa_samples == 1` custom passes can sample it (`CustomPass::depth_view`).
     pub depth_format: Option<wgpu::TextureFormat>,
     /// MSAA sample count for the surface. `1` (default) disables MSAA; `2`/`4`/`8` enable it
     /// (the value must be supported by the adapter for the surface format).
@@ -407,6 +408,9 @@ impl<G: Game> AppRunner<G> {
                 return;
             }
         };
+        // Start the clock after `G::init`, so a slow init does not show up as the first
+        // frame's `delta` or as a jump in `elapsed`.
+        ctx.time = Time::new();
         ctx.window.request_redraw();
         #[cfg(target_arch = "wasm32")]
         let canvas_watch = {

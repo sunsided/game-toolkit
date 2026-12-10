@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `CustomPass::view`, `CustomPass::resolve_target` and `CustomPass::depth_view` are public
+  fields as well as methods, so a pass can hold a target view while it records into
+  `CustomPass::encoder` without cloning the view first (#126).
+- `DeviceHook` in `game_toolkit::prelude`, so a crate that hands out a ready-made
+  `AppConfig::device_hook` can name its type without depending on `game-toolkit-gfx` (#125).
+- Custom passes can sample the depth buffer: with `AppConfig::msaa_samples == 1` the depth
+  texture also has `TEXTURE_BINDING`, so `CustomPass::depth_view` binds as an unfilterable
+  `texture_2d<f32>` for SSAO, soft particles or a depth pyramid. With MSAA it stays a plain attachment. The
+  rustdoc of `CustomPass::depth_view` documents the depth convention (range, clear value,
+  compare function, who writes it) and how to sample it without a usage conflict (#127).
+
 ### Changed
 
 - Outside WebGL2 the device now asks for `wgpu::Limits::default()` (the WebGPU guarantees) on top
@@ -13,6 +26,12 @@ All notable changes to this project are documented here. The format is based on
   compute and render passes get 8 storage buffers per shader stage instead of 4 wherever the
   adapter has them. `CustomPass`, `GraphicsConfig::required_limits` and the agent guide name the
   limits custom passes hit first and how to raise them (#123).
+
+### Fixed
+
+- `Time` starts after `Game::init` returns. Before, the first frame's `delta` was the whole init
+  time and `elapsed` jumped by it, so a slow init fired timers due "2 s after start" at once.
+  `fps` is seeded from the first frame instead of climbing up from zero (#128).
 
 ## [0.12.0] - 2026-12-09
 

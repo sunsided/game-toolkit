@@ -217,6 +217,9 @@ p.custom(Layer::BOTTOM, move |pass| {
 });
 ```
 
+For passes set up by hand, `pass.view`, `pass.resolve_target` and `pass.depth_view` are fields
+next to `pass.encoder`, so `record(pass.encoder, pass.view)` borrow-checks.
+
 Draw order: lower layers draw under higher ones. Within one layer, call order holds only for
 draws with the same blend mode and texture, and untextured shapes (`rect`, `line`) sort under
 textured sprites. Filled shapes (`quad*`, `polygon*`, `triangles*`) draw above a layer's
@@ -382,6 +385,15 @@ attributes, `mesh_model(in)`), build the pipeline with `MeshVertex::LAYOUT`,
 `ctx.gfx.mesh_buffers(id)` with `ctx.gfx.camera3d_bind_group()` (also `pass.camera3d_bind_group()`
 in a custom pass). For a long-lived renderer, `frame.custom(&mut ctx.gfx, |pass| ..)` runs right
 away with a borrowing closure, on top of what painters drew so far.
+
+Reading scene depth (SSAO, soft particles, fog from depth, a depth pyramid): with
+`msaa_samples: 1` the depth buffer is bindable. Bind `pass.depth_view` as `texture_2d<f32>`
+(`TextureSampleType::Float { filterable: false }`; works on WebGL2 too) and read
+`textureLoad(..).x`, in a compute pass or a render pass on
+`pass.view` with no depth attachment (not `pass.begin_render_pass`, which attaches it). Depth is
+`[0, 1]` (near is 0), cleared to `1.0` once per frame, written by meshes with `Less`; 2D content
+and transparent materials don't write it. With MSAA it is not sampleable. A resize
+recreates it, so build the bind group inside the pass.
 
 Lighting: `ctx.gfx.lights` (`Lights`) holds `ambient` + `ambient_intensity`, an optional
 `directional: DirectionalLight { direction, color, intensity, shadow }`, up to
