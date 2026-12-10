@@ -226,6 +226,7 @@ fn make_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureV
             format: TARGET_FORMAT,
             usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&wgpu::TextureViewDescriptor::default())
 }

@@ -33,6 +33,12 @@ fn depth_texture(device: &wgpu::Device, size: u32, layers: u32) -> wgpu::Texture
         format: SHADOW_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        // Downlevel devices bind only this view dimension; six layers are a cube map.
+        texture_binding_view_dimension: Some(if layers == 6 {
+            wgpu::TextureViewDimension::Cube
+        } else {
+            wgpu::TextureViewDimension::D2
+        }),
     })
 }
 

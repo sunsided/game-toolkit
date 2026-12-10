@@ -85,7 +85,7 @@ bytemuck    = { version = "1.25", features = ["derive"] }
 log         = "0.4"
 env_logger  = "0.11"
 pollster    = "1"
-wgpu        = "30"
+wgpu        = "31"
 winit       = "0.30"
 image       = { version = "0.25", default-features = false, features = ["png"] }
 # Indexed PNGs without image's RGBA conversion; same version image uses.
@@ -115,7 +115,17 @@ wasm-bindgen-futures = "0.4"
 js-sys               = "0.3"
 web-sys              = "0.3"
 web-time             = "1"
-# Pin the wgpu track to our wgpu 30 so the texture types match.
-miniscreenshot-wgpu = { version = "0.3.1", default-features = false, features = ["wgpu-30"] }
+# Pin the wgpu track to our wgpu 31 so the texture types match.
+miniscreenshot-wgpu = { version = "0.3.1", default-features = false, features = ["wgpu-31"] }
 # Synthesis only (no `io`, which would pull cpal and fight kira for the audio device).
 synthie     = { version = "0.11", default-features = false, features = ["std"] }
+
+# shortcut: wgpu 31 is not released across the ecosystem yet; drop each patch once its crate
+# ships a wgpu 31 release (glyphon > 0.12, egui-wgpu > 0.38, miniscreenshot-wgpu > 0.3.1).
+# Unpublishable while these are here.
+[patch.crates-io]
+glyphon             = { git = "https://github.com/grovesNL/glyphon", rev = "8c1c2abdac42b08a4d835022809cd0be13d7fe06" }
+egui                = { git = "https://github.com/M0Rf30/egui", rev = "919318047be52750242306255afcc20126c56cd9" }
+egui-wgpu           = { git = "https://github.com/M0Rf30/egui", rev = "919318047be52750242306255afcc20126c56cd9" }
+egui-winit          = { git = "https://github.com/M0Rf30/egui", rev = "919318047be52750242306255afcc20126c56cd9" }
+miniscreenshot-wgpu = { path = "../miniscreenshot/miniscreenshot-wgpu" }

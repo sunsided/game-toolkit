@@ -91,7 +91,9 @@ All notable changes to this project are documented here. The format is based on
 - **Breaking:** `sillyecs` / `sillyecs-build` 0.2 → 0.3. `ChannelQueue` implements sillyecs 0.3's
   `CommandSender` and `CommandReceiver`, so games using `game-toolkit-ecs` move to sillyecs 0.3 too.
 - egui / egui-wgpu / egui-winit 0.37 → 0.38, vello 0.11 → 0.12, notify 8 → 9.
-- wgpu stays on 30: glyphon, egui-wgpu and vello have no release on wgpu 31 yet.
+- **Breaking:** wgpu 30 → 31 (re-exported as `game_toolkit::wgpu`). `TextureDescriptor` has a new
+  `texture_binding_view_dimension` field (`None` infers it) and `TextureFormat::is_srgb` is now
+  `has_srgb_suffix`.
 
 ## [0.11.5] - 2026-11-16
 

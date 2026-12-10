@@ -39,6 +39,7 @@ impl StorageTexture {
                 | wgpu::TextureUsages::COPY_DST,
             // Sampled through an sRGB view so stored values are read as sRGB, like PNGs.
             view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+            texture_binding_view_dimension: None,
         });
         let storage_view = texture.create_view(&wgpu::TextureViewDescriptor {
             label: Some(label),

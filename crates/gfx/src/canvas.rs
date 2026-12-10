@@ -131,6 +131,7 @@ impl RenderTexture {
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let blit_bind_groups = blit.bind_groups(device, &view);
