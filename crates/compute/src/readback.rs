@@ -94,6 +94,10 @@ impl<T: Pod> ReadbackRing<T> {
     /// commands that produce the data. Returns `false` and records nothing when every slot is
     /// still in flight (take results more often, or add slots) or `range` is empty or longer
     /// than [`Self::capacity`].
+    ///
+    /// Submit or drop `encoder` soon: until one of those happens the request stays pending,
+    /// and because results come back in request order, [`Self::try_take`] returns nothing
+    /// newer while it waits.
     pub fn request(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
