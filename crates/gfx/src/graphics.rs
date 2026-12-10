@@ -196,6 +196,7 @@ impl Graphics {
             label: Some("toolkit.device"),
             required_features,
             required_limits,
+            experimental_features: config.experimental_features,
             memory_hints: wgpu::MemoryHints::Performance,
             ..Default::default()
         };

@@ -77,6 +77,18 @@ pub struct GraphicsConfig {
     /// report the error through `Graphics::unmet_requirements()`, so the game can start and
     /// explain itself (e.g. a "WebGPU required" screen on WebGL2).
     pub continue_without_requirements: bool,
+    /// The token that lets the device use wgpu's `EXPERIMENTAL_*` features, e.g.
+    /// `EXPERIMENTAL_MESH_SHADER`. It goes to `DeviceDescriptor::experimental_features` as is.
+    /// Default `ExperimentalFeatures::disabled()`.
+    ///
+    /// The game makes the token with `unsafe { wgpu::ExperimentalFeatures::enabled() }`, so the
+    /// game, not the toolkit, accepts wgpu's terms for these features. Without the token, wgpu
+    /// refuses required experimental features, and the toolkit drops preferred ones.
+    ///
+    /// When `EXPERIMENTAL_MESH_SHADER` is required or preferred and the adapter has it, the
+    /// mesh-shader limits (`max_task_workgroups_per_dimension`, `max_mesh_output_vertices`, ...)
+    /// follow the adapter, because every `Limits` preset sets them to 0.
+    pub experimental_features: wgpu::ExperimentalFeatures,
     /// Last look at the device request before it is sent; see [`DeviceHook`].
     pub device_hook: Option<DeviceHook>,
     /// Draw into a fixed-size canvas of `(width, height)` pixels (e.g. `(320, 180)`) and
@@ -109,6 +121,7 @@ impl Default for GraphicsConfig {
             preferred_limits: None,
             preferred_features: wgpu::Features::empty(),
             continue_without_requirements: false,
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
             device_hook: None,
             virtual_resolution: None,
             scale_mode: ScaleMode::Integer,
@@ -133,6 +146,7 @@ impl fmt::Debug for GraphicsConfig {
                 "continue_without_requirements",
                 &self.continue_without_requirements,
             )
+            .field("experimental_features", &self.experimental_features)
             .field("device_hook", &self.device_hook.is_some())
             .field("virtual_resolution", &self.virtual_resolution)
             .field("scale_mode", &self.scale_mode)
@@ -212,7 +226,9 @@ pub(crate) fn toolkit_limits(backend: wgpu::Backend) -> wgpu::Limits {
 /// adapter supports) unless the game asked for more. On every backend but GL the toolkit also
 /// prefers `Limits::default()` (the WebGPU guarantees). Preferred limits and features are
 /// clamped to the adapter, so they never make the request fail; required ones are added as
-/// asked when `with_required` is set.
+/// asked when `with_required` is set. Preferred experimental features need
+/// [`GraphicsConfig::experimental_features`], and with mesh shaders granted the mesh-shader
+/// limits follow the adapter.
 pub(crate) fn merged_requirements(
     config: &GraphicsConfig,
     backend: wgpu::Backend,
@@ -222,6 +238,11 @@ pub(crate) fn merged_requirements(
 ) -> (wgpu::Limits, wgpu::Features) {
     let mut limits = toolkit_limits(backend).using_resolution(adapter_limits.clone());
     let mut features = config.preferred_features & adapter_features;
+    if !config.experimental_features.is_enabled() {
+        // wgpu refuses experimental features without the token, and a preference must not fail.
+        features.remove(wgpu::Features::all_experimental_mask());
+    }
+
     if backend != wgpu::Backend::Gl {
         // The WebGPU guarantees (e.g. 8 storage buffers per stage instead of 4), where the
         // adapter has them, so custom passes don't hit the downlevel floor.
@@ -236,7 +257,37 @@ pub(crate) fn merged_requirements(
         }
         features |= config.required_features;
     }
+
+    let mesh = wgpu::Features::EXPERIMENTAL_MESH_SHADER;
+    if features.contains(mesh) && adapter_features.contains(mesh) {
+        limits = with_mesh_shader_limits(limits, adapter_limits);
+    }
+
     (limits, features)
+}
+
+/// Raise the mesh-shader limits in `limits` to the adapter's values. Every `Limits` preset
+/// sets them to 0, so without this a mesh pipeline fails even with the feature on. A higher
+/// value the game asked for stays, so a check against the adapter still reports it.
+fn with_mesh_shader_limits(limits: wgpu::Limits, adapter_limits: &wgpu::Limits) -> wgpu::Limits {
+    let a = adapter_limits;
+    let mesh = wgpu::Limits {
+        max_task_workgroup_total_count: a.max_task_workgroup_total_count,
+        max_task_workgroups_per_dimension: a.max_task_workgroups_per_dimension,
+        max_mesh_workgroup_total_count: a.max_mesh_workgroup_total_count,
+        max_mesh_workgroups_per_dimension: a.max_mesh_workgroups_per_dimension,
+        max_task_invocations_per_workgroup: a.max_task_invocations_per_workgroup,
+        max_task_invocations_per_dimension: a.max_task_invocations_per_dimension,
+        max_mesh_invocations_per_workgroup: a.max_mesh_invocations_per_workgroup,
+        max_mesh_invocations_per_dimension: a.max_mesh_invocations_per_dimension,
+        max_task_payload_size: a.max_task_payload_size,
+        max_mesh_output_vertices: a.max_mesh_output_vertices,
+        max_mesh_output_primitives: a.max_mesh_output_primitives,
+        max_mesh_output_layers: a.max_mesh_output_layers,
+        max_mesh_multiview_view_count: a.max_mesh_multiview_view_count,
+        ..limits.clone()
+    };
+    limits.or_better_values_from(&mesh)
 }
 
 /// Raise `limits` towards `preferred`, but only as far as `adapter_limits` allows, so the
@@ -362,6 +413,78 @@ mod tests {
             true,
         );
         assert_eq!(limits.max_storage_buffers_per_shader_stage, 0);
+    }
+
+    /// An adapter with mesh shaders and the limits a typical desktop GPU reports for them.
+    fn mesh_adapter() -> (wgpu::Limits, wgpu::Features) {
+        let limits = wgpu::Limits::default().using_recommended_minimum_mesh_shader_values();
+        (limits, wgpu::Features::EXPERIMENTAL_MESH_SHADER)
+    }
+
+    #[test]
+    fn granted_mesh_shaders_follow_the_adapter_limits() {
+        let (adapter, adapter_features) = mesh_adapter();
+        // The crate forbids unsafe code, so the test can't make the token. The required
+        // path doesn't need it here: the token only matters to `request_device`.
+        let config = GraphicsConfig {
+            required_features: wgpu::Features::EXPERIMENTAL_MESH_SHADER,
+            ..Default::default()
+        };
+        let (limits, features) = merged_requirements(
+            &config,
+            wgpu::Backend::Vulkan,
+            &adapter,
+            adapter_features,
+            true,
+        );
+        assert!(features.contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER));
+        assert_eq!(
+            limits.max_mesh_output_vertices,
+            adapter.max_mesh_output_vertices
+        );
+        assert_eq!(
+            limits.max_task_workgroups_per_dimension,
+            adapter.max_task_workgroups_per_dimension
+        );
+        assert!(
+            check_requirements(
+                "t",
+                wgpu::Backend::Vulkan,
+                &adapter,
+                adapter_features,
+                &limits,
+                features
+            )
+            .is_ok()
+        );
+
+        // Without the feature the mesh-shader limits stay at 0.
+        let (limits, _) = merged_requirements(
+            &GraphicsConfig::default(),
+            wgpu::Backend::Vulkan,
+            &adapter,
+            adapter_features,
+            true,
+        );
+        assert_eq!(limits.max_mesh_output_vertices, 0);
+    }
+
+    #[test]
+    fn preferred_experimental_features_need_the_token() {
+        let (adapter, adapter_features) = mesh_adapter();
+        let config = GraphicsConfig {
+            preferred_features: wgpu::Features::EXPERIMENTAL_MESH_SHADER,
+            ..Default::default()
+        };
+        let (limits, features) = merged_requirements(
+            &config,
+            wgpu::Backend::Vulkan,
+            &adapter,
+            adapter_features,
+            true,
+        );
+        assert!(features.is_empty());
+        assert_eq!(limits.max_mesh_output_vertices, 0);
     }
 
     #[test]
