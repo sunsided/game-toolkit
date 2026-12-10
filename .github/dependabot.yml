@@ -1,0 +1,11 @@
+# Keeps the SHA-pinned actions in .github/workflows current: Dependabot bumps each pinned SHA
+# and its trailing `# vX.Y.Z` comment together, grouped into one weekly PR.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
