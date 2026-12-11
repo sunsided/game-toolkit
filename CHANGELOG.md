@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-11
+
 ### Added
 
 - Opt-in reversed-Z scene depth: `AppConfig::reversed_z` (and `GraphicsConfig::reversed_z`)
@@ -791,7 +793,8 @@ the `game-toolkit` umbrella; add one dependency and `use game_toolkit::prelude::
 - Top-level and per-crate `README.md`s, crates.io metadata, and `#![forbid(unsafe_code)]`
   across every crate.
 
-[Unreleased]: https://github.com/sunsided/game-toolkit/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/sunsided/game-toolkit/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/sunsided/game-toolkit/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/sunsided/game-toolkit/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/sunsided/game-toolkit/compare/v0.11.5...v0.12.0
 [0.11.5]: https://github.com/sunsided/game-toolkit/compare/v0.11.4...v0.11.5
