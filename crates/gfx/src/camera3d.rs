@@ -1,5 +1,6 @@
 //! 3D camera (perspective or orthographic) producing a column-major `view_proj` for the same camera uniform
-//! the 2D path uses. Right-handed, looking down -Z, with wgpu's `[0, 1]` depth range.
+//! the 2D path uses. Right-handed, looking down -Z, with wgpu's `[0, 1]` depth range: 0 at the
+//! near plane, or 1 there with reversed Z ([`Camera3D::view_proj_reversed_z`]).
 
 use crate::camera::ortho;
 use crate::transform::{Mat4, mul};
@@ -42,6 +43,9 @@ pub struct Camera3D {
     pub design_aspect: Option<f32>,
     pub aspect: f32,
     pub near: f32,
+    /// Far clip plane. With reversed Z (`AppConfig::reversed_z`) a perspective camera may use
+    /// `f32::INFINITY` for no far plane. Standard Z needs a finite one; so does an orthographic
+    /// view, which puts an infinite one at `f32::MAX` and loses its depth precision.
     pub far: f32,
 }
 
@@ -66,10 +70,17 @@ impl Camera3D {
             self.aspect = w / h;
         }
     }
-}
 
-impl Camera for Camera3D {
-    fn view_proj(&self) -> Mat4 {
+    /// Like [`Camera::view_proj`], but with reversed Z: depth 1 at the near plane and 0 at
+    /// the far plane, which spreads a float depth buffer's precision evenly over the view.
+    /// `Graphics` uses it when `reversed_z` is set. A perspective camera with
+    /// `far: f32::INFINITY` gets an infinite far plane.
+    pub fn view_proj_reversed_z(&self) -> Mat4 {
+        self.view_proj_with(true)
+    }
+
+    /// The view-projection matrix, with reversed Z when `reversed_z` is set.
+    fn view_proj_with(&self, reversed_z: bool) -> Mat4 {
         // Public fields: keep a zero, negative or non-finite aspect or field of view from
         // turning the whole projection into NaN.
         let aspect = if self.aspect.is_finite() && self.aspect > 0.0 {
@@ -94,11 +105,28 @@ impl Camera for Camera3D {
                 let hh = h * 0.5 * widen;
                 let hw = hh * aspect;
                 let (cx, cy) = (sx * hw, sy * hh);
-                ortho(cx - hw, cx + hw, cy - hh, cy + hh, self.near, self.far)
+                // An infinite far plane would make the reversed ortho NaN.
+                let far = if self.far.is_finite() {
+                    self.far
+                } else {
+                    f32::MAX
+                };
+                // Swapping the planes maps the near one to 1 and the far one to 0.
+                let (near, far) = if reversed_z {
+                    (far, self.near)
+                } else {
+                    (self.near, far)
+                };
+                ortho(cx - hw, cx + hw, cy - hh, cy + hh, near, far)
             }
             None => {
                 let half_tan = (fov_y * 0.5).tan() * widen;
-                let mut proj = perspective(2.0 * half_tan.atan(), aspect, self.near, self.far);
+                let fov = 2.0 * half_tan.atan();
+                let mut proj = if reversed_z {
+                    perspective_reversed(fov, aspect, self.near, self.far)
+                } else {
+                    perspective(fov, aspect, self.near, self.far)
+                };
                 // Off-axis: points along (sx, sy) per unit of depth land in the centre.
                 proj[2][0] = sx / (half_tan * aspect);
                 proj[2][1] = sy / half_tan;
@@ -106,6 +134,12 @@ impl Camera for Camera3D {
             }
         };
         mul(&proj, &look_at(self.eye, self.target, self.up))
+    }
+}
+
+impl Camera for Camera3D {
+    fn view_proj(&self) -> Mat4 {
+        self.view_proj_with(false)
     }
 }
 
@@ -123,6 +157,23 @@ fn perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
         [0.0, f, 0.0, 0.0],
         [0.0, 0.0, far / (near - far), -1.0],
         [0.0, 0.0, (near * far) / (near - far), 0.0],
+    ]
+}
+
+/// Right-handed perspective with reversed `[0, 1]` depth: 1 at `near`, 0 at `far`. An infinite
+/// `far` is the limit of the finite form: no far plane, depth approaches 0 with distance.
+fn perspective_reversed(fov_y: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let f = 1.0 / (fov_y * 0.5).tan();
+    let (zz, zw) = if far.is_finite() {
+        (near / (far - near), (near * far) / (far - near))
+    } else {
+        (0.0, near)
+    };
+    [
+        [f / aspect, 0.0, 0.0, 0.0],
+        [0.0, f, 0.0, 0.0],
+        [0.0, 0.0, zz, -1.0],
+        [0.0, 0.0, zw, 0.0],
     ]
 }
 
@@ -257,6 +308,62 @@ mod tests {
         let plain = ndc(&wider, [1.0, 1.0, 0.0]);
         wider.design_aspect = Some(16.0 / 9.0);
         assert!(close(ndc(&wider, [1.0, 1.0, 0.0]), plain));
+    }
+
+    /// Like [`ndc`], with the reversed-Z projection.
+    fn ndc_reversed(cam: &Camera3D, p: [f32; 3]) -> [f32; 3] {
+        let m = cam.view_proj_reversed_z();
+        let row = |i: usize| m[0][i] * p[0] + m[1][i] * p[1] + m[2][i] * p[2] + m[3][i];
+        let w = row(3);
+        [row(0) / w, row(1) / w, row(2) / w]
+    }
+
+    #[test]
+    fn reversed_z_maps_near_to_one_and_far_to_zero() {
+        // Default camera sits at z = 5 looking down -z; near 0.1, far 100.
+        let mut cam = Camera3D::new(2.0);
+        cam.shift = [0.1, -0.2];
+        cam.design_aspect = Some(16.0 / 9.0);
+        for ortho_height in [None, Some(4.0)] {
+            cam.ortho_height = ortho_height;
+            let near = ndc_reversed(&cam, [0.0, 0.0, 4.9]);
+            let far = ndc_reversed(&cam, [0.0, 0.0, -95.0]);
+            assert!(
+                (near[2] - 1.0).abs() < 1e-4,
+                "{ortho_height:?} near {near:?}"
+            );
+            assert!(far[2].abs() < 1e-4, "{ortho_height:?} far {far:?}");
+            // x and y do not depend on the depth convention.
+            for p in [[1.0, 0.5, 0.0], [-2.0, 1.0, -30.0]] {
+                let (a, b) = (ndc(&cam, p), ndc_reversed(&cam, p));
+                assert!(close([a[0], a[1], 0.0], [b[0], b[1], 0.0]), "{p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn reversed_z_perspective_allows_an_infinite_far_plane() {
+        let mut cam = Camera3D::new(2.0);
+        cam.far = f32::INFINITY;
+        assert!(
+            cam.view_proj_reversed_z()
+                .iter()
+                .flatten()
+                .all(|v| v.is_finite())
+        );
+        cam.ortho_height = Some(4.0);
+        assert!(
+            cam.view_proj_reversed_z()
+                .iter()
+                .flatten()
+                .all(|v| v.is_finite())
+        );
+        cam.ortho_height = None;
+        let near = ndc_reversed(&cam, [0.0, 0.0, 4.9]);
+        assert!((near[2] - 1.0).abs() < 1e-4, "near {near:?}");
+        // Very far away still lands in front of the (cleared to 0) background.
+        let distant = ndc_reversed(&cam, [0.0, 0.0, -1.0e6])[2];
+        assert!(distant > 0.0 && distant < 1e-6, "distant {distant}");
     }
 
     #[test]

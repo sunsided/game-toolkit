@@ -56,6 +56,9 @@ pub struct Graphics {
     texture_paths: HashMap<PathBuf, TextureId>,
     sample_count: u32,
     depth_format: Option<wgpu::TextureFormat>,
+    /// Scene depth is reversed: cleared to 0, meshes test `Greater`, `camera3d` projects
+    /// near to 1. See `GraphicsConfig::reversed_z`.
+    reversed_z: bool,
     /// Multisampled color target (resolved to the surface) when `sample_count > 1`.
     msaa_view: Option<wgpu::TextureView>,
     /// Depth attachment when `depth_format` is set, also bindable without MSAA. Recreated on
@@ -132,6 +135,7 @@ impl Graphics {
             depth_format,
             msaa_samples,
             hdr,
+            reversed_z,
             virtual_resolution,
             scale_mode,
             scale_filter,
@@ -317,7 +321,11 @@ impl Graphics {
         let camera3d_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("camera3d.buf"),
             contents: bytemuck::bytes_of(&CameraUniform {
-                view_proj: camera3d.view_proj(),
+                view_proj: if reversed_z {
+                    camera3d.view_proj_reversed_z()
+                } else {
+                    camera3d.view_proj()
+                },
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -432,6 +440,7 @@ impl Graphics {
                 scene_uniform_bgl: &scene_uniform_bgl,
                 sample_count,
                 depth_format,
+                reversed_z,
             },
         );
         // `camera_bgl` moves into `Self` below; everything that needs it is built by now.
@@ -470,6 +479,7 @@ impl Graphics {
             texture_paths: HashMap::new(),
             sample_count,
             depth_format,
+            reversed_z,
             msaa_view,
             depth_view,
             camera3d,
@@ -846,6 +856,13 @@ impl Graphics {
         self.depth_format.map(crate::target::no_write_depth)
     }
 
+    /// Whether the scene depth is reversed (`AppConfig::reversed_z`): 1 at the near plane, 0
+    /// at the far plane, cleared to 0, meshes testing `Greater`. Else standard Z: 0 near, 1
+    /// far, cleared to 1, `Less`.
+    pub fn reversed_z(&self) -> bool {
+        self.reversed_z
+    }
+
     pub fn device(&self) -> &wgpu::Device {
         &self.device
     }
@@ -1125,6 +1142,7 @@ impl Graphics {
             scene_uniform_bgl: &self.scene_uniform_bgl,
             sample_count: self.sample_count,
             depth_format: self.depth_format,
+            reversed_z: self.reversed_z,
         };
         self.mesh_batcher.add_material(&self.device, &setup, desc)
     }
@@ -1157,7 +1175,11 @@ impl Graphics {
             &self.camera3d_buf,
             0,
             bytemuck::bytes_of(&CameraUniform {
-                view_proj: self.camera3d.view_proj(),
+                view_proj: if self.reversed_z {
+                    self.camera3d.view_proj_reversed_z()
+                } else {
+                    self.camera3d.view_proj()
+                },
             }),
         );
         let views = ShadowViews::new(&self.lights);
@@ -1479,6 +1501,7 @@ impl Graphics {
             format,
             sample_count: self.sample_count,
             depth_format: self.depth_format,
+            reversed_z: self.reversed_z,
             size,
             indexed: frame.indexed,
             camera3d: &self.camera3d_bg,
@@ -1572,7 +1595,9 @@ impl Graphics {
                         a: frame.clear_color[3] as f64,
                     },
                 )))],
-                depth_stencil_attachment: scene.depth_attachment(wgpu::LoadOp::Clear(1.0)),
+                depth_stencil_attachment: scene.depth_attachment(wgpu::LoadOp::Clear(
+                    crate::target::depth_clear(self.reversed_z),
+                )),
                 occlusion_query_set: None,
                 timestamp_writes: None,
                 multiview_mask: None,
@@ -1683,6 +1708,7 @@ impl Graphics {
                     format: self.surface_format(),
                     sample_count: self.sample_count,
                     depth_format: self.depth_format,
+                    reversed_z: self.reversed_z,
                     size,
                     indexed: frame.indexed,
                     camera3d: &self.camera3d_bg,

@@ -392,7 +392,9 @@ Reading scene depth (SSAO, soft particles, fog from depth, a depth pyramid): wit
 `textureLoad(..).x`, in a compute pass or a render pass on
 `pass.view` with no depth attachment (not `pass.begin_render_pass`, which attaches it). Depth is
 `[0, 1]` (near is 0), cleared to `1.0` once per frame, written by meshes with `Less`; 2D content
-and transparent materials don't write it. With MSAA it is not sampleable. A resize
+and transparent materials don't write it. `AppConfig::reversed_z: true` flips that (near is 1,
+cleared to `0.0`, `Greater`; check `pass.reversed_z()`): better depth precision far away, and
+`camera3d.far` may be `f32::INFINITY`. With MSAA it is not sampleable. A resize
 recreates it, so build the bind group inside the pass.
 
 Lighting: `ctx.gfx.lights` (`Lights`) holds `ambient` + `ambient_intensity`, an optional

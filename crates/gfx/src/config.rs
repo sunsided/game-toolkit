@@ -42,6 +42,9 @@ pub struct GraphicsConfig {
     /// Draw meshes into a floating-point HDR target with bloom and an ACES tonemap. See
     /// `AppConfig::hdr`.
     pub hdr: bool,
+    /// Reversed-Z scene depth: 1 at the near plane, 0 at the far plane. See
+    /// `AppConfig::reversed_z`.
+    pub reversed_z: bool,
     /// Device limits the game needs beyond the toolkit's own. `None` (default) requires only
     /// what the toolkit needs: `Limits::downlevel_defaults()` (`Limits::default()` with the
     /// `vector` feature, `downlevel_webgl2_defaults()` on WebGL2). On every backend but WebGL2
@@ -123,6 +126,7 @@ impl Default for GraphicsConfig {
             depth_format: None,
             msaa_samples: 1,
             hdr: false,
+            reversed_z: false,
             required_limits: None,
             required_features: wgpu::Features::empty(),
             preferred_limits: None,
@@ -145,6 +149,7 @@ impl fmt::Debug for GraphicsConfig {
             .field("depth_format", &self.depth_format)
             .field("msaa_samples", &self.msaa_samples)
             .field("hdr", &self.hdr)
+            .field("reversed_z", &self.reversed_z)
             .field("required_limits", &self.required_limits)
             .field("required_features", &self.required_features)
             .field("preferred_limits", &self.preferred_limits)
