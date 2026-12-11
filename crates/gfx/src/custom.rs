@@ -103,9 +103,12 @@ pub struct CustomPass<'a> {
     ///
     /// - Format: `AppConfig::depth_format` (see [`Self::depth_stencil`] for a matching
     ///   pipeline state).
-    /// - Range `[0, 1]`: 0 is the near plane, 1 the far plane (`Camera3D`). Not reversed.
-    /// - Cleared to `1.0` once per frame, before the first draw.
-    /// - Meshes test with `CompareFunction::Less` and write depth. Transparent materials and
+    /// - Range `[0, 1]`. Standard Z (default): 0 is the near plane, 1 the far plane, cleared
+    ///   to `1.0`, meshes test with `CompareFunction::Less`. Reversed Z
+    ///   (`AppConfig::reversed_z`, see [`Self::reversed_z`]): 1 is the near plane, 0 the far
+    ///   plane, cleared to `0.0`, meshes test with `CompareFunction::Greater`.
+    /// - Cleared once per frame, before the first draw.
+    /// - Meshes write depth. Transparent materials and
     ///   all 2D content do not write depth.
     /// - It holds the meshes drawn so far: in a `Painter::custom` pass the meshes of this
     ///   painter and earlier ones; in a `Frame::custom` pass everything queued before it.
@@ -131,6 +134,7 @@ pub struct CustomPass<'a> {
     pub(crate) format: wgpu::TextureFormat,
     pub(crate) sample_count: u32,
     pub(crate) depth_format: Option<wgpu::TextureFormat>,
+    pub(crate) reversed_z: bool,
     pub(crate) size: [u32; 2],
     pub(crate) indexed: bool,
     pub(crate) camera3d: &'a wgpu::BindGroup,
@@ -184,6 +188,13 @@ impl<'a> CustomPass<'a> {
     /// buffer, else one that neither tests nor writes depth (like the painter's 2D layers).
     pub fn depth_stencil(&self) -> Option<wgpu::DepthStencilState> {
         self.depth_format.map(target::no_write_depth)
+    }
+
+    /// Whether the depth is reversed (`AppConfig::reversed_z`): 1 at the near plane, 0 at the
+    /// far plane, nearer wins with `Greater`. Else 0 near, 1 far, `Less`. The
+    /// [`camera3d_bind_group`](Self::camera3d_bind_group) projects to match.
+    pub fn reversed_z(&self) -> bool {
+        self.reversed_z
     }
 
     /// Whether the target holds palette indices (indexed colour is on) rather than colours.

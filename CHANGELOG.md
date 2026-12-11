@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in reversed-Z scene depth: `AppConfig::reversed_z` (and `GraphicsConfig::reversed_z`)
+  clears the depth buffer to `0.0`, tests meshes with `Greater` and projects `camera3d` with 1
+  at the near plane, so a float depth buffer keeps its precision far into the scene and a
+  perspective `Camera3D` may use `far: f32::INFINITY`. Custom passes that share the depth
+  buffer with a reversed-Z renderer now occlude both ways; `CustomPass::reversed_z` and
+  `Graphics::reversed_z` report the mode, and `Camera3D::view_proj_reversed_z` builds the
+  matching matrix. Shadow maps keep standard Z. Off by default (#155).
+
 ## [0.13.0] - 2026-12-10
 
 ### Added

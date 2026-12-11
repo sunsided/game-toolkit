@@ -117,6 +117,8 @@ pub(crate) struct PipelineSetup<'a> {
     pub scene_uniform_bgl: &'a wgpu::BindGroupLayout,
     pub sample_count: u32,
     pub depth_format: Option<wgpu::TextureFormat>,
+    /// Depth test for reversed Z (`Greater`) instead of standard Z (`Less`).
+    pub reversed_z: bool,
 }
 
 /// One material's pipelines.
@@ -177,7 +179,7 @@ impl Material {
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: setup.depth_format.map(|format| wgpu::DepthStencilState {
                     depth_write_enabled: Some(depth_write),
-                    ..crate::target::depth_test(format)
+                    ..crate::target::depth_test(format, setup.reversed_z)
                 }),
                 multisample: wgpu::MultisampleState {
                     alpha_to_coverage_enabled: a2c,

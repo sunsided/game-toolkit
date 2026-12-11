@@ -63,6 +63,13 @@ pub struct AppConfig {
     /// rendering. The built-in 2D pipelines never write depth, so enabling it is harmless.
     /// With `msaa_samples == 1` custom passes can sample it (`CustomPass::depth_view`).
     pub depth_format: Option<wgpu::TextureFormat>,
+    /// Reversed-Z scene depth: 1 at the near plane, 0 at the far plane, cleared to 0, and
+    /// meshes test `Greater`. A float depth buffer (`Depth32Float`) then keeps its precision
+    /// far into the scene, and `camera3d.far` may be `f32::INFINITY`. Depth shared with a
+    /// reversed-Z renderer in custom passes then occludes both ways. Shadow maps keep standard
+    /// Z. Default `false`: 0 near, 1 far, `Less`. See
+    /// [`Graphics::reversed_z`](game_toolkit_gfx::Graphics::reversed_z).
+    pub reversed_z: bool,
     /// MSAA sample count for the surface. `1` (default) disables MSAA; `2`/`4`/`8` enable it
     /// (the value must be supported by the adapter for the surface format).
     pub msaa_samples: u32,
@@ -147,6 +154,7 @@ impl AppConfig {
             depth_format: self.depth_format,
             msaa_samples: self.msaa_samples,
             hdr: self.hdr,
+            reversed_z: self.reversed_z,
             required_limits: self.required_limits.clone(),
             required_features: self.required_features,
             preferred_limits: self.preferred_limits.clone(),
@@ -177,6 +185,7 @@ impl Default for AppConfig {
             web_css_size: false,
             random_seed: crate::Rng::DEFAULT_SEED,
             depth_format: None,
+            reversed_z: false,
             msaa_samples: 1,
             hdr: false,
             touch_emulates_mouse: false,

@@ -16,15 +16,26 @@ pub(crate) fn no_write_depth(format: wgpu::TextureFormat) -> wgpu::DepthStencilS
     }
 }
 
-/// Depth-stencil state for 3D meshes: standard depth test (`Less`) with depth writes on.
-pub(crate) fn depth_test(format: wgpu::TextureFormat) -> wgpu::DepthStencilState {
+/// Depth-stencil state for 3D meshes: nearer wins (`Less`, or `Greater` with reversed Z)
+/// with depth writes on.
+pub(crate) fn depth_test(format: wgpu::TextureFormat, reversed_z: bool) -> wgpu::DepthStencilState {
     wgpu::DepthStencilState {
         format,
         depth_write_enabled: Some(true),
-        depth_compare: Some(wgpu::CompareFunction::Less),
+        depth_compare: Some(if reversed_z {
+            wgpu::CompareFunction::Greater
+        } else {
+            wgpu::CompareFunction::Less
+        }),
         stencil: wgpu::StencilState::default(),
         bias: wgpu::DepthBiasState::default(),
     }
+}
+
+/// The value the scene depth is cleared to each frame: the far plane, `1.0`, or `0.0` with
+/// reversed Z.
+pub(crate) fn depth_clear(reversed_z: bool) -> f32 {
+    if reversed_z { 0.0 } else { 1.0 }
 }
 
 /// Multisample state for `sample_count` samples (no alpha-to-coverage).

@@ -734,21 +734,35 @@ fn draw_quads(
     eye: [f32; 3],
     quads: &[Quad],
 ) -> Vec<u8> {
+    draw_quads_with(device, queue, lights, eye, quads, None)
+}
+
+/// [`draw_quads`], or with `depth: Some(reversed_z)` through a `Depth32Float` buffer set up
+/// the way `Graphics` does for that mode (clear value, depth test) and seen by the default
+/// [`crate::Camera3D`] (at z 5, looking down -z) projecting to match.
+fn draw_quads_with(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    lights: &crate::Lights,
+    eye: [f32; 3],
+    quads: &[Quad],
+    depth: Option<bool>,
+) -> Vec<u8> {
+    use crate::Camera as _;
     use crate::lights::{SceneUniform, ShadowViews};
     use crate::material::{MeshBatcher, MeshBinds, PipelineSetup, ShadowBinds};
     use crate::mesh::{MeshInstance, MeshRegistry, MeshVertex};
     use crate::shadow::ShadowMaps;
 
     let size = [8, 8];
-    let identity = crate::transform::identity();
+    let camera = crate::Camera3D::new(1.0);
+    let view_proj = match depth {
+        None => crate::transform::identity(),
+        Some(false) => camera.view_proj(),
+        Some(true) => camera.view_proj_reversed_z(),
+    };
     let camera_bgl = uniform_layout(device, wgpu::ShaderStages::VERTEX);
-    let camera_bg = uniform_bind(
-        device,
-        &camera_bgl,
-        &CameraUniform {
-            view_proj: identity,
-        },
-    );
+    let camera_bg = uniform_bind(device, &camera_bgl, &CameraUniform { view_proj });
     let mut entries = vec![wgpu::BindGroupLayoutEntry {
         binding: 0,
         visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -789,7 +803,8 @@ fn draw_quads(
         scene_bgl: &scene_bgl,
         scene_uniform_bgl: &scene_uniform_bgl,
         sample_count: 1,
-        depth_format: None,
+        depth_format: depth.map(|_| DEPTH_FORMAT),
+        reversed_z: depth == Some(true),
     };
     let mut registry = MeshRegistry::new();
     let mut batcher = MeshBatcher::new(device, &setup);
@@ -812,19 +827,22 @@ fn draw_quads(
         batcher.push(material, mesh, MeshInstance::new(model, [1.0; 4]));
     }
     let (tex, view) = target(device, size);
+    let (_, depth_view) =
+        crate::graphics::make_attachments(device, size, FORMAT, 1, depth.map(|_| DEPTH_FORMAT));
+    let targets = Targets {
+        color: &view,
+        resolve: None,
+        depth: depth_view.as_ref(),
+    };
     let mut encoder = device.create_command_encoder(&Default::default());
     {
+        let clear_depth = crate::target::depth_clear(depth == Some(true));
         let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
+            color_attachments: &[Some(
+                targets.color_attachment(wgpu::LoadOp::Clear(wgpu::Color::BLACK)),
+            )],
+            depth_stencil_attachment: targets.depth_attachment(wgpu::LoadOp::Clear(clear_depth)),
             ..Default::default()
         });
     }
@@ -834,11 +852,6 @@ fn draw_quads(
         eye,
     };
     batcher.draw_shadows(device, queue, &registry, &mut encoder, shadow_binds);
-    let targets = Targets {
-        color: &view,
-        resolve: None,
-        depth: None,
-    };
     batcher.draw(
         device,
         queue,
@@ -1321,6 +1334,47 @@ fn transparent_meshes_blend_back_to_front() {
         r.abs_diff(188) <= 3 && g.abs_diff(137) <= 3,
         "red over green: {r} {g}"
     );
+}
+
+/// Depth format of [`draw_quads_with`]'s depth buffer.
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// In both depth modes the nearer opaque mesh hides the farther one drawn after it: the
+/// clear value, the depth test and the camera's projection agree. A mismatch (say `Less`
+/// against a buffer cleared to 0) rejects every fragment and leaves the target black.
+#[test]
+fn nearer_mesh_wins_with_standard_and_reversed_z() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let quad = |z, tint| Quad {
+        x: [-1.0, 1.0],
+        z,
+        normal: [0.0, 0.0, 1.0],
+        tint,
+        material: Some((UNLIT, crate::MaterialBlend::Opaque)),
+    };
+    // The camera sits at z 5: green at z 0.6 is nearer than red at z 0.2. Drawn near first.
+    let quads = [
+        quad(0.6, [0.0, 1.0, 0.0, 1.0]),
+        quad(0.2, [1.0, 0.0, 0.0, 1.0]),
+    ];
+    for reversed_z in [false, true] {
+        let px = draw_quads_with(
+            &device,
+            &queue,
+            &crate::Lights::default(),
+            [0.0, 0.0, 5.0],
+            &quads,
+            Some(reversed_z),
+        );
+        let i = (4 * 8 + 4) * 4;
+        assert_eq!(
+            [px[i], px[i + 1], px[i + 2]],
+            [0, 255, 0],
+            "reversed_z {reversed_z}"
+        );
+    }
 }
 
 /// The single-sample depth buffer binds as `texture_2d<f32>` once a pass has written it, the
