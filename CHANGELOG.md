@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- Licensed under `EUPL-1.2 OR MIT OR Apache-2.0`, at your option, instead of EUPL-1.2 only. The
+  published crates now include the license texts.
+
 ## [0.15.0] - 2026-12-12
 
 ### Added

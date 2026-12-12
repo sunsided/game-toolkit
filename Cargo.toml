@@ -43,7 +43,7 @@ exclude = ["templates"]
 [workspace.package]
 version = "0.15.0"
 edition = "2024"
-license = "EUPL-1.2"
+license = "EUPL-1.2 OR MIT OR Apache-2.0"
 repository = "https://github.com/sunsided/game-toolkit"
 homepage = "https://game-toolkit.dev/"
 authors = ["Markus Mayer"]

@@ -2,7 +2,7 @@
 
 [![Crates.io](https://img.shields.io/crates/v/game-toolkit-aseprite.svg)](https://crates.io/crates/game-toolkit-aseprite)
 [![docs.rs](https://img.shields.io/docsrs/game-toolkit-aseprite)](https://docs.rs/game-toolkit-aseprite)
-[![license](https://img.shields.io/badge/license-EUPL--1.2-blue.svg)](https://github.com/sunsided/game-toolkit/blob/main/LICENSE)
+[![license](https://img.shields.io/badge/license-EUPL--1.2%20OR%20MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/sunsided/game-toolkit#license)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](https://github.com/rust-secure-code/safety-dance/)
 
 Aseprite loading for [**game-toolkit**](https://github.com/sunsided/game-toolkit). Reads both
