@@ -2,7 +2,7 @@
 
 [![Crates.io](https://img.shields.io/crates/v/game-toolkit-gfx.svg)](https://crates.io/crates/game-toolkit-gfx)
 [![docs.rs](https://img.shields.io/docsrs/game-toolkit-gfx)](https://docs.rs/game-toolkit-gfx)
-[![license](https://img.shields.io/badge/license-EUPL--1.2-blue.svg)](https://github.com/sunsided/game-toolkit/blob/main/LICENSE)
+[![license](https://img.shields.io/badge/license-EUPL--1.2%20OR%20MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/sunsided/game-toolkit#license)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](https://github.com/rust-secure-code/safety-dance/)
 
 The rendering layer of [**game-toolkit**](https://github.com/sunsided/game-toolkit), built on
