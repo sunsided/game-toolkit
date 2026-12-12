@@ -10,6 +10,9 @@ All notable changes to this project are documented here. The format is based on
 
 - Licensed under `EUPL-1.2 OR MIT OR Apache-2.0`, at your option, instead of EUPL-1.2 only. The
   published crates now include the license texts.
+- **Breaking:** `sillyecs` / `sillyecs-build` 0.3 → 0.4, which has the same three licenses.
+  `ChannelQueue` implements sillyecs 0.4's `CommandSender` and `CommandReceiver`, so games using
+  `game-toolkit-ecs` move to sillyecs 0.4 too.
 
 ## [0.15.0] - 2026-12-12
 
