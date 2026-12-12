@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `AppConfig::power_preference` and `AppConfig::backends` (also on `GraphicsConfig`) choose the
+  GPU and the graphics APIs. On some dual-GPU laptops Chrome can't present from the discrete GPU
+  and the canvas stays black; `PowerPreference::LowPower`, or `Backends::GL` (WebGL2) on the web,
+  avoids that. The defaults are unchanged: `HighPerformance`, and WebGPU with a WebGL2 fallback on
+  the web, `PRIMARY` natively (#157).
+- `GameEvent::DeviceLost` and `Graphics::take_device_lost()`: losing the GPU device is logged with
+  `log::error!` and reaches the game, on the web and natively. Before, the screen stayed black
+  without an error from the toolkit (#157).
+
 ## [0.14.0] - 2026-12-11
 
 ### Added

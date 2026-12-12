@@ -101,6 +101,8 @@ pub struct Graphics {
     unmet_requirements: Option<crate::DeviceRequirementsError>,
     /// Uncaptured device errors not yet taken by [`Self::take_device_errors`] (web only).
     device_errors: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Why the device was lost, until [`Self::take_device_lost`] takes it.
+    device_lost: Arc<std::sync::Mutex<Option<String>>>,
     /// The offscreen scene the painter draws into: the virtual-resolution canvas, or a
     /// window-sized one while post effects are registered. `None`: straight to the surface.
     canvas: Option<Canvas>,
@@ -136,6 +138,8 @@ impl Graphics {
             msaa_samples,
             hdr,
             reversed_z,
+            power_preference,
+            backends,
             virtual_resolution,
             scale_mode,
             scale_filter,
@@ -146,12 +150,7 @@ impl Graphics {
         let (width, height) = (size.width.max(1), size.height.max(1));
 
         let mut idesc = wgpu::InstanceDescriptor::new_without_display_handle();
-        // Web: WebGPU where the browser has it, WebGL2 otherwise. Native: Vulkan/Metal/DX12.
-        idesc.backends = if cfg!(target_arch = "wasm32") {
-            wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL
-        } else {
-            wgpu::Backends::PRIMARY
-        };
+        idesc.backends = backends;
         // A browser may expose `navigator.gpu` yet hand out no adapter (headless Chrome, blocked
         // GPUs). This probes for a real WebGPU adapter and drops to WebGL2 when there is none;
         // natively it is a plain `Instance::new`.
@@ -161,7 +160,7 @@ impl Graphics {
             .context("create_surface")?;
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
+                power_preference,
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
                 apply_limit_buckets: false,
@@ -228,6 +227,21 @@ impl Graphics {
                 }
             }
         }));
+        // Losing the device is not an uncaptured error on any platform: without this callback
+        // the screen just stays black. `Destroyed` is a deliberate `Device::destroy`.
+        let device_lost = Arc::<std::sync::Mutex<Option<String>>>::default();
+        device.set_device_lost_callback({
+            let device_lost = device_lost.clone();
+            move |reason, message| {
+                if reason == wgpu::DeviceLostReason::Destroyed {
+                    return;
+                }
+                log::error!("wgpu device lost: {message}");
+                if let Ok(mut lost) = device_lost.lock() {
+                    *lost = Some(message);
+                }
+            }
+        });
         let max_side = device.limits().max_texture_dimension_2d;
         let (width, height) = fit_surface(width, height, max_side);
         let supports_compute = adapter
@@ -505,6 +519,7 @@ impl Graphics {
             supports_compute,
             unmet_requirements,
             device_errors,
+            device_lost,
             canvas,
             virtual_resolution,
             blit,
@@ -905,6 +920,15 @@ impl Graphics {
             .lock()
             .map(|mut errors| std::mem::take(&mut *errors))
             .unwrap_or_default()
+    }
+
+    /// The message of a GPU device loss (driver crash, GPU reset or removal), once, after it
+    /// happened; also logged with `log::error!`. Nothing this `Graphics` draws appears any
+    /// more: a game has to be restarted (on the web, the page reloaded). A deliberate
+    /// `device().destroy()` is not reported. WebGL2 context loss isn't either, as wgpu doesn't
+    /// see it. The toolkit's game loop turns this into `GameEvent::DeviceLost`.
+    pub fn take_device_lost(&mut self) -> Option<String> {
+        self.device_lost.lock().ok()?.take()
     }
 
     /// Load a PNG from disk and remember its path for [`Graphics::refresh_textures`]. Not

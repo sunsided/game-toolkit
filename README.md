@@ -451,6 +451,10 @@ one. Differences from native:
   until then, and `PlayOptions::deferred` plays queue until it happens.
 - **Not available:** hot-reload (`Assets::watch` is a no-op), `Graphics::request_screenshot`,
   and vello on WebGL2. `ctx.quit()` stops the loop but leaves the page.
+- **Black canvas on a dual-GPU laptop:** Chrome may fail to present from the discrete GPU. The
+  toolkit then logs `wgpu device lost` and sends `GameEvent::DeviceLost`. Set
+  `AppConfig::power_preference` to `wgpu::PowerPreference::LowPower`, or force WebGL2 (no
+  compute, no vello) with `AppConfig::backends` set to `wgpu::Backends::GL` on the web.
 - **Text** uses an embedded DejaVu Sans, since there are no system fonts
   (`Graphics::load_font_bytes` adds more).
 - Logs and panics go to the browser console (unless the game installs its own logger).

@@ -29,7 +29,7 @@ impl Game for MyGame {
     fn render(&mut self, ctx: &mut Context, frame: &mut Frame) { /* draw */ }
 
     // Optional hooks (default no-ops):
-    fn event(&mut self, ctx: &mut Context, e: &GameEvent) {}        // Resized / FocusChanged / CloseRequested / CanvasAttached / DeviceError (web)
+    fn event(&mut self, ctx: &mut Context, e: &GameEvent) {}        // Resized / FocusChanged / CloseRequested / CanvasAttached / DeviceError (web) / DeviceLost
     fn raw_window_event(&mut self, ctx: &mut Context, e: &winit::event::WindowEvent) -> bool { false } // return true = consumed (egui)
     fn shutdown(&mut self, ctx: &mut Context) {}
 }
@@ -480,8 +480,10 @@ but each is clamped to what the adapter has and never fails; read the result fro
 without unmet required limits and reports them in `ctx.gfx.unmet_requirements()`, so `init` can
 draw a "WebGPU required" screen), `experimental_features` (the token for wgpu's `EXPERIMENTAL_*`
 features such as mesh shaders: `unsafe { wgpu::ExperimentalFeatures::enabled() }`; with
-a granted mesh-shader or ray-tracing feature, its limits follow the adapter) and `device_hook`
-(edit the device request with the adapter at hand). WebGL2 has no compute: to degrade instead of failing, check
+a granted mesh-shader or ray-tracing feature, its limits follow the adapter), `device_hook`
+(edit the device request with the adapter at hand), `power_preference` (default
+`wgpu::PowerPreference::HighPerformance`) and `backends: wgpu::Backends` (default WebGPU with a
+WebGL2 fallback on the web, `PRIMARY` natively). WebGL2 has no compute: to degrade instead of failing, check
 `ctx.gfx.supports_compute()` in `init`.
 
 Your own passes are bound by the device limits. Outside WebGL2 the toolkit asks for the WebGPU
@@ -561,6 +563,11 @@ What's different on the web:
 - **Audio after the first gesture**, gamepads after the first button press (browser rules).
 - **Not available:** hot-reload (`watch` is a no-op), `request_screenshot`, `ctx.quit()` just
   stops the loop. `std::time::Instant::now()` panics in wasm - use `ctx.time`.
+- **Black canvas on a dual-GPU laptop:** Chrome may fail to present from the discrete GPU; the
+  console then shows `wgpu device lost` and the game gets `GameEvent::DeviceLost`. Set
+  `power_preference: wgpu::PowerPreference::LowPower`, or, if the game needs no compute or
+  `vector`, force WebGL2 with `backends: if cfg!(target_arch = "wasm32") { wgpu::Backends::GL }
+  else { wgpu::Backends::PRIMARY }`.
 - Logs and panics go to the browser console.
 
 <!-- agent-only -->

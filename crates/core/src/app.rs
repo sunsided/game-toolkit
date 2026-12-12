@@ -70,6 +70,16 @@ pub struct AppConfig {
     /// Z. Default `false`: 0 near, 1 far, `Less`. See
     /// [`Graphics::reversed_z`](game_toolkit_gfx::Graphics::reversed_z).
     pub reversed_z: bool,
+    /// Which GPU to ask for when there are several. Default
+    /// `PowerPreference::HighPerformance`, usually the discrete one. Try `LowPower` if the
+    /// canvas stays black in a browser on a dual-GPU laptop. See
+    /// [`GraphicsConfig::power_preference`](game_toolkit_gfx::GraphicsConfig::power_preference).
+    pub power_preference: wgpu::PowerPreference,
+    /// Graphics APIs wgpu may use. Default: WebGPU with a WebGL2 fallback on the web;
+    /// Vulkan, Metal or DX12 natively. To always use WebGL2 on the web, pass `Backends::GL`
+    /// there only; see
+    /// [`GraphicsConfig::backends`](game_toolkit_gfx::GraphicsConfig::backends).
+    pub backends: wgpu::Backends,
     /// MSAA sample count for the surface. `1` (default) disables MSAA; `2`/`4`/`8` enable it
     /// (the value must be supported by the adapter for the surface format).
     pub msaa_samples: u32,
@@ -155,6 +165,8 @@ impl AppConfig {
             msaa_samples: self.msaa_samples,
             hdr: self.hdr,
             reversed_z: self.reversed_z,
+            power_preference: self.power_preference,
+            backends: self.backends,
             required_limits: self.required_limits.clone(),
             required_features: self.required_features,
             preferred_limits: self.preferred_limits.clone(),
@@ -186,6 +198,8 @@ impl Default for AppConfig {
             random_seed: crate::Rng::DEFAULT_SEED,
             depth_format: None,
             reversed_z: false,
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            backends: game_toolkit_gfx::GraphicsConfig::default().backends,
             msaa_samples: 1,
             hdr: false,
             touch_emulates_mouse: false,
@@ -537,6 +551,11 @@ impl<G: Game> AppRunner<G> {
                 .game
                 .event(&mut state.ctx, &GameEvent::DeviceError(error));
         }
+        if let Some(message) = state.ctx.gfx.take_device_lost() {
+            state
+                .game
+                .event(&mut state.ctx, &GameEvent::DeviceLost(message));
+        }
 
         let delta = match self.config.max_frame_time {
             Duration::ZERO => state.ctx.time.delta,
@@ -603,6 +622,26 @@ mod tests {
         assert_eq!(alpha(Duration::ZERO, step), 0.0);
         assert!((alpha(Duration::from_millis(5), step) - 0.5).abs() < 1e-6);
         assert_eq!(alpha(Duration::from_millis(5), Duration::ZERO), 0.0);
+    }
+
+    /// The adapter choice reaches the renderer, and its defaults match `GraphicsConfig`'s.
+    #[test]
+    fn adapter_choice_is_forwarded() {
+        let defaults = AppConfig::default().graphics_config();
+        assert_eq!(
+            defaults.power_preference,
+            wgpu::PowerPreference::HighPerformance
+        );
+        assert_eq!(defaults.backends, wgpu::Backends::PRIMARY);
+
+        let config = AppConfig {
+            power_preference: wgpu::PowerPreference::LowPower,
+            backends: wgpu::Backends::GL,
+            ..Default::default()
+        }
+        .graphics_config();
+        assert_eq!(config.power_preference, wgpu::PowerPreference::LowPower);
+        assert_eq!(config.backends, wgpu::Backends::GL);
     }
 
     /// A zero fixed step would loop forever; it falls back to variable `dt`.
