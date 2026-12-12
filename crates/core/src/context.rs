@@ -36,6 +36,12 @@ pub enum GameEvent {
     /// Natively wgpu panics on these instead. See
     /// [`Graphics::take_device_errors`](game_toolkit_gfx::Graphics::take_device_errors).
     DeviceError(String),
+    /// The GPU device is gone (driver crash, GPU reset, or a browser that can't present from
+    /// the chosen GPU), with the driver's message. Sent once, also logged with `log::error!`.
+    /// Nothing drawn appears any more, so tell the player outside the canvas, e.g. through the
+    /// page's DOM, and save what matters. See
+    /// [`Graphics::take_device_lost`](game_toolkit_gfx::Graphics::take_device_lost).
+    DeviceLost(String),
 }
 
 pub struct Context {

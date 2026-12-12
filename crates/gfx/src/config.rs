@@ -45,6 +45,35 @@ pub struct GraphicsConfig {
     /// Reversed-Z scene depth: 1 at the near plane, 0 at the far plane. See
     /// `AppConfig::reversed_z`.
     pub reversed_z: bool,
+    /// Which GPU to ask for when there are several. Default
+    /// `PowerPreference::HighPerformance`, usually the discrete one.
+    ///
+    /// Some browser and driver combinations on dual-GPU laptops can't present from the
+    /// discrete GPU: the canvas stays black and the device is lost (see
+    /// [`Graphics::take_device_lost`](crate::Graphics::take_device_lost)). `LowPower` or
+    /// WebGL2 through [`Self::backends`] avoids that.
+    pub power_preference: wgpu::PowerPreference,
+    /// Graphics APIs wgpu may use. Default: `BROWSER_WEBGPU | GL` on the web
+    /// (WebGPU, or WebGL2 where there is no WebGPU adapter), `PRIMARY` (Vulkan, Metal,
+    /// DX12) natively. [`Graphics::new`](crate::Graphics::new) fails when none of them has an
+    /// adapter.
+    ///
+    /// A game that doesn't need WebGPU can ask for WebGL2, which has no compute shaders (and
+    /// so no `vector` drawing). The value applies to every platform, so keep the native
+    /// default:
+    ///
+    /// ```
+    /// # use game_toolkit_gfx::{GraphicsConfig, wgpu};
+    /// let config = GraphicsConfig {
+    ///     backends: if cfg!(target_arch = "wasm32") {
+    ///         wgpu::Backends::GL
+    ///     } else {
+    ///         wgpu::Backends::PRIMARY
+    ///     },
+    ///     ..Default::default()
+    /// };
+    /// ```
+    pub backends: wgpu::Backends,
     /// Device limits the game needs beyond the toolkit's own. `None` (default) requires only
     /// what the toolkit needs: `Limits::downlevel_defaults()` (`Limits::default()` with the
     /// `vector` feature, `downlevel_webgl2_defaults()` on WebGL2). On every backend but WebGL2
@@ -127,6 +156,12 @@ impl Default for GraphicsConfig {
             msaa_samples: 1,
             hdr: false,
             reversed_z: false,
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            backends: if cfg!(target_arch = "wasm32") {
+                wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL
+            } else {
+                wgpu::Backends::PRIMARY
+            },
             required_limits: None,
             required_features: wgpu::Features::empty(),
             preferred_limits: None,
@@ -150,6 +185,8 @@ impl fmt::Debug for GraphicsConfig {
             .field("msaa_samples", &self.msaa_samples)
             .field("hdr", &self.hdr)
             .field("reversed_z", &self.reversed_z)
+            .field("power_preference", &self.power_preference)
+            .field("backends", &self.backends)
             .field("required_limits", &self.required_limits)
             .field("required_features", &self.required_features)
             .field("preferred_limits", &self.preferred_limits)
