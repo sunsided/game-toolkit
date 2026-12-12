@@ -3478,9 +3478,9 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sillyecs"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee01be10ba4512290761ce007d06df60d6af576966637a4be8cb4041aabdfa35"
+checksum = "d0ed3df1d2baf03af44ed6df7c3707a2acfcce29bc7a062897587dbf05b621b1"
 dependencies = [
  "rayon",
  "tracing",
@@ -3489,9 +3489,9 @@ dependencies = [
 
 [[package]]
 name = "sillyecs-build"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "517657ce9371ea6e3f6ee346a725dfd7d016e71a8b03b13e935d26f3c2a7a5a7"
+checksum = "a184dd1619ae03d188f26d9cee0ca6e4845d518061097138f17726b8fede5ed4"
 dependencies = [
  "minijinja",
  "serde",

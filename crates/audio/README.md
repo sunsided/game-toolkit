@@ -2,7 +2,7 @@
 
 [![Crates.io](https://img.shields.io/crates/v/game-toolkit-audio.svg)](https://crates.io/crates/game-toolkit-audio)
 [![docs.rs](https://img.shields.io/docsrs/game-toolkit-audio)](https://docs.rs/game-toolkit-audio)
-[![license](https://img.shields.io/badge/license-EUPL--1.2-blue.svg)](https://github.com/sunsided/game-toolkit/blob/main/LICENSE)
+[![license](https://img.shields.io/badge/license-EUPL--1.2%20OR%20MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/sunsided/game-toolkit#license)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](https://github.com/rust-secure-code/safety-dance/)
 
 Audio for [**game-toolkit**](https://github.com/sunsided/game-toolkit): sound loading and

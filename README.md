@@ -2,7 +2,7 @@
 
 [![Crates.io](https://img.shields.io/crates/v/game-toolkit.svg)](https://crates.io/crates/game-toolkit)
 [![docs.rs](https://img.shields.io/docsrs/game-toolkit)](https://docs.rs/game-toolkit)
-[![license](https://img.shields.io/badge/license-EUPL--1.2-blue.svg)](#license)
+[![license](https://img.shields.io/badge/license-EUPL--1.2%20OR%20MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](https://github.com/rust-secure-code/safety-dance/)
 
 A Rust workspace of small, focused crates for 2D and 3D game jams. Drop in, implement
@@ -542,9 +542,14 @@ open workstreams live in the [toolkit epic](https://github.com/sunsided/game-too
 
 ## License
 
-Licensed under the European Union Public Licence v. 1.2 (EUPL-1.2). See
-[LICENSE](https://github.com/sunsided/game-toolkit/blob/main/LICENSE), or the
-[official text](https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12).
+Licensed under any of, at your option:
+
+- [European Union Public Licence v. 1.2](https://github.com/sunsided/game-toolkit/blob/main/LICENSE-EUPL-1.2) (`EUPL-1.2`)
+- [MIT License](https://github.com/sunsided/game-toolkit/blob/main/LICENSE-MIT) (`MIT`)
+- [Apache License, Version 2.0](https://github.com/sunsided/game-toolkit/blob/main/LICENSE-APACHE-2.0) (`Apache-2.0`)
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in
+this work by you shall be licensed as above, without any additional terms or conditions.
 
 ## Made with game-toolkit
 
