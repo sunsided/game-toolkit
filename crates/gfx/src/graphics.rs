@@ -17,7 +17,7 @@ use crate::frame::Frame;
 use crate::hdr::{HDR_FORMAT, Hdr, Tonemap};
 use crate::lights::{Lights, SceneUniform, ShadowViews};
 use crate::material::{
-    MaterialDesc, MaterialId, MeshBatcher, MeshBinds, PipelineSetup, ShadowBinds,
+    Draw, MaterialDesc, MaterialId, MeshBatcher, MeshBinds, PipelineSetup, Registries, ShadowBinds,
 };
 use crate::mesh::{MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshRegistry, MeshVertex};
 use crate::post::{self, PostChain, PostEffect, PostEffectId, PostStage, StageRun};
@@ -452,6 +452,7 @@ impl Graphics {
                 camera_bgl: &camera_bgl,
                 scene_bgl: &scene_bgl,
                 scene_uniform_bgl: &scene_uniform_bgl,
+                texture_bgl: &textures.layout,
                 sample_count,
                 depth_format,
                 reversed_z,
@@ -1044,6 +1045,13 @@ impl Graphics {
         self.textures.white()
     }
 
+    /// Free a texture's GPU memory. Returns `false` for an unknown (or already removed) id and
+    /// for [`Self::white_texture`], which stays. Ids are never reused: later draws of a removed
+    /// id show white.
+    pub fn remove_texture(&mut self, id: TextureId) -> bool {
+        self.textures.remove(id)
+    }
+
     /// Choose what `id` shows for UVs outside `0..1`: [`TextureWrap::Clamp`] (the default for
     /// every texture) stretches the edge texels, [`TextureWrap::Repeat`] and
     /// [`TextureWrap::MirrorRepeat`] tile. Set `Repeat` on a texture to tile it across one
@@ -1145,12 +1153,34 @@ impl Graphics {
     /// Queue one instance of `mesh` for this frame. Meshes render before the 2D layers, so
     /// 2D sprites, primitives and text draw on top of them.
     pub fn draw_mesh(&mut self, mesh: MeshId, instance: MeshInstance) {
-        self.mesh_batcher.push(MaterialId::DEFAULT, mesh, instance);
+        self.draw_mesh_with(mesh, instance, MaterialId::DEFAULT);
     }
 
     /// Queue one instance of `mesh` drawn with `material`; see [`Self::draw_mesh`].
     pub fn draw_mesh_with(&mut self, mesh: MeshId, instance: MeshInstance, material: MaterialId) {
-        self.mesh_batcher.push(material, mesh, instance);
+        self.mesh_batcher.push(Draw {
+            material,
+            mesh,
+            texture: None,
+            instance,
+        });
+    }
+
+    /// Queue one instance of `mesh` drawn with a textured `material` sampling `texture`; see
+    /// [`Painter::mesh_textured`](crate::Painter::mesh_textured).
+    pub fn draw_mesh_textured(
+        &mut self,
+        mesh: MeshId,
+        instance: MeshInstance,
+        material: MaterialId,
+        texture: TextureId,
+    ) {
+        self.mesh_batcher.push(Draw {
+            material,
+            mesh,
+            texture: Some(texture),
+            instance,
+        });
     }
 
     /// Compile a mesh material from your own WGSL (see [`MaterialDesc`]) for
@@ -1164,6 +1194,7 @@ impl Graphics {
             camera_bgl: &self.camera_bgl,
             scene_bgl: &self.scene_bgl,
             scene_uniform_bgl: &self.scene_uniform_bgl,
+            texture_bgl: &self.textures.layout,
             sample_count: self.sample_count,
             depth_format: self.depth_format,
             reversed_z: self.reversed_z,
@@ -1635,7 +1666,10 @@ impl Graphics {
             self.mesh_batcher.draw_shadows(
                 &self.device,
                 &self.queue,
-                &self.meshes,
+                Registries {
+                    meshes: &self.meshes,
+                    textures: &self.textures,
+                },
                 &mut encoder,
                 ShadowBinds {
                     passes: self.shadows.passes(),
@@ -1657,7 +1691,10 @@ impl Graphics {
         self.mesh_batcher.draw(
             &self.device,
             &self.queue,
-            &self.meshes,
+            Registries {
+                meshes: &self.meshes,
+                textures: &self.textures,
+            },
             &mut encoder,
             &scene,
             MeshBinds {

@@ -386,6 +386,17 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
         }
     }
 
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _id: winit::event::DeviceId,
+        event: winit::event::DeviceEvent,
+    ) {
+        if let Some(state) = self.state.as_mut() {
+            state.ctx.input.handle_device_event(&event);
+        }
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         use winit::event_loop::ControlFlow;
         // Minimized, the game pauses: no redraw is requested and the loop sleeps until the

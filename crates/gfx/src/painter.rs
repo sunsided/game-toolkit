@@ -609,6 +609,20 @@ impl<'a> Painter<'a> {
         self.gfx.draw_mesh_with(mesh, instance, material);
     }
 
+    /// [`Self::mesh_ex`] with the `texture` a textured material samples
+    /// ([`MaterialDesc::with_texture`](crate::MaterialDesc::with_texture)). Instances of the
+    /// same mesh, material and texture draw in one call.
+    pub fn mesh_textured(
+        &mut self,
+        mesh: MeshId,
+        instance: MeshInstance,
+        material: MaterialId,
+        texture: TextureId,
+    ) {
+        self.gfx
+            .draw_mesh_textured(mesh, instance, material, texture);
+    }
+
     /// Record your own GPU work at `layer`: the closure runs while the painter flushes, after
     /// the clear and the layers below, and before this layer's sprites, shapes and text, so
     /// it can draw a full-screen background (a shader-generated map, a sky) under painter

@@ -750,7 +750,7 @@ fn draw_quads_with(
 ) -> Vec<u8> {
     use crate::Camera as _;
     use crate::lights::{SceneUniform, ShadowViews};
-    use crate::material::{MeshBatcher, MeshBinds, PipelineSetup, ShadowBinds};
+    use crate::material::{Draw, MeshBatcher, MeshBinds, PipelineSetup, Registries, ShadowBinds};
     use crate::mesh::{MeshInstance, MeshRegistry, MeshVertex};
     use crate::shadow::ShadowMaps;
 
@@ -797,11 +797,17 @@ fn draw_quads_with(
         }],
     });
 
+    // Left half blue, right half green, for textured materials.
+    let mut textures = TextureRegistry::new(device, queue);
+    let halves = [0, 0, 255, 255, 0, 255, 0, 255];
+    let texture = textures.create_from_rgba(device, queue, 2, 1, &halves, None);
+
     let setup = PipelineSetup {
         formats: &[FORMAT],
         camera_bgl: &camera_bgl,
         scene_bgl: &scene_bgl,
         scene_uniform_bgl: &scene_uniform_bgl,
+        texture_bgl: &textures.layout,
         sample_count: 1,
         depth_format: depth.map(|_| DEPTH_FORMAT),
         reversed_z: depth == Some(true),
@@ -813,18 +819,28 @@ fn draw_quads_with(
         let mut vertices = vec![MeshVertex::new([0.0; 3], q.normal); 70_000];
         let base = vertices.len() as u32;
         for (x, y) in [(q.x[0], -1.0), (q.x[1], -1.0), (q.x[1], 1.0), (q.x[0], 1.0)] {
-            vertices.push(MeshVertex::new([x, y, 0.0], q.normal).with_color(q.tint));
+            vertices.push(
+                MeshVertex::new([x, y, 0.0], q.normal)
+                    .with_color(q.tint)
+                    .with_uv([(x + 1.0) * 0.5, 0.5]),
+            );
         }
         let indices: Vec<u32> = [0, 1, 2, 0, 2, 3].iter().map(|i| base + i).collect();
         let mesh = registry.create(device, &vertices, &indices);
         let material = q
             .material
             .map_or(crate::MaterialId::DEFAULT, |(wgsl, blend)| {
-                let desc = crate::MaterialDesc::new("test", wgsl).with_blend(blend);
+                let mut desc = crate::MaterialDesc::new("test", wgsl).with_blend(blend);
+                desc.textured = wgsl.contains("mesh_texture");
                 batcher.add_material(device, &setup, &desc)
             });
         let model = crate::transform::translation([0.0, 0.0, q.z]);
-        batcher.push(material, mesh, MeshInstance::new(model, [1.0; 4]));
+        batcher.push(Draw {
+            material,
+            mesh,
+            texture: Some(texture),
+            instance: MeshInstance::new(model, [1.0; 4]),
+        });
     }
     let (tex, view) = target(device, size);
     let (_, depth_view) =
@@ -846,16 +862,20 @@ fn draw_quads_with(
             ..Default::default()
         });
     }
+    let registries = Registries {
+        meshes: &registry,
+        textures: &textures,
+    };
     let shadow_binds = ShadowBinds {
         passes: shadows.passes(),
         scene: &scene_uniform_bg,
         eye,
     };
-    batcher.draw_shadows(device, queue, &registry, &mut encoder, shadow_binds);
+    batcher.draw_shadows(device, queue, registries, &mut encoder, shadow_binds);
     batcher.draw(
         device,
         queue,
-        &registry,
+        registries,
         &mut encoder,
         &targets,
         MeshBinds {
@@ -1300,6 +1320,37 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         "moved to the right: {}",
         column(&px, 6)
     );
+}
+
+/// A textured material samples its draw's texture, next to untextured ones in the same pass.
+#[test]
+fn textured_materials_sample_the_texture_of_the_draw() {
+    const TEXTURED: &str = "
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return textureSample(mesh_texture, mesh_sampler, in.uv) * in.color;
+}
+";
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let quad = |x, tint, wgsl| Quad {
+        x,
+        z: 0.5,
+        normal: [0.0, 0.0, -1.0],
+        tint,
+        material: Some((wgsl, crate::MaterialBlend::Opaque)),
+    };
+    let quads = [
+        quad([-1.0, 1.0], [1.0; 4], TEXTURED),
+        quad([0.5, 1.0], [1.0, 0.0, 0.0, 1.0], UNLIT),
+    ];
+    let px = draw_quads(&device, &queue, &crate::Lights::default(), EYE, &quads);
+    let pixel = |x: usize| [px[x * 4], px[x * 4 + 1], px[x * 4 + 2], px[x * 4 + 3]];
+
+    assert_pixel(pixel(1), [0, 0, 255, 255]);
+    assert_pixel(pixel(5), [0, 255, 0, 255]);
+    assert_pixel(pixel(7), [255, 0, 0, 255]);
 }
 
 /// Transparent instances blend farthest first, whatever order they were drawn in.

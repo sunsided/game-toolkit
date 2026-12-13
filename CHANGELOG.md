@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Textures on meshes: `MaterialDesc::with_texture` puts `mesh_texture` and `mesh_sampler` in a
+  material's scope (`MATERIAL_TEXTURE_WGSL`), and `Painter::mesh_textured` /
+  `Graphics::draw_mesh_textured` choose the texture per draw. `MaterialDesc` has a new public
+  field `textured`, so struct literals need it; `MaterialDesc::new` sets it to `false`.
+- `Graphics::remove_texture` frees a texture's GPU memory; later draws of it show white.
+- First-person mouse look: `Context::capture_mouse` hides and locks the cursor (confines it on
+  X11), and `Input::mouse_motion` reports raw mouse movement, which goes on while the cursor
+  cannot move.
+
 ## [0.16.0] - 2026-12-12
 
 ### Changed

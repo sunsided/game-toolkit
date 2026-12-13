@@ -156,6 +156,30 @@ impl Context {
         self.input.set_pointer_mapping(mapping);
     }
 
+    /// Capture the mouse for first-person look: hide the cursor and keep it in the window,
+    /// then read [`Input::mouse_motion`](game_toolkit_input::Input::mouse_motion). `false`
+    /// gives it back.
+    ///
+    /// The cursor is locked in place where the platform can, else confined to the window (X11).
+    /// The browser only allows it in response to a click or key press, and takes it back on
+    /// Escape without telling: check `document.pointerLockElement` there.
+    ///
+    /// # Errors
+    ///
+    /// When the platform refuses both modes; the cursor is then visible and free.
+    pub fn capture_mouse(&self, on: bool) -> Result<()> {
+        use winit::window::CursorGrabMode;
+        let grabbed = if on {
+            self.window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))
+        } else {
+            self.window.set_cursor_grab(CursorGrabMode::None)
+        };
+        self.window.set_cursor_visible(!(on && grabbed.is_ok()));
+        grabbed.map_err(|e| anyhow::anyhow!("cannot capture the mouse: {e}"))
+    }
+
     pub fn quit(&mut self) {
         self.quit_requested = true;
     }
