@@ -297,8 +297,18 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
         // thread can't block, so there init runs as a task that reports back via `user_event`.
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let parts =
+            #[cfg(feature = "accesskit")]
+            let accesskit = game_toolkit_gfx::AccessKit::new(event_loop, &window);
+            // Before the GPU init, which may take a while, so the window comes up at once.
+            #[cfg(feature = "accesskit")]
+            window.set_visible(true);
+            #[cfg_attr(not(feature = "accesskit"), allow(unused_mut))]
+            let mut parts =
                 pollster::block_on(context::init_parts(window.clone(), self.config.clone()));
+            #[cfg(feature = "accesskit")]
+            if let Ok(parts) = &mut parts {
+                parts.gfx.set_accesskit(accesskit);
+            }
             self.finish_init(event_loop, window, parts);
         }
         #[cfg(target_arch = "wasm32")]

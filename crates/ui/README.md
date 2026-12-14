@@ -7,7 +7,8 @@
 
 [egui](https://crates.io/crates/egui) overlay integration (egui-wgpu + egui-winit) for
 [**game-toolkit**](https://github.com/sunsided/game-toolkit) - debug panels, inspectors and
-tweak sliders. Feature-gated; enable the prelude's `ui` feature.
+tweak sliders. Feature-gated; enable the prelude's `ui` feature. Screen readers can read and
+operate the widgets natively, but not in the browser.
 
 [![An egui inspector overlay with tweak sliders](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/06_egui.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/06_egui)
 

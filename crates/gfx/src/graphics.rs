@@ -139,6 +139,9 @@ pub struct Graphics {
     scale_mode: ScaleMode,
     scale_filter: ScaleFilter,
     border_color: Color,
+    /// The window's AccessKit adapter until [`Self::take_accesskit`].
+    #[cfg(all(feature = "accesskit", not(target_arch = "wasm32")))]
+    pub(crate) accesskit: std::cell::Cell<Option<crate::AccessKit>>,
 }
 
 impl Graphics {
@@ -557,6 +560,8 @@ impl Graphics {
             scale_mode,
             scale_filter,
             border_color,
+            #[cfg(all(feature = "accesskit", not(target_arch = "wasm32")))]
+            accesskit: std::cell::Cell::new(None),
         })
     }
 

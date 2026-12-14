@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(all(feature = "accesskit", not(target_arch = "wasm32")))]
+mod accesskit;
 mod bitmap_font;
 mod camera;
 mod camera3d;
@@ -47,6 +49,8 @@ pub use wgpu;
 #[cfg(feature = "vector")]
 pub use vello;
 
+#[cfg(all(feature = "accesskit", not(target_arch = "wasm32")))]
+pub use accesskit::AccessKit;
 pub use bitmap_font::{BitmapFont, Glyph, GridLayout};
 pub use camera::Camera2D;
 pub use camera3d::{Camera, Camera3D};

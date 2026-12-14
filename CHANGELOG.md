@@ -30,6 +30,10 @@ All notable changes to this project are documented here. The format is based on
   struct literals of `MaterialDesc`.
 - `mesh_shadow_texel()` in `MATERIAL_WGSL`: the texel size of the directional shadow area that the
   vertex stage is drawing, 0 in the picture and in point light cubes.
+- Screen readers can read and operate egui overlays: the `ui` feature connects the window to
+  AccessKit natively (AT-SPI on Linux, UI Automation on Windows, NSAccessibility on macOS).
+  `Ui` picks the connection up by itself, so games need no change. egui describes its widgets only
+  while a screen reader listens. Nothing changes on the web, where AccessKit has no backend.
 
 ### Changed
 
