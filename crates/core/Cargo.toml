@@ -19,6 +19,8 @@ audio = ["dep:game-toolkit-audio"]
 gamepad = ["game-toolkit-input/gamepad"]
 # Indexed-colour canvas (forwards to game-toolkit-gfx).
 indexed = ["game-toolkit-gfx/indexed"]
+# Connect the window to screen readers (AccessKit). No effect on the web.
+accesskit = ["game-toolkit-gfx/accesskit"]
 
 [dependencies]
 anyhow        = { workspace = true }

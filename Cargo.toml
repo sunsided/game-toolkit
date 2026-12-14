@@ -100,6 +100,9 @@ egui-wgpu   = "0.38"
 # Defaults off here so members can choose per target: the default `clipboard` feature pulls
 # arboard, which has no web backend (crates/ui turns defaults back on natively).
 egui-winit  = { version = "0.38", default-features = false }
+# The versions egui-winit uses: it takes over the adapter that crates/gfx creates.
+accesskit       = "0.25"
+accesskit_winit = "0.34"
 ah-asefile  = "0.4"
 serde       = { version = "1", features = ["derive"] }
 serde_json  = "1"

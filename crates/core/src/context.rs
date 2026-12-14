@@ -64,17 +64,23 @@ pub struct Context {
 /// The asynchronous half of context setup: GPU init and (on the web) asset preloading.
 /// Produced by [`init_parts`], turned into a [`Context`] by [`Context::from_parts`].
 pub(crate) struct Parts {
-    gfx: game_toolkit_gfx::Graphics,
+    pub(crate) gfx: game_toolkit_gfx::Graphics,
     assets: game_toolkit_assets::Assets,
 }
 
 /// Create the game window. On the web it renders into the `<canvas>` named by
-/// [`AppConfig::canvas_id`], or into a new canvas appended to `<body>`.
+/// [`AppConfig::canvas_id`], or into a new canvas appended to `<body>`. With the `accesskit`
+/// feature the native window starts hidden: the adapter has to exist before it is shown.
 pub(crate) fn create_window(
     event_loop: &ActiveEventLoop,
     config: &AppConfig,
 ) -> Result<Arc<Window>> {
-    let mut attrs = Window::default_attributes().with_title(&config.title);
+    let mut attrs = Window::default_attributes()
+        .with_title(&config.title)
+        .with_visible(cfg!(any(
+            not(feature = "accesskit"),
+            target_arch = "wasm32"
+        )));
     // On the web an inner size becomes inline CSS that overrides the page's own.
     if !(cfg!(target_arch = "wasm32") && config.web_css_size) {
         attrs = attrs.with_inner_size(winit::dpi::LogicalSize::new(config.width, config.height));
