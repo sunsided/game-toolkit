@@ -160,7 +160,8 @@ fn scene_cluster_texel(i: u32) -> vec2<u32> {
 }
 
 // The light of the point lights beyond `scene.points`. Only those that reach the cluster of
-// `world` are looked at. Places out of view take the nearest cluster at the edge of it.
+// `world` are looked at. Places out of view take a cluster at the edge of it, which may not have
+// all their lights. Those beside or behind the eye have no place in the picture, hence `max`.
 fn scene_clustered_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     var light = vec3<f32>(0.0);
     if scene.cluster_params.z == 0.0 {
@@ -169,7 +170,7 @@ fn scene_clustered_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let p = scene.cluster_view * vec4<f32>(world, 1.0);
     let first = scene.cluster_params.x;
     let slice = select(1.0 + floor(log(max(p.z, first) / first) * scene.cluster_params.y), 0.0, p.z < first);
-    let share = clamp(p.xy / p.w, vec2<f32>(0.0), vec2<f32>(1.0));
+    let share = clamp(p.xy / max(p.w, 1e-6), vec2<f32>(0.0), vec2<f32>(1.0));
     let place = vec3<i32>(vec3<f32>(share * vec2<f32>(SCENE_CLUSTERS.xy), slice));
     let c = min(place, SCENE_CLUSTERS - 1);
     let cluster = u32(c.x + SCENE_CLUSTERS.x * (c.y + SCENE_CLUSTERS.y * c.z));
