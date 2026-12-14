@@ -6,6 +6,7 @@ use wgpu::util::DeviceExt;
 
 use crate::camera::CameraUniform;
 use crate::casters::ShadowArea;
+use crate::clusters::Clusters;
 use crate::lights::{CUBE_SHADOW_SIZE, DIR_SHADOW_SIZE, MAX_POINT_SHADOWS, ShadowViews};
 use crate::transform::identity;
 
@@ -99,12 +100,13 @@ impl ShadowMaps {
         ]
     }
 
-    /// The scene bind group: `scene` at binding 0, the maps after it.
+    /// The scene bind group: `scene` at binding 0, the maps after it, then the `clusters`.
     pub fn bind_group(
         &self,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         scene: &wgpu::Buffer,
+        clusters: &Clusters,
     ) -> wgpu::BindGroup {
         let dir = self.directional.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -117,6 +119,7 @@ impl ShadowMaps {
             })
         };
         let [c0, c1] = [cube(&self.cubes[0]), cube(&self.cubes[1])];
+        let [lights, lists] = clusters.texture_views();
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene.bg"),
             layout,
@@ -140,6 +143,14 @@ impl ShadowMaps {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&lights),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&lists),
                 },
             ],
         })

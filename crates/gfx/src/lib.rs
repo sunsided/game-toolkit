@@ -7,6 +7,7 @@ mod camera;
 mod camera3d;
 mod canvas;
 mod casters;
+mod clusters;
 mod color;
 mod config;
 #[cfg(feature = "crt")]

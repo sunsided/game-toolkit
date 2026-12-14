@@ -20,6 +20,10 @@ All notable changes to this project are documented here. The format is based on
   `DirectionalLight::shadow`, up to `MAX_DIRECTIONAL_SHADOWS` (4) in all, each with a 2048² map of
   its own. `scene_light` takes the first area that holds a place and blends into the next one near
   the edge. All areas are as deep as the largest, so a tower outside a small one still shadows it.
+- Many point lights: `Lights::points` beyond the first `MAX_POINT_LIGHTS` (8) light the scene as
+  well, without shadows. They are sorted on the CPU into 16 x 9 x 24 clusters of the view, and each
+  pixel only looks at those that reach its own. This works on WebGL2 too. `SCENE_WGSL` has
+  `scene_points_light`, the light of all point lights without the rest of `scene_light`.
 - `MaterialDesc::vertex_reach` / `with_vertex_reach` bound how far a material's own `vs_main` moves
   vertices. Shadow areas then skip instances that don't touch them or that a finer area covers
   completely; materials without an own `vs_main` always do. This is another new public field for
@@ -29,6 +33,9 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- Point lights beyond the first `MAX_POINT_LIGHTS` are no longer ignored. A scene with more of them
+  gets brighter; cut the list off to keep it as it was.
+- `Graphics::scene_bind_group_layout` has two more textures, at bindings 5 and 6.
 - The directional shadow map moves in steps of its texels, so shadows no longer crawl while
   `DirectionalShadow::center` moves. It may be off by up to half a texel from where it was.
 - The directional shadow map at binding 1 of `Graphics::scene_bind_group_layout` is a

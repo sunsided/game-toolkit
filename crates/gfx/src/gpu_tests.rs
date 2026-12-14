@@ -749,6 +749,7 @@ fn draw_quads_with(
     depth: Option<bool>,
 ) -> Vec<u8> {
     use crate::Camera as _;
+    use crate::clusters::Clusters;
     use crate::lights::{SceneUniform, ShadowViews};
     use crate::material::{Draw, MeshBatcher, MeshBinds, PipelineSetup, Registries, ShadowBinds};
     use crate::mesh::{MeshInstance, MeshRegistry, MeshVertex};
@@ -774,20 +775,28 @@ fn draw_quads_with(
         count: None,
     }];
     entries.extend(ShadowMaps::layout_entries());
+    entries.extend(Clusters::layout_entries());
     let scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
         entries: &entries,
     });
     let views = ShadowViews::new(lights, outer);
+    let mut clusters = Clusters::new(device);
+    clusters.prepare(device, queue, &lights.points, &camera);
     // `eye` only feeds the fog.
     let scene_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,
-        contents: bytemuck::bytes_of(&SceneUniform::with_shadows(lights, &views, eye, 0.0)),
+        contents: bytemuck::bytes_of(&SceneUniform::with_shadows(
+            lights,
+            (&views, &clusters.view),
+            eye,
+            0.0,
+        )),
         usage: wgpu::BufferUsages::UNIFORM,
     });
     let mut shadows = ShadowMaps::new(device);
     shadows.prepare(device, queue, &camera_bgl, &views);
-    let scene_bg = shadows.bind_group(device, &scene_bgl, &scene_buf);
+    let scene_bg = shadows.bind_group(device, &scene_bgl, &scene_buf, &clusters);
     let scene_uniform_bgl = uniform_layout(device, wgpu::ShaderStages::VERTEX_FRAGMENT);
     let scene_uniform_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
@@ -1293,6 +1302,58 @@ fn vertex_stages_know_shadow_areas() {
     let px = draw_quads(&device, &queue, &crate::Lights::default(), EYE, &quads);
     let strip = (4 * 8 + 2) * 4;
     assert_eq!(px[strip..strip + 4], [255, 0, 0, 255]);
+}
+
+/// Point lights beyond [`crate::MAX_POINT_LIGHTS`], which come from the clusters, light a wall
+/// like the same ones before them do.
+#[test]
+fn lights_in_clusters_shine_like_the_first_ones() {
+    use crate::{Color, Lights, MAX_POINT_LIGHTS, PointLight};
+
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let lamp = |x, y, range, color| PointLight {
+        position: [x, y, 0.5],
+        color,
+        intensity: 1.5,
+        range,
+        shadow: None,
+    };
+    let lamps = vec![
+        lamp(-0.8, 0.6, 3.0, Color::WHITE),
+        lamp(0.7, -0.4, 1.2, Color::rgb(1.0, 0.2, 0.1)),
+        lamp(1.9, 1.9, 2.5, Color::rgb(0.1, 0.9, 0.3)),
+    ];
+    let dark = PointLight {
+        intensity: 0.0,
+        ..lamps[0]
+    };
+    let wall = [Quad {
+        x: [-3.0, 3.0],
+        z: 0.0,
+        normal: [0.0, 0.0, 1.0],
+        tint: [1.0; 4],
+        material: None,
+    }];
+    let draw = |before: usize| {
+        let points = vec![dark; before];
+        let lights = Lights {
+            ambient_intensity: 0.02,
+            directional: None,
+            points: points.into_iter().chain(lamps.clone()).collect(),
+            fog: None,
+            ..Lights::default()
+        };
+        let eye = crate::Camera3D::new(1.0).eye;
+        draw_quads_with(&device, &queue, (&lights, &[]), eye, &wall, Some(false))
+    };
+
+    let [first, clustered] = [draw(0), draw(MAX_POINT_LIGHTS)];
+    assert!(first.iter().any(|c| (60..250).contains(c)), "{first:?}");
+    for (a, b) in first.iter().zip(&clustered) {
+        assert!(a.abs_diff(*b) <= 1, "{first:?}\n{clustered:?}");
+    }
 }
 
 /// A point light behind a strip shadows the ground behind it, through the cube map.

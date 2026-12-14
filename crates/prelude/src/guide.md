@@ -387,14 +387,15 @@ cleared to `0.0`, `Greater`; check `pass.reversed_z()`): better depth precision 
 recreates it, so build the bind group inside the pass.
 
 Lighting: `ctx.gfx.lights` (`Lights`) holds `ambient` + `ambient_intensity`, an optional
-`directional: DirectionalLight { direction, color, intensity, shadow }`, up to
-`MAX_POINT_LIGHTS` (8) `points: Vec<PointLight { position, color, intensity, range, shadow }>`
-and an optional
+`directional: DirectionalLight { direction, color, intensity, shadow }`,
+`points: Vec<PointLight { position, color, intensity, range, shadow }>` and an optional
 `fog: Fog { color, density, height: Option<HeightFog { base, falloff, density }> }`. The default
 is the classic look: a white light from the upper right plus 25% ambient, no fog. Your own
 shaders get the same lighting by prepending `SCENE_WGSL` and binding
 `ctx.gfx.scene_bind_group()` at group 1: `scene_light(world, normal)` and
-`scene_fog(world, color)`.
+`scene_fog(world, color)`. There may be hundreds of `points`: only the first
+`MAX_POINT_LIGHTS` (8) cost something in every pixel and may cast shadows, all others are sorted
+by the part of `camera3d`'s view they reach. Keep their `range` small.
 
 Materials: your own WGSL for toolkit meshes, lit and fogged like the rest:
 
