@@ -6,6 +6,7 @@ mod bitmap_font;
 mod camera;
 mod camera3d;
 mod canvas;
+mod casters;
 mod color;
 mod config;
 #[cfg(feature = "crt")]
@@ -64,8 +65,8 @@ pub use indexed::{
     PaletteCycleId,
 };
 pub use lights::{
-    DirectionalLight, DirectionalShadow, Fog, HeightFog, Lights, MAX_POINT_LIGHTS,
-    MAX_POINT_SHADOWS, PointLight, PointShadow, SCENE_WGSL,
+    DirectionalLight, DirectionalShadow, Fog, HeightFog, Lights, MAX_DIRECTIONAL_SHADOWS,
+    MAX_POINT_LIGHTS, MAX_POINT_SHADOWS, PointLight, PointShadow, SCENE_WGSL,
 };
 pub use material::{MATERIAL_TEXTURE_WGSL, MATERIAL_WGSL, MaterialBlend, MaterialDesc, MaterialId};
 pub use mesh::{MESH_WGSL, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshVertex};
