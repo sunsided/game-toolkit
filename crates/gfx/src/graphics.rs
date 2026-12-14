@@ -10,6 +10,7 @@ use crate::bitmap_font::BitmapFont;
 use crate::camera::{Camera2D, CameraUniform};
 use crate::camera3d::{Camera, Camera3D};
 use crate::canvas::{self, Blit, Canvas, CanvasRect, RenderTexture, ScaleFilter, ScaleMode};
+use crate::clusters::Clusters;
 use crate::color::Color;
 use crate::config::{self, GraphicsConfig};
 use crate::custom::CustomPass;
@@ -87,6 +88,8 @@ pub struct Graphics {
     scene_bg: wgpu::BindGroup,
     /// Shadow maps of the lights, read through `scene_bg`.
     shadows: ShadowMaps,
+    /// The point lights that the scene uniform has no room for, read through `scene_bg`.
+    clusters: Clusters,
     /// The scene uniform alone, for the shadow passes' vertex stages.
     scene_uniform_bgl: wgpu::BindGroupLayout,
     scene_uniform_bg: wgpu::BindGroup,
@@ -373,6 +376,7 @@ impl Graphics {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let [d, c0, c1, sampler] = ShadowMaps::layout_entries();
+        let [cluster_lights, cluster_lists] = Clusters::layout_entries();
         let scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene.bgl"),
             entries: &[
@@ -390,10 +394,13 @@ impl Graphics {
                 c0,
                 c1,
                 sampler,
+                cluster_lights,
+                cluster_lists,
             ],
         });
         let shadows = ShadowMaps::new(&device);
-        let scene_bg = shadows.bind_group(&device, &scene_bgl, &scene_buf);
+        let clusters = Clusters::new(&device);
+        let scene_bg = shadows.bind_group(&device, &scene_bgl, &scene_buf, &clusters);
         let scene_uniform_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene.uniform.bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -522,6 +529,7 @@ impl Graphics {
             scene_uniform_bgl,
             scene_uniform_bg,
             shadows,
+            clusters,
             mesh_formats,
             meshes,
             mesh_batcher,
@@ -1146,7 +1154,8 @@ impl Graphics {
 
     /// Layout of [`Self::scene_bind_group`]: the `Scene` uniform of
     /// [`SCENE_WGSL`](crate::SCENE_WGSL) at binding 0, visible to vertex and fragment stages,
-    /// and the shadow maps with their comparison sampler at bindings 1 to 4.
+    /// the shadow maps with their comparison sampler at bindings 1 to 4, and the point lights
+    /// in clusters at bindings 5 and 6.
     pub fn scene_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.scene_bgl
     }
@@ -1154,7 +1163,8 @@ impl Graphics {
     /// The bind group holding [`Self::lights`] and the camera eye, updated at the start of
     /// each frame; bind it at group 1 for [`SCENE_WGSL`](crate::SCENE_WGSL). Also on
     /// [`CustomPass::scene_bind_group`]. Fetch it each frame rather than keeping a clone: it
-    /// is rebuilt when shadow maps are first allocated or change size.
+    /// is rebuilt when shadow maps are first allocated or change size, and when the lists of
+    /// point lights grow.
     pub fn scene_bind_group(&self) -> &wgpu::BindGroup {
         &self.scene_bg
     }
@@ -1255,23 +1265,30 @@ impl Graphics {
             }),
         );
         let views = ShadowViews::new(&self.lights, &self.outer_shadows);
+        let points = &self.lights.points;
+        let have_clusters_grown =
+            self.clusters
+                .prepare(&self.device, &self.queue, points, &self.camera3d);
         self.queue.write_buffer(
             &self.scene_buf,
             0,
             bytemuck::bytes_of(&SceneUniform::with_shadows(
                 &self.lights,
-                &views,
+                (&views, &self.clusters.view),
                 self.camera3d.eye,
                 self.start.elapsed().as_secs_f32(),
             )),
         );
-        if self
-            .shadows
-            .prepare(&self.device, &self.queue, &self.camera_bgl, &views)
-        {
-            self.scene_bg = self
-                .shadows
-                .bind_group(&self.device, &self.scene_bgl, &self.scene_buf);
+        let have_maps_grown =
+            self.shadows
+                .prepare(&self.device, &self.queue, &self.camera_bgl, &views);
+        if have_maps_grown || have_clusters_grown {
+            self.scene_bg = self.shadows.bind_group(
+                &self.device,
+                &self.scene_bgl,
+                &self.scene_buf,
+                &self.clusters,
+            );
         }
 
         let surface_texture = match self.surface.get_current_texture() {

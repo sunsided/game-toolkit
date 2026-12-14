@@ -30,13 +30,29 @@ struct Scene {
     // The same for the areas after the first (`Graphics::outer_shadows`).
     outer_shadows: array<mat4x4<f32>, 3>,
     outer_shadow_offsets: vec4<f32>,
+    // World to a place in the picture, 0 to 1 from the left and from the bottom, both times w;
+    // the depth before the eye; and w.
+    cluster_view: mat4x4<f32>,
+    // x: depth where the first slice of clusters ends; y: slices per e-fold of depth from there
+    // on; z: 1 if there are more point lights than `points` holds, else 0.
+    cluster_params: vec4<f32>,
 };
+
+// Clusters across, up and into the picture.
+const SCENE_CLUSTERS: vec3<i32> = vec3<i32>(16, 9, 24);
+// Texels in a row of `scene_cluster_lights` and `scene_cluster_lists`.
+const SCENE_CLUSTER_ROW: u32 = 1024u;
 
 @group(1) @binding(0) var<uniform> scene: Scene;
 @group(1) @binding(1) var scene_dir_shadow: texture_depth_2d_array;
 @group(1) @binding(2) var scene_cube_shadow_0: texture_depth_cube;
 @group(1) @binding(3) var scene_cube_shadow_1: texture_depth_cube;
 @group(1) @binding(4) var scene_shadow_sampler: sampler_comparison;
+// The point lights beyond `scene.points`, two texels for each: `pos_range` and `color`.
+@group(1) @binding(5) var scene_cluster_lights: texture_2d<f32>;
+// For each cluster the texel where its list begins, which is where that of the one before ends.
+// After the last end come the lists: numbers of lights.
+@group(1) @binding(6) var scene_cluster_lists: texture_2d<u32>;
 
 // World to the clip space of the directional shadow area `i`.
 fn scene_dir_shadow_view(i: i32) -> mat4x4<f32> {
@@ -129,6 +145,61 @@ fn scene_point_lit(p: ScenePoint, world: vec3<f32>, n: vec3<f32>) -> f32 {
     return lit / 5.0;
 }
 
+// Share of the light of a lamp that arrives at `world` on a surface facing `n`, without shadows.
+fn scene_point_share(pos_range: vec4<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
+    let d = pos_range.xyz - world;
+    let dist = length(d);
+    let window = clamp(1.0 - dist / pos_range.w, 0.0, 1.0);
+    let falloff = window * window / (1.0 + dist * dist);
+    return max(dot(n, d / max(dist, 1e-4)), 0.0) * falloff;
+}
+
+// Where texel `i` of a cluster texture is.
+fn scene_cluster_texel(i: u32) -> vec2<u32> {
+    return vec2<u32>(i % SCENE_CLUSTER_ROW, i / SCENE_CLUSTER_ROW);
+}
+
+// The light of the point lights beyond `scene.points`. Only those that reach the cluster of
+// `world` are looked at. Places out of view take a cluster at the edge of it, which may not have
+// all their lights. Those beside or behind the eye have no place in the picture, hence `max`.
+fn scene_clustered_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    var light = vec3<f32>(0.0);
+    if scene.cluster_params.z == 0.0 {
+        return light;
+    }
+    let p = scene.cluster_view * vec4<f32>(world, 1.0);
+    let first = scene.cluster_params.x;
+    let slice = select(1.0 + floor(log(max(p.z, first) / first) * scene.cluster_params.y), 0.0, p.z < first);
+    let share = clamp(p.xy / max(p.w, 1e-6), vec2<f32>(0.0), vec2<f32>(1.0));
+    let place = vec3<i32>(vec3<f32>(share * vec2<f32>(SCENE_CLUSTERS.xy), slice));
+    let c = min(place, SCENE_CLUSTERS - 1);
+    let cluster = u32(c.x + SCENE_CLUSTERS.x * (c.y + SCENE_CLUSTERS.y * c.z));
+    let begin = textureLoad(scene_cluster_lists, scene_cluster_texel(cluster), 0).r;
+    let end = textureLoad(scene_cluster_lists, scene_cluster_texel(cluster + 1u), 0).r;
+    for (var i = begin; i < end; i++) {
+        let number = textureLoad(scene_cluster_lists, scene_cluster_texel(i), 0).r;
+        let pos_range = textureLoad(scene_cluster_lights, scene_cluster_texel(number * 2u), 0);
+        let received = scene_point_share(pos_range, world, n);
+        if received > 0.0 {
+            light += received * textureLoad(scene_cluster_lights, scene_cluster_texel(number * 2u + 1u), 0).rgb;
+        }
+    }
+    return light;
+}
+
+// The light of all point lights at `world` on a surface facing `n` (unit length), with shadows.
+fn scene_points_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    var light = scene_clustered_light(world, n);
+    for (var i = 0u; i < min(scene.counts.x, 8u); i++) {
+        let p = scene.points[i];
+        let share = scene_point_share(p.pos_range, world, n);
+        if share > 0.0 {
+            light += p.color.rgb * share * scene_point_lit(p, world, n);
+        }
+    }
+    return light;
+}
+
 // Light arriving at the point `world` on a surface facing `n` (unit length), diffuse only:
 // ambient, the directional light and the point lights, with their shadows.
 fn scene_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
@@ -137,18 +208,7 @@ fn scene_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     if facing > 0.0 {
         light += scene.dir_color.rgb * facing * scene_dir_lit(world, n);
     }
-    for (var i = 0u; i < min(scene.counts.x, 8u); i++) {
-        let p = scene.points[i];
-        let d = p.pos_range.xyz - world;
-        let dist = length(d);
-        let window = clamp(1.0 - dist / p.pos_range.w, 0.0, 1.0);
-        let falloff = window * window / (1.0 + dist * dist);
-        let facing_p = max(dot(n, d / max(dist, 1e-4)), 0.0);
-        if facing_p * falloff > 0.0 {
-            light += p.color.rgb * falloff * facing_p * scene_point_lit(p, world, n);
-        }
-    }
-    return light;
+    return light + scene_points_light(world, n);
 }
 
 // How much of the view from the eye to `world` the fog hides, 0..1: uniform haze plus the

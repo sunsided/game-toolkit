@@ -5,10 +5,12 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::camera3d::{Camera, Camera3D};
 use crate::casters::ShadowArea;
+use crate::clusters::ClusterView;
 use crate::color::Color;
 use crate::transform::{Mat4, identity, mul, scale};
 
-/// How many [`PointLight`]s the scene uniform holds; extra ones are ignored.
+/// How many [`PointLight`]s every pixel looks at. Further ones are sorted into clusters of the
+/// view, and cast no shadows; see [`Lights::points`].
 pub const MAX_POINT_LIGHTS: usize = 8;
 
 /// How many point lights cast shadows: the first ones with [`PointLight::shadow`] set.
@@ -113,7 +115,12 @@ pub struct Lights {
     /// Scales [`Self::ambient`].
     pub ambient_intensity: f32,
     pub directional: Option<DirectionalLight>,
-    /// Up to [`MAX_POINT_LIGHTS`] point lights.
+    /// Point lights. The first [`MAX_POINT_LIGHTS`] light everything, and
+    /// [`MAX_POINT_SHADOWS`] of them can cast shadows. There may be hundreds or thousands
+    /// more: each pixel only looks at those that reach its part of the view, so the cost grows
+    /// with how many overlap rather than with how many there are. Give them a
+    /// [`range`](PointLight::range) that is no larger than it has to be. They only light what
+    /// `Graphics::camera3d` sees, e.g. not what a custom pass draws from elsewhere.
     pub points: Vec<PointLight>,
     pub fog: Option<Fog>,
 }
@@ -175,6 +182,8 @@ pub(crate) struct SceneUniform {
     outer_shadows: [Mat4; MAX_DIRECTIONAL_SHADOWS - 1],
     /// Normal offsets of the outer areas in world units.
     outer_shadow_offsets: [f32; 4],
+    /// Where to find the point lights beyond `points`.
+    clusters: ClusterView,
 }
 
 /// Edge length of each directional shadow map, in texels.
@@ -321,7 +330,7 @@ fn shadowed_points(lights: &Lights) -> impl Iterator<Item = (&PointLight, PointS
 }
 
 /// `color` times `intensity` in linear RGB.
-fn linear(color: Color, intensity: f32) -> [f32; 4] {
+pub(crate) fn linear(color: Color, intensity: f32) -> [f32; 4] {
     let l = |c: f32| crate::graphics::srgb_to_linear(c) as f32 * intensity;
     [l(color.r), l(color.g), l(color.b), 0.0]
 }
@@ -330,14 +339,16 @@ impl SceneUniform {
     /// The uniform for `lights` seen from `eye`, computing the shadow views itself. Use
     /// [`Self::with_shadows`] when the caller already has them.
     pub(crate) fn new(lights: &Lights, eye: [f32; 3], time: f32) -> Self {
-        Self::with_shadows(lights, &ShadowViews::new(lights, &[]), eye, time)
+        let shadows = ShadowViews::new(lights, &[]);
+        Self::with_shadows(lights, (&shadows, &ClusterView::default()), eye, time)
     }
 
     /// The uniform for `lights` seen from `eye`, taking the directional shadow matrices from
-    /// `shadows` (built from the same `lights`) so a frame builds [`ShadowViews`] only once.
+    /// `shadows` (built from the same `lights`) so a frame builds [`ShadowViews`] only once. The
+    /// lights beyond the first [`MAX_POINT_LIGHTS`] are in `clusters`.
     pub(crate) fn with_shadows(
         lights: &Lights,
-        shadows: &ShadowViews,
+        (shadows, clusters): (&ShadowViews, &ClusterView),
         eye: [f32; 3],
         time: f32,
     ) -> Self {
@@ -399,6 +410,7 @@ impl SceneUniform {
             points,
             outer_shadows: std::array::from_fn(|i| view(i + 1)),
             outer_shadow_offsets: std::array::from_fn(|i| offset(i + 1)),
+            clusters: *clusters,
         }
     }
 }
@@ -410,8 +422,8 @@ mod tests {
     #[test]
     fn uniform_matches_the_wgsl_struct_size() {
         // 7 vec4s, a mat4, a vec4, 8 point lights of 3 vec4s, then a mat4 per outer area and a
-        // vec4: std140-compatible without padding.
-        let outer = 4 * (MAX_DIRECTIONAL_SHADOWS - 1) + 1;
+        // vec4, and the same for the clusters: std140-compatible without padding.
+        let outer = 4 * MAX_DIRECTIONAL_SHADOWS + 2;
         assert_eq!(
             size_of::<SceneUniform>(),
             (12 + 3 * MAX_POINT_LIGHTS + outer) * 16
@@ -548,7 +560,8 @@ mod tests {
         lights.directional.as_mut().unwrap().shadow = Some(area);
         let views = ShadowViews::new(&lights, &outer);
         assert_eq!(views.directional.len(), MAX_DIRECTIONAL_SHADOWS);
-        let u = SceneUniform::with_shadows(&lights, &views, [0.0; 3], 0.0);
+        let u =
+            SceneUniform::with_shadows(&lights, (&views, &ClusterView::default()), [0.0; 3], 0.0);
         assert_eq!(u.dir_shadow_params[0], MAX_DIRECTIONAL_SHADOWS as f32);
     }
 }
