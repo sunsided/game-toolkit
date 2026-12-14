@@ -426,7 +426,7 @@ shadows meshes inside that ball (smaller is sharper; follow the player with `cen
 ones only receive. `scene_light` in your own shaders includes them. For crisp shadows nearby and
 complete ones far away, add larger areas around the first (cascades), smallest first, up to
 `MAX_DIRECTIONAL_SHADOWS` (4) in all: `ctx.gfx.outer_shadows = vec![DirectionalShadow { center,
-radius: 60.0 }, ..]`. Each is another pass; give materials with their own `vs_main`
+radius: 60.0 }]`. Each is another pass; give materials with their own `vs_main`
 `.with_vertex_reach(metres)`, the most it moves a vertex, so areas can skip what they don't need.
 
 HDR: `AppConfig::hdr: true` draws meshes into a floating-point target, so lights may be
