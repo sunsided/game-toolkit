@@ -30,6 +30,8 @@ wgpu     = { workspace = true, features = ["webgl"] }
 # Native only: debug screenshots read the surface back with a blocking poll.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 miniscreenshot-wgpu = { workspace = true }
+accesskit           = { workspace = true, optional = true }
+accesskit_winit     = { workspace = true, optional = true }
 
 [dev-dependencies]
 pollster = { workspace = true }
@@ -41,6 +43,8 @@ vector = ["dep:vello"]
 crt = []
 # Indexed-colour canvas: palettes, palette cycling, indexed PNGs.
 indexed = ["dep:png"]
+# Hands the window's AccessKit adapter to an overlay. No effect on the web.
+accesskit = ["dep:accesskit", "dep:accesskit_winit"]
 
 [lints]
 workspace = true
