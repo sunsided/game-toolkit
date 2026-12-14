@@ -734,16 +734,16 @@ fn draw_quads(
     eye: [f32; 3],
     quads: &[Quad],
 ) -> Vec<u8> {
-    draw_quads_with(device, queue, lights, eye, quads, None)
+    draw_quads_with(device, queue, (lights, &[]), eye, quads, None)
 }
 
-/// [`draw_quads`], or with `depth: Some(reversed_z)` through a `Depth32Float` buffer set up
+/// [`draw_quads`] with `lights` and outer shadow areas, or with `depth: Some(reversed_z)` through a `Depth32Float` buffer set up
 /// the way `Graphics` does for that mode (clear value, depth test) and seen by the default
 /// [`crate::Camera3D`] (at z 5, looking down -z) projecting to match.
 fn draw_quads_with(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    lights: &crate::Lights,
+    (lights, outer): (&crate::Lights, &[crate::DirectionalShadow]),
     eye: [f32; 3],
     quads: &[Quad],
     depth: Option<bool>,
@@ -778,14 +778,15 @@ fn draw_quads_with(
         label: None,
         entries: &entries,
     });
+    let views = ShadowViews::new(lights, outer);
     // `eye` only feeds the fog.
     let scene_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,
-        contents: bytemuck::bytes_of(&SceneUniform::new(lights, eye, 0.0)),
+        contents: bytemuck::bytes_of(&SceneUniform::with_shadows(lights, &views, eye, 0.0)),
         usage: wgpu::BufferUsages::UNIFORM,
     });
     let mut shadows = ShadowMaps::new(device);
-    shadows.prepare(device, queue, &camera_bgl, &ShadowViews::new(lights));
+    shadows.prepare(device, queue, &camera_bgl, &views);
     let scene_bg = shadows.bind_group(device, &scene_bgl, &scene_buf);
     let scene_uniform_bgl = uniform_layout(device, wgpu::ShaderStages::VERTEX_FRAGMENT);
     let scene_uniform_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -868,6 +869,7 @@ fn draw_quads_with(
     };
     let shadow_binds = ShadowBinds {
         passes: shadows.passes(),
+        areas: shadows.areas(),
         scene: &scene_uniform_bg,
         eye,
     };
@@ -1193,6 +1195,106 @@ fn directional_light_casts_mesh_shadows() {
     );
 }
 
+/// Ground and a strip above it, which `material` draws, where those of
+/// [`directional_light_casts_mesh_shadows`] are.
+fn strip_over_ground(material: Option<(&'static str, crate::MaterialBlend)>) -> [Quad; 2] {
+    let quad = |x, z, material| Quad {
+        x,
+        z,
+        normal: [0.0, 0.0, -1.0],
+        tint: [1.0; 4],
+        material,
+    };
+    [
+        quad([-1.0, 1.0], 0.5, None),
+        quad([-0.5, -0.1], 0.2, material),
+    ]
+}
+
+/// Brightness of the ground in the shadow of the strip, with shadows in `areas`.
+fn shaded_ground(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    areas: &[crate::DirectionalShadow],
+    quads: &[Quad],
+) -> u8 {
+    let lights = crate::Lights {
+        ambient_intensity: 0.0,
+        directional: Some(crate::DirectionalLight {
+            direction: [-1.0, 0.0, -1.0],
+            color: Color::WHITE,
+            intensity: 1.0,
+            shadow: areas.first().copied(),
+        }),
+        ..crate::Lights::default()
+    };
+    let px = draw_quads_with(device, queue, (&lights, &areas[1..]), EYE, quads, None);
+    column(&px, 4)
+}
+
+/// Ground outside the first shadow area takes its shadow from the next one that holds it, and a
+/// small area holds the shadows of what stands outside it.
+#[test]
+fn several_shadow_areas_complete_each_other() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let quads = strip_over_ground(None);
+    let area = |center, radius| crate::DirectionalShadow { center, radius };
+    let ground = |areas: &[_]| shaded_ground(&device, &queue, areas, &quads);
+
+    let elsewhere = area([0.8, 0.0, 0.5], 0.1);
+    let around = area([0.0, 0.0, 0.35], 2.0);
+    let lit = ground(&[elsewhere]);
+    assert!(lit > 200, "lit outside the only area: {lit}");
+    for areas in [
+        &[elsewhere, around][..],
+        &[elsewhere, elsewhere, elsewhere, around],
+    ] {
+        let shaded = ground(areas);
+        assert!(shaded < 20, "shaded by the last area: {shaded}");
+    }
+
+    // The strip stands outside this one, between it and the light. The other area only holds
+    // what is far beside it, but makes both maps deep enough.
+    let small = area([0.125, -0.125, 0.5], 0.2);
+    let towards = area([-3.0, 10.0, -3.0], 2.0);
+    let lit = ground(&[small]);
+    assert!(lit > 200, "the strip is outside the only area: {lit}");
+    let shaded = ground(&[small, towards]);
+    assert!(shaded < 20, "shaded through the small area: {shaded}");
+}
+
+/// `mesh_shadow_texel` tells a vertex stage that it draws a shadow area, whichever it is, and
+/// is zero in the picture.
+#[test]
+fn vertex_stages_know_shadow_areas() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let area = |radius| crate::DirectionalShadow {
+        center: [0.0, 0.0, 0.35],
+        radius,
+    };
+    // Gone from the maps, and red in the picture.
+    let shy = "@vertex fn vs_main(in: MeshVertexIn) -> VsOut {
+        var out = mesh_vertex(in);
+        if mesh_shadow_texel() > 0.0 { out.clip = vec4<f32>(0.0); }
+        return out;
+    }
+    @fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+        return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+    }";
+    let quads = strip_over_ground(Some((shy, crate::MaterialBlend::Opaque)));
+    for areas in [&[area(2.0)][..], &[area(0.01), area(2.0)]] {
+        let ground = shaded_ground(&device, &queue, areas, &quads);
+        assert!(ground > 200, "no shadow of the strip: {ground}");
+    }
+    let px = draw_quads(&device, &queue, &crate::Lights::default(), EYE, &quads);
+    let strip = (4 * 8 + 2) * 4;
+    assert_eq!(px[strip..strip + 4], [255, 0, 0, 255]);
+}
+
 /// A point light behind a strip shadows the ground behind it, through the cube map.
 #[test]
 fn point_light_casts_mesh_shadows() {
@@ -1414,7 +1516,7 @@ fn nearer_mesh_wins_with_standard_and_reversed_z() {
         let px = draw_quads_with(
             &device,
             &queue,
-            &crate::Lights::default(),
+            (&crate::Lights::default(), &[]),
             [0.0, 0.0, 5.0],
             &quads,
             Some(reversed_z),

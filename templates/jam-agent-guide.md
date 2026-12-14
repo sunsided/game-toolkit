@@ -431,11 +431,16 @@ materials cast shadows by default (`.with_casts_shadows(..)`), through their own
 filtering, no mipmaps), and `ctx.gfx.remove_texture(id)` frees one.
 
 Shadows: `shadow: Some(DirectionalShadow { center, radius })` on the directional light
-shadows meshes inside that ball (smaller is sharper; follow the player with `center`), and
+shadows meshes inside that ball (smaller is sharper; follow the player with `center`, and keep
+`radius` constant while it moves, so edges stay still), and
 `shadow: Some(PointShadow::default())` (or `PointShadow { near }`) on up to
 `MAX_POINT_SHADOWS` (2) point lights shadows within their `range`. Every mesh drawn with
 `p.mesh` casts and receives; meshes of the frame's first painter that draws any cast, later
-ones only receive. `scene_light` in your own shaders includes them.
+ones only receive. `scene_light` in your own shaders includes them. For crisp shadows nearby and
+complete ones far away, add larger areas around the first (cascades), smallest first, up to
+`MAX_DIRECTIONAL_SHADOWS` (4) in all: `ctx.gfx.outer_shadows = vec![DirectionalShadow { center,
+radius: 60.0 }]`. Each is another pass; give materials with their own `vs_main`
+`.with_vertex_reach(metres)`, the most it moves a vertex, so areas can skip what they don't need.
 
 HDR: `AppConfig::hdr: true` draws meshes into a floating-point target, so lights may be
 brighter than white (`intensity` above 1), then blooms the bright parts and tonemaps it (ACES)
