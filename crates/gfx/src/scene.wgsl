@@ -21,38 +21,75 @@ struct Scene {
     height_fog: vec4<f32>,
     // x: number of point lights.
     counts: vec4<u32>,
-    // World to the directional shadow map's clip space.
+    // World to the clip space of the first directional shadow area.
     dir_shadow: mat4x4<f32>,
-    // x: 1 when the directional light casts shadows; y: normal offset in world units.
+    // x: number of directional shadow areas; y: normal offset of the first in world units;
+    // z: share of an area, at its edge, over which the next one takes over.
     dir_shadow_params: vec4<f32>,
     points: array<ScenePoint, 8>,
+    // The same for the areas after the first (`Graphics::outer_shadows`).
+    outer_shadows: array<mat4x4<f32>, 3>,
+    outer_shadow_offsets: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> scene: Scene;
-@group(1) @binding(1) var scene_dir_shadow: texture_depth_2d;
+@group(1) @binding(1) var scene_dir_shadow: texture_depth_2d_array;
 @group(1) @binding(2) var scene_cube_shadow_0: texture_depth_cube;
 @group(1) @binding(3) var scene_cube_shadow_1: texture_depth_cube;
 @group(1) @binding(4) var scene_shadow_sampler: sampler_comparison;
 
-// Share of the directional light reaching `world` (normal `n`): 0 in shadow, 1 lit. Five
-// filtered taps soften the edge; outside the shadowed region everything is lit.
-fn scene_dir_lit(world: vec3<f32>, n: vec3<f32>) -> f32 {
-    if scene.dir_shadow_params.x < 0.5 {
-        return 1.0;
+// World to the clip space of the directional shadow area `i`.
+fn scene_dir_shadow_view(i: i32) -> mat4x4<f32> {
+    if i == 0 {
+        return scene.dir_shadow;
     }
-    let clip = scene.dir_shadow * vec4<f32>(world + n * scene.dir_shadow_params.y, 1.0);
-    let p = clip.xyz / clip.w;
-    let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-    if any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || p.z > 1.0 {
-        return 1.0;
+    return scene.outer_shadows[i - 1];
+}
+
+// How far off a surface the directional shadow area `i` is looked up, in world units: one and a
+// half of its texels.
+fn scene_dir_shadow_offset(i: i32) -> f32 {
+    if i == 0 {
+        return scene.dir_shadow_params.y;
     }
+    return scene.outer_shadow_offsets[i - 1];
+}
+
+// The lit share of five filtered taps around `uv` in the map of area `i`.
+fn scene_dir_taps(i: i32, uv: vec2<f32>, depth: f32) -> f32 {
     let t = 1.0 / f32(textureDimensions(scene_dir_shadow).x);
-    var lit = textureSampleCompareLevel(scene_dir_shadow, scene_shadow_sampler, uv, p.z);
-    lit += textureSampleCompareLevel(scene_dir_shadow, scene_shadow_sampler, uv + vec2<f32>(t, 0.0), p.z);
-    lit += textureSampleCompareLevel(scene_dir_shadow, scene_shadow_sampler, uv - vec2<f32>(t, 0.0), p.z);
-    lit += textureSampleCompareLevel(scene_dir_shadow, scene_shadow_sampler, uv + vec2<f32>(0.0, t), p.z);
-    lit += textureSampleCompareLevel(scene_dir_shadow, scene_shadow_sampler, uv - vec2<f32>(0.0, t), p.z);
+    var lit = textureSampleCompareLevel(scene_dir_shadow, scene_shadow_sampler, uv, i, depth);
+    lit += textureSampleCompareLevel(scene_dir_shadow, scene_shadow_sampler, uv + vec2<f32>(t, 0.0), i, depth);
+    lit += textureSampleCompareLevel(scene_dir_shadow, scene_shadow_sampler, uv - vec2<f32>(t, 0.0), i, depth);
+    lit += textureSampleCompareLevel(scene_dir_shadow, scene_shadow_sampler, uv + vec2<f32>(0.0, t), i, depth);
+    lit += textureSampleCompareLevel(scene_dir_shadow, scene_shadow_sampler, uv - vec2<f32>(0.0, t), i, depth);
     return lit / 5.0;
+}
+
+// Share of the directional light reaching `world` (normal `n`): 0 in shadow, 1 lit. The first
+// shadow area that holds the place decides; near its edge it fades into the next one. Outside
+// all of them everything is lit.
+fn scene_dir_lit(world: vec3<f32>, n: vec3<f32>) -> f32 {
+    let count = i32(scene.dir_shadow_params.x);
+    var lit = 0.0;
+    // Share of the answer that the areas so far have left open.
+    var open = 1.0;
+    for (var i = 0; i < count; i++) {
+        let clip = scene_dir_shadow_view(i) * vec4<f32>(world + n * scene_dir_shadow_offset(i), 1.0);
+        let p = clip.xyz / clip.w;
+        let reach = max(abs(p.x), abs(p.y));
+        if reach > 1.0 || p.z > 1.0 {
+            continue;
+        }
+        let is_last = i + 1 == count;
+        let share = open * select(min((1.0 - reach) / scene.dir_shadow_params.z, 1.0), 1.0, is_last);
+        lit += share * scene_dir_taps(i, vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5), p.z);
+        open -= share;
+        if open <= 0.0 {
+            break;
+        }
+    }
+    return lit + open;
 }
 
 // One shadow cube lookup: cube `i` in direction `d`, compared against `depth`.

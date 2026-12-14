@@ -64,17 +64,23 @@ pub struct Context {
 /// The asynchronous half of context setup: GPU init and (on the web) asset preloading.
 /// Produced by [`init_parts`], turned into a [`Context`] by [`Context::from_parts`].
 pub(crate) struct Parts {
-    gfx: game_toolkit_gfx::Graphics,
+    pub(crate) gfx: game_toolkit_gfx::Graphics,
     assets: game_toolkit_assets::Assets,
 }
 
 /// Create the game window. On the web it renders into the `<canvas>` named by
-/// [`AppConfig::canvas_id`], or into a new canvas appended to `<body>`.
+/// [`AppConfig::canvas_id`], or into a new canvas appended to `<body>`. With the `accesskit`
+/// feature the native window starts hidden: the adapter has to exist before it is shown.
 pub(crate) fn create_window(
     event_loop: &ActiveEventLoop,
     config: &AppConfig,
 ) -> Result<Arc<Window>> {
-    let mut attrs = Window::default_attributes().with_title(&config.title);
+    let mut attrs = Window::default_attributes()
+        .with_title(&config.title)
+        .with_visible(cfg!(any(
+            not(feature = "accesskit"),
+            target_arch = "wasm32"
+        )));
     // On the web an inner size becomes inline CSS that overrides the page's own.
     if !(cfg!(target_arch = "wasm32") && config.web_css_size) {
         attrs = attrs.with_inner_size(winit::dpi::LogicalSize::new(config.width, config.height));
@@ -154,6 +160,30 @@ impl Context {
     pub(crate) fn sync_pointer_mapping(&mut self) {
         let mapping = pointer_mapping(self.gfx.canvas_rect(), self.gfx.size());
         self.input.set_pointer_mapping(mapping);
+    }
+
+    /// Capture the mouse for first-person look: hide the cursor and keep it in the window,
+    /// then read [`Input::mouse_motion`](game_toolkit_input::Input::mouse_motion). `false`
+    /// gives it back.
+    ///
+    /// The cursor is locked in place where the platform can, else confined to the window (X11).
+    /// The browser only allows it in response to a click or key press, and takes it back on
+    /// Escape without telling: check `document.pointerLockElement` there.
+    ///
+    /// # Errors
+    ///
+    /// When the platform refuses both modes; the cursor is then visible and free.
+    pub fn capture_mouse(&self, on: bool) -> Result<()> {
+        use winit::window::CursorGrabMode;
+        let grabbed = if on {
+            self.window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))
+        } else {
+            self.window.set_cursor_grab(CursorGrabMode::None)
+        };
+        self.window.set_cursor_visible(!(on && grabbed.is_ok()));
+        grabbed.map_err(|e| anyhow::anyhow!("cannot capture the mouse: {e}"))
     }
 
     pub fn quit(&mut self) {

@@ -150,9 +150,34 @@ pub struct MeshBuffers<'a> {
     pub index_count: u32,
 }
 
+/// The box around a mesh in model space.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct Bounds {
+    pub center: [f32; 3],
+    /// Half its size.
+    pub half: [f32; 3],
+}
+
+impl Bounds {
+    fn of(vertices: &[MeshVertex]) -> Self {
+        let around = |axis: usize| {
+            let along = || vertices.iter().map(|v| v.pos[axis]);
+            let (low, high) = (along().reduce(f32::min), along().reduce(f32::max));
+            let (low, high) = (low.unwrap_or(0.0), high.unwrap_or(0.0));
+            [(low + high) * 0.5, (high - low) * 0.5]
+        };
+        let axes = [0, 1, 2].map(around);
+        Self {
+            center: axes.map(|[center, _]| center),
+            half: axes.map(|[_, half]| half),
+        }
+    }
+}
+
 pub(crate) struct MeshGpu {
     pub vertex_buf: wgpu::Buffer,
     vertex_count: usize,
+    pub bounds: Bounds,
     pub index_buf: wgpu::Buffer,
     pub index_format: wgpu::IndexFormat,
     pub index_count: u32,
@@ -196,6 +221,7 @@ impl MeshRegistry {
             MeshGpu {
                 vertex_buf,
                 vertex_count: vertices.len(),
+                bounds: Bounds::of(vertices),
                 index_buf,
                 index_format: I::FORMAT,
                 index_count: indices.len() as u32,
@@ -223,8 +249,8 @@ impl MeshRegistry {
     /// Overwrite the vertices of `id` in place. Topology is fixed at creation, so the count
     /// must match; unknown ids and count mismatches are logged and skipped, like
     /// [`crate::Graphics::update_texture_rgba`].
-    pub fn update_vertices(&self, queue: &wgpu::Queue, id: MeshId, vertices: &[MeshVertex]) {
-        let Some(mesh) = self.map.get(&id) else {
+    pub fn update_vertices(&mut self, queue: &wgpu::Queue, id: MeshId, vertices: &[MeshVertex]) {
+        let Some(mesh) = self.map.get_mut(&id) else {
             log::warn!("update_mesh: unknown {id:?}");
             return;
         };
@@ -236,6 +262,7 @@ impl MeshRegistry {
             );
             return;
         }
+        mesh.bounds = Bounds::of(vertices);
         queue.write_buffer(&mesh.vertex_buf, 0, bytemuck::cast_slice(vertices));
     }
 }

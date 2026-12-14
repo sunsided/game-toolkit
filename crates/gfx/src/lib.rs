@@ -2,10 +2,13 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(all(feature = "accesskit", not(target_arch = "wasm32")))]
+mod accesskit;
 mod bitmap_font;
 mod camera;
 mod camera3d;
 mod canvas;
+mod casters;
 mod color;
 mod config;
 #[cfg(feature = "crt")]
@@ -45,6 +48,8 @@ pub use wgpu;
 #[cfg(feature = "vector")]
 pub use vello;
 
+#[cfg(all(feature = "accesskit", not(target_arch = "wasm32")))]
+pub use accesskit::AccessKit;
 pub use bitmap_font::{BitmapFont, Glyph, GridLayout};
 pub use camera::Camera2D;
 pub use camera3d::{Camera, Camera3D};
@@ -64,10 +69,10 @@ pub use indexed::{
     PaletteCycleId,
 };
 pub use lights::{
-    DirectionalLight, DirectionalShadow, Fog, HeightFog, Lights, MAX_POINT_LIGHTS,
-    MAX_POINT_SHADOWS, PointLight, PointShadow, SCENE_WGSL,
+    DirectionalLight, DirectionalShadow, Fog, HeightFog, Lights, MAX_DIRECTIONAL_SHADOWS,
+    MAX_POINT_LIGHTS, MAX_POINT_SHADOWS, PointLight, PointShadow, SCENE_WGSL,
 };
-pub use material::{MATERIAL_WGSL, MaterialBlend, MaterialDesc, MaterialId};
+pub use material::{MATERIAL_TEXTURE_WGSL, MATERIAL_WGSL, MaterialBlend, MaterialDesc, MaterialId};
 pub use mesh::{MESH_WGSL, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshVertex};
 pub use painter::Painter;
 pub use post::{

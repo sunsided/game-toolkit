@@ -125,6 +125,11 @@ impl TextureRegistry {
         self.map.get(&id)
     }
 
+    /// Drop a texture; `false` if there is none under `id` or it is the shared white one.
+    pub fn remove(&mut self, id: TextureId) -> bool {
+        id != self.white && self.map.remove(&id).is_some()
+    }
+
     /// Switch `id` to `wrap` by rebuilding its bind group with the matching sampler. Returns
     /// `false` for an unknown id.
     pub fn set_wrap(&mut self, device: &wgpu::Device, id: TextureId, wrap: TextureWrap) -> bool {

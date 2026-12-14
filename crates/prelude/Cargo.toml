@@ -30,7 +30,7 @@ anyhow           = { workspace = true }
 default = ["audio", "gamepad"]
 audio = ["dep:game-toolkit-audio", "game-toolkit-core/audio"]
 gamepad = ["game-toolkit-input/gamepad", "game-toolkit-core/gamepad"]
-ui = ["dep:game-toolkit-ui"]
+ui = ["dep:game-toolkit-ui", "game-toolkit-core/accesskit"]
 aseprite = ["dep:game-toolkit-aseprite"]
 ecs = ["dep:game-toolkit-ecs"]
 synth = ["audio", "game-toolkit-audio/synth"]

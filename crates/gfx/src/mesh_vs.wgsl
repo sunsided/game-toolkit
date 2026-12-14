@@ -37,3 +37,17 @@ fn mesh_vertex(in: MeshVertexIn) -> VsOut {
     out.params = in.params;
     return out;
 }
+
+// The width of a texel in world units while the vertex stage draws a shadow area of the
+// directional light, and 0 while it draws anything else. For a `vs_main` that places what casts
+// shadows differently.
+fn mesh_shadow_texel() -> f32 {
+    for (var i = 0; i < i32(scene.dir_shadow_params.x); i++) {
+        let view = scene_dir_shadow_view(i);
+        // Areas of the same size differ only in where they are.
+        if all(camera.view_proj[0] == view[0]) && all(camera.view_proj[3] == view[3]) {
+            return scene_dir_shadow_offset(i) / 1.5;
+        }
+    }
+    return 0.0;
+}

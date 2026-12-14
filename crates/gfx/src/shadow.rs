@@ -1,10 +1,11 @@
-//! Shadow maps of the scene lights: a depth map for the directional light and depth cubes for
-//! up to [`MAX_POINT_SHADOWS`] point lights. Meshes are drawn into them with a depth-only
-//! pipeline before the scene; `scene.wgsl` compares against them.
+//! Shadow maps of the scene lights: a depth map with a layer for each area of the directional
+//! light, and depth cubes for up to [`MAX_POINT_SHADOWS`] point lights. Meshes are drawn into
+//! them with a depth-only pipeline before the scene; `scene.wgsl` compares against them.
 
 use wgpu::util::DeviceExt;
 
 use crate::camera::CameraUniform;
+use crate::casters::ShadowArea;
 use crate::lights::{CUBE_SHADOW_SIZE, DIR_SHADOW_SIZE, MAX_POINT_SHADOWS, ShadowViews};
 use crate::transform::identity;
 
@@ -17,6 +18,10 @@ pub(crate) struct ShadowPass {
     buffer: wgpu::Buffer,
     pub camera: wgpu::BindGroup,
 }
+
+/// Fewest layers of the directional map. wgpu's OpenGL backend takes a texture with one layer
+/// for a plain 2D one (and one with six for a cube), which cannot be bound as an array.
+const MIN_LAYERS: u32 = 2;
 
 /// A depth texture with `layers` layers of `size` pixels; 1 x 1 while unused.
 fn depth_texture(device: &wgpu::Device, size: u32, layers: u32) -> wgpu::Texture {
@@ -38,19 +43,23 @@ fn depth_texture(device: &wgpu::Device, size: u32, layers: u32) -> wgpu::Texture
 
 /// The shadow maps and the scene bind group that reads them.
 pub(crate) struct ShadowMaps {
+    /// A layer per area.
     directional: wgpu::Texture,
+    /// This frame's areas, one for each of the first passes.
+    areas: Vec<ShadowArea>,
     cubes: [wgpu::Texture; MAX_POINT_SHADOWS],
     sampler: wgpu::Sampler,
-    /// Passes of this frame: the directional map first (if any), then six per cube.
+    /// Passes of this frame: the directional areas first, then six per cube.
     passes: Vec<ShadowPass>,
-    /// What the passes were last built for: directional on, number of cubes.
-    shape: (bool, usize),
+    /// What the passes were last built for: number of areas, number of cubes.
+    shape: (usize, usize),
 }
 
 impl ShadowMaps {
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
-            directional: depth_texture(device, 1, 1),
+            directional: depth_texture(device, 1, MIN_LAYERS),
+            areas: Vec::new(),
             cubes: std::array::from_fn(|_| depth_texture(device, 1, 6)),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("shadow.sampler"),
@@ -60,7 +69,7 @@ impl ShadowMaps {
                 ..Default::default()
             }),
             passes: Vec::new(),
-            shape: (false, 0),
+            shape: (0, 0),
         }
     }
 
@@ -78,7 +87,7 @@ impl ShadowMaps {
         };
         let cube = wgpu::TextureViewDimension::Cube;
         [
-            depth(1, wgpu::TextureViewDimension::D2),
+            depth(1, wgpu::TextureViewDimension::D2Array),
             depth(2, cube),
             depth(3, cube),
             wgpu::BindGroupLayoutEntry {
@@ -98,7 +107,7 @@ impl ShadowMaps {
         scene: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         let dir = self.directional.create_view(&wgpu::TextureViewDescriptor {
-            dimension: Some(wgpu::TextureViewDimension::D2),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
         let cube = |t: &wgpu::Texture| {
@@ -145,12 +154,15 @@ impl ShadowMaps {
         camera_bgl: &wgpu::BindGroupLayout,
         views: &ShadowViews,
     ) -> bool {
-        let shape = (views.directional.is_some(), views.cubes.len());
+        let shape = (views.directional.len(), views.cubes.len());
+        self.areas.clone_from(&views.directional);
         let mut reallocated = false;
         if shape != self.shape {
             // Grow on demand; a map once allocated stays at full size.
-            if shape.0 && self.directional.width() == 1 {
-                self.directional = depth_texture(device, DIR_SHADOW_SIZE, 1);
+            let layers = (shape.0 as u32).max(MIN_LAYERS);
+            let is_unused = self.directional.width() == 1;
+            if shape.0 > 0 && (is_unused || self.directional.depth_or_array_layers() < layers) {
+                self.directional = depth_texture(device, DIR_SHADOW_SIZE, layers);
                 reallocated = true;
             }
             for cube in self.cubes.iter_mut().take(shape.1) {
@@ -162,7 +174,8 @@ impl ShadowMaps {
             self.passes = self.build_passes(device, camera_bgl, shape);
             self.shape = shape;
         }
-        let matrices = views.directional.iter().chain(views.cubes.iter().flatten());
+        let areas = views.directional.iter().map(|area| &area.view_proj);
+        let matrices = areas.chain(views.cubes.iter().flatten());
         for (pass, view_proj) in self.passes.iter().zip(matrices) {
             let uniform = CameraUniform {
                 view_proj: *view_proj,
@@ -176,7 +189,7 @@ impl ShadowMaps {
         &self,
         device: &wgpu::Device,
         camera_bgl: &wgpu::BindGroupLayout,
-        (directional, cubes): (bool, usize),
+        (areas, cubes): (usize, usize),
     ) -> Vec<ShadowPass> {
         let pass = |texture: &wgpu::Texture, layer| {
             let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -206,10 +219,8 @@ impl ShadowMaps {
                 camera,
             }
         };
-        let mut passes = Vec::new();
-        if directional {
-            passes.push(pass(&self.directional, 0));
-        }
+        let layers = 0..areas as u32;
+        let mut passes: Vec<_> = layers.map(|layer| pass(&self.directional, layer)).collect();
         for cube in self.cubes.iter().take(cubes) {
             passes.extend((0..6).map(|face| pass(cube, face)));
         }
@@ -219,5 +230,10 @@ impl ShadowMaps {
     /// This frame's passes, empty when no light casts shadows.
     pub fn passes(&self) -> &[ShadowPass] {
         &self.passes
+    }
+
+    /// The directional areas the first of [`Self::passes`] draw.
+    pub fn areas(&self) -> &[ShadowArea] {
+        &self.areas
     }
 }

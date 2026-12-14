@@ -15,9 +15,9 @@ use crate::config::{self, GraphicsConfig};
 use crate::custom::CustomPass;
 use crate::frame::Frame;
 use crate::hdr::{HDR_FORMAT, Hdr, Tonemap};
-use crate::lights::{Lights, SceneUniform, ShadowViews};
+use crate::lights::{DirectionalShadow, Lights, SceneUniform, ShadowViews};
 use crate::material::{
-    MaterialDesc, MaterialId, MeshBatcher, MeshBinds, PipelineSetup, ShadowBinds,
+    Draw, MaterialDesc, MaterialId, MeshBatcher, MeshBinds, PipelineSetup, Registries, ShadowBinds,
 };
 use crate::mesh::{MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshRegistry, MeshVertex};
 use crate::post::{self, PostChain, PostEffect, PostEffectId, PostStage, StageRun};
@@ -71,6 +71,17 @@ pub struct Graphics {
     /// Lights and fog of the 3D scene, uploaded at the start of each frame. The default
     /// reproduces the mesh path's fixed light; see [`Lights`].
     pub lights: Lights,
+    /// More areas with shadows of the directional light (cascades) around its
+    /// [`shadow`](crate::DirectionalLight::shadow), the smallest first; without that one they
+    /// are ignored. A place takes its shadows from the first area that holds it and fades into
+    /// the next one near the edge, so let each area hold the one before it. Up to
+    /// [`MAX_DIRECTIONAL_SHADOWS`](crate::MAX_DIRECTIONAL_SHADOWS) areas in all, each with a
+    /// map of 2048 x 2048 texels. Empty by default.
+    ///
+    /// All areas reach as far towards the light as the largest one does, so a tower outside a
+    /// small area still casts its shadow into it. Each area is a render pass, but draws only
+    /// the instances it needs; see [`MaterialDesc::vertex_reach`].
+    pub outer_shadows: Vec<DirectionalShadow>,
     scene_buf: wgpu::Buffer,
     scene_bgl: wgpu::BindGroupLayout,
     scene_bg: wgpu::BindGroup,
@@ -125,6 +136,9 @@ pub struct Graphics {
     scale_mode: ScaleMode,
     scale_filter: ScaleFilter,
     border_color: Color,
+    /// The window's AccessKit adapter until [`Self::take_accesskit`].
+    #[cfg(all(feature = "accesskit", not(target_arch = "wasm32")))]
+    pub(crate) accesskit: std::cell::Cell<Option<crate::AccessKit>>,
 }
 
 impl Graphics {
@@ -452,6 +466,7 @@ impl Graphics {
                 camera_bgl: &camera_bgl,
                 scene_bgl: &scene_bgl,
                 scene_uniform_bgl: &scene_uniform_bgl,
+                texture_bgl: &textures.layout,
                 sample_count,
                 depth_format,
                 reversed_z,
@@ -500,6 +515,7 @@ impl Graphics {
             camera3d_buf,
             camera3d_bg,
             lights,
+            outer_shadows: Vec::new(),
             scene_buf,
             scene_bgl,
             scene_bg,
@@ -536,6 +552,8 @@ impl Graphics {
             scale_mode,
             scale_filter,
             border_color,
+            #[cfg(all(feature = "accesskit", not(target_arch = "wasm32")))]
+            accesskit: std::cell::Cell::new(None),
         })
     }
 
@@ -1044,6 +1062,13 @@ impl Graphics {
         self.textures.white()
     }
 
+    /// Free a texture's GPU memory. Returns `false` for an unknown (or already removed) id and
+    /// for [`Self::white_texture`], which stays. Ids are never reused: later draws of a removed
+    /// id show white.
+    pub fn remove_texture(&mut self, id: TextureId) -> bool {
+        self.textures.remove(id)
+    }
+
     /// Choose what `id` shows for UVs outside `0..1`: [`TextureWrap::Clamp`] (the default for
     /// every texture) stretches the edge texels, [`TextureWrap::Repeat`] and
     /// [`TextureWrap::MirrorRepeat`] tile. Set `Repeat` on a texture to tile it across one
@@ -1145,12 +1170,34 @@ impl Graphics {
     /// Queue one instance of `mesh` for this frame. Meshes render before the 2D layers, so
     /// 2D sprites, primitives and text draw on top of them.
     pub fn draw_mesh(&mut self, mesh: MeshId, instance: MeshInstance) {
-        self.mesh_batcher.push(MaterialId::DEFAULT, mesh, instance);
+        self.draw_mesh_with(mesh, instance, MaterialId::DEFAULT);
     }
 
     /// Queue one instance of `mesh` drawn with `material`; see [`Self::draw_mesh`].
     pub fn draw_mesh_with(&mut self, mesh: MeshId, instance: MeshInstance, material: MaterialId) {
-        self.mesh_batcher.push(material, mesh, instance);
+        self.mesh_batcher.push(Draw {
+            material,
+            mesh,
+            texture: None,
+            instance,
+        });
+    }
+
+    /// Queue one instance of `mesh` drawn with a textured `material` sampling `texture`; see
+    /// [`Painter::mesh_textured`](crate::Painter::mesh_textured).
+    pub fn draw_mesh_textured(
+        &mut self,
+        mesh: MeshId,
+        instance: MeshInstance,
+        material: MaterialId,
+        texture: TextureId,
+    ) {
+        self.mesh_batcher.push(Draw {
+            material,
+            mesh,
+            texture: Some(texture),
+            instance,
+        });
     }
 
     /// Compile a mesh material from your own WGSL (see [`MaterialDesc`]) for
@@ -1164,6 +1211,7 @@ impl Graphics {
             camera_bgl: &self.camera_bgl,
             scene_bgl: &self.scene_bgl,
             scene_uniform_bgl: &self.scene_uniform_bgl,
+            texture_bgl: &self.textures.layout,
             sample_count: self.sample_count,
             depth_format: self.depth_format,
             reversed_z: self.reversed_z,
@@ -1206,7 +1254,7 @@ impl Graphics {
                 },
             }),
         );
-        let views = ShadowViews::new(&self.lights);
+        let views = ShadowViews::new(&self.lights, &self.outer_shadows);
         self.queue.write_buffer(
             &self.scene_buf,
             0,
@@ -1635,10 +1683,14 @@ impl Graphics {
             self.mesh_batcher.draw_shadows(
                 &self.device,
                 &self.queue,
-                &self.meshes,
+                Registries {
+                    meshes: &self.meshes,
+                    textures: &self.textures,
+                },
                 &mut encoder,
                 ShadowBinds {
                     passes: self.shadows.passes(),
+                    areas: self.shadows.areas(),
                     scene: &self.scene_uniform_bg,
                     eye: self.camera3d.eye,
                 },
@@ -1657,7 +1709,10 @@ impl Graphics {
         self.mesh_batcher.draw(
             &self.device,
             &self.queue,
-            &self.meshes,
+            Registries {
+                meshes: &self.meshes,
+                textures: &self.textures,
+            },
             &mut encoder,
             &scene,
             MeshBinds {

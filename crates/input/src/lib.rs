@@ -112,6 +112,8 @@ pub struct Input {
     /// after `CursorLeft`, so the next move sets the position without a `mouse_delta` jump.
     cursor_known: bool,
     mouse_delta: (f32, f32),
+    /// See [`Input::mouse_motion`].
+    mouse_motion: (f32, f32),
     scroll: (f32, f32),
     touches: HashMap<u64, Touch>,
     touches_started: Vec<Touch>,
@@ -279,6 +281,15 @@ impl Input {
         }
     }
 
+    /// Raw movement of the mouse this frame, for first-person look. Unlike
+    /// [`Input::mouse_delta`] it keeps reporting while the cursor is captured or stuck at a
+    /// screen edge. In the device's own units, unaffected by the virtual resolution; scale it
+    /// by a sensitivity. It also moves while the cursor is over another window, so read it only
+    /// while capturing. Zero for touches and on platforms without raw motion.
+    pub fn mouse_motion(&self) -> (f32, f32) {
+        self.mouse_motion
+    }
+
     /// Report the mouse and touches in another space than window pixels: with `Some`,
     /// [`Input::mouse_pos`], [`Input::mouse_delta`] and new [`Touch`] positions are mapped
     /// through it. The toolkit calls this every frame with the virtual-resolution canvas's
@@ -367,6 +378,14 @@ impl Input {
         }
     }
 
+    /// Take in raw device input; only mouse motion is used.
+    pub fn handle_device_event(&mut self, event: &winit::event::DeviceEvent) {
+        if let winit::event::DeviceEvent::MouseMotion { delta } = event {
+            self.mouse_motion.0 += delta.0 as f32;
+            self.mouse_motion.1 += delta.1 as f32;
+        }
+    }
+
     fn handle_touch(&mut self, id: u64, phase: winit::event::TouchPhase, pos: (f32, f32)) {
         use winit::event::TouchPhase;
         // The emulated mouse keeps window pixels like the real one (mapped when read).
@@ -448,6 +467,7 @@ impl Input {
         self.mouse_pressed.clear();
         self.mouse_released.clear();
         self.mouse_delta = (0.0, 0.0);
+        self.mouse_motion = (0.0, 0.0);
         self.scroll = (0.0, 0.0);
         self.touches_started.clear();
         self.touches_ended.clear();
@@ -725,6 +745,23 @@ mod tests {
             device_id: winit::event::DeviceId::dummy(),
             position: winit::dpi::PhysicalPosition::new(x, y),
         });
+    }
+
+    #[test]
+    fn raw_motion_adds_up_within_a_frame_and_ignores_the_mapping() {
+        let mut input = Input::default();
+        input.set_pointer_mapping(Some(PointerMapping {
+            origin: (0.0, 0.0),
+            scale: (0.5, 0.5),
+        }));
+        for delta in [(3.0, -1.0), (2.0, 5.0)] {
+            input.handle_device_event(&winit::event::DeviceEvent::MouseMotion { delta });
+        }
+
+        assert_eq!(input.mouse_motion(), (5.0, 4.0));
+        assert_eq!(input.mouse_delta(), (0.0, 0.0), "the cursor did not move");
+        input.end_frame();
+        assert_eq!(input.mouse_motion(), (0.0, 0.0));
     }
 
     #[test]

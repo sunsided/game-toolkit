@@ -6,6 +6,40 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Textures on meshes: `MaterialDesc::with_texture` puts `mesh_texture` and `mesh_sampler` in a
+  material's scope (`MATERIAL_TEXTURE_WGSL`), and `Painter::mesh_textured` /
+  `Graphics::draw_mesh_textured` choose the texture per draw. `MaterialDesc` has a new public
+  field `textured`, so struct literals need it; `MaterialDesc::new` sets it to `false`.
+- `Graphics::remove_texture` frees a texture's GPU memory; later draws of it show white.
+- First-person mouse look: `Context::capture_mouse` hides and locks the cursor (confines it on
+  X11), and `Input::mouse_motion` reports raw mouse movement, which goes on while the cursor
+  cannot move.
+- Cascaded shadows for the directional light: `Graphics::outer_shadows` adds larger areas around
+  `DirectionalLight::shadow`, up to `MAX_DIRECTIONAL_SHADOWS` (4) in all, each with a 2048² map of
+  its own. `scene_light` takes the first area that holds a place and blends into the next one near
+  the edge. All areas are as deep as the largest, so a tower outside a small one still shadows it.
+- `MaterialDesc::vertex_reach` / `with_vertex_reach` bound how far a material's own `vs_main` moves
+  vertices. Shadow areas then skip instances that don't touch them or that a finer area covers
+  completely; materials without an own `vs_main` always do. This is another new public field for
+  struct literals of `MaterialDesc`.
+- `mesh_shadow_texel()` in `MATERIAL_WGSL`: the texel size of the directional shadow area that the
+  vertex stage is drawing, 0 in the picture and in point light cubes.
+- Screen readers can read and operate egui overlays: the `ui` feature connects the window to
+  AccessKit natively (AT-SPI on Linux, UI Automation on Windows, NSAccessibility on macOS).
+  `Ui` picks the connection up by itself, so games need no change. egui describes its widgets only
+  while a screen reader listens. Nothing changes on the web, where AccessKit has no backend.
+
+### Changed
+
+- The directional shadow map moves in steps of its texels, so shadows no longer crawl while
+  `DirectionalShadow::center` moves. It may be off by up to half a texel from where it was.
+- The directional shadow map at binding 1 of `Graphics::scene_bind_group_layout` is a
+  `texture_depth_2d_array`, with at least two layers (16 MB more than before with a single area:
+  WebGL2 cannot bind an array of one layer). Shaders that use `SCENE_WGSL` need no change, unless
+  they sample `scene_dir_shadow` themselves: they have to pass the layer, 0 for the first area.
+
 ## [0.16.0] - 2026-12-12
 
 ### Changed

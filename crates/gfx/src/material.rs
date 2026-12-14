@@ -3,8 +3,12 @@
 //! them: opaque and cut-out ones grouped by material and mesh, transparent ones sorted back to
 //! front after them, and the casters into the shadow maps.
 
+use std::ops::Range;
+
+use crate::casters::{self, ShadowArea};
 use crate::mesh::{MeshId, MeshInstance, MeshRegistry, MeshVertex};
 use crate::target::Targets;
+use crate::texture::{TextureId, TextureRegistry};
 
 /// WGSL every material is compiled with, ahead of its own source: the vertex and instance
 /// attributes (`MeshVertexIn`, `mesh_model`), the camera (`camera.view_proj`, group 0), the
@@ -17,6 +21,10 @@ pub const MATERIAL_WGSL: &str = concat!(
     include_str!("scene.wgsl"),
     include_str!("mesh_vs.wgsl"),
 );
+
+/// WGSL added after [`MATERIAL_WGSL`] for a textured material ([`MaterialDesc::with_texture`]):
+/// `mesh_texture` and `mesh_sampler` at group 2. Here for reference, like [`MATERIAL_WGSL`].
+pub const MATERIAL_TEXTURE_WGSL: &str = include_str!("mesh_texture.wgsl");
 
 /// A mesh material from [`crate::Graphics::create_material`], for
 /// [`crate::Painter::mesh_ex`].
@@ -55,6 +63,15 @@ pub struct MaterialDesc<'a> {
     pub blend: MaterialBlend,
     /// Whether instances drawn with it cast shadows, through its own vertex stage.
     pub casts_shadows: bool,
+    /// Whether the fragment stage samples a texture, chosen per draw with
+    /// [`crate::Painter::mesh_textured`]: `mesh_texture` and `mesh_sampler` are then in scope
+    /// ([`MATERIAL_TEXTURE_WGSL`]). `mesh_ex` draws it with a white texture.
+    pub textured: bool,
+    /// How far its own `vs_main` moves a vertex at most from where `mesh_vertex` puts it, in
+    /// world units. Along the light does not count while it draws shadow maps. With it, a
+    /// shadow area of the directional light skips the instances it doesn't need; `None`, the
+    /// default, draws them into every area. Not needed without an own `vs_main`.
+    pub vertex_reach: Option<f32>,
 }
 
 impl<'a> MaterialDesc<'a> {
@@ -65,6 +82,8 @@ impl<'a> MaterialDesc<'a> {
             wgsl,
             blend: MaterialBlend::Opaque,
             casts_shadows: true,
+            textured: false,
+            vertex_reach: None,
         }
     }
 
@@ -78,6 +97,18 @@ impl<'a> MaterialDesc<'a> {
 
     pub fn with_casts_shadows(mut self, casts: bool) -> Self {
         self.casts_shadows = casts;
+        self
+    }
+
+    /// Sample a texture in the fragment stage; see [`Self::textured`].
+    pub fn with_texture(mut self) -> Self {
+        self.textured = true;
+        self
+    }
+
+    /// Bound how far the vertex stage moves a vertex; see [`Self::vertex_reach`].
+    pub fn with_vertex_reach(mut self, reach: f32) -> Self {
+        self.vertex_reach = Some(reach);
         self
     }
 }
@@ -101,6 +132,8 @@ pub(crate) struct MeshBinds<'a> {
 pub(crate) struct ShadowBinds<'a> {
     /// The maps to draw, with their cameras.
     pub passes: &'a [crate::shadow::ShadowPass],
+    /// What the first passes draw: the directional light's areas.
+    pub areas: &'a [ShadowArea],
     /// Group 1: the scene uniform only, as the maps are being drawn.
     pub scene: &'a wgpu::BindGroup,
     /// The camera position, for sorting transparent instances.
@@ -115,6 +148,8 @@ pub(crate) struct PipelineSetup<'a> {
     pub scene_bgl: &'a wgpu::BindGroupLayout,
     /// The scene group of the shadow passes: the uniform only, as the maps are being drawn.
     pub scene_uniform_bgl: &'a wgpu::BindGroupLayout,
+    /// Group 2 of textured materials: the texture registry's texture and sampler.
+    pub texture_bgl: &'a wgpu::BindGroupLayout,
     pub sample_count: u32,
     pub depth_format: Option<wgpu::TextureFormat>,
     /// Depth test for reversed Z (`Greater`) instead of standard Z (`Less`).
@@ -124,6 +159,10 @@ pub(crate) struct PipelineSetup<'a> {
 /// One material's pipelines.
 struct Material {
     blend: MaterialBlend,
+    /// Its colour pipelines bind a texture at group 2.
+    textured: bool,
+    /// How far its vertex stage moves a vertex at most; `None` if that is unknown.
+    vertex_reach: Option<f32>,
     /// One per colour format.
     pipelines: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     /// Depth-only, into the shadow maps, when it casts shadows.
@@ -133,19 +172,27 @@ struct Material {
 impl Material {
     fn new(device: &wgpu::Device, setup: &PipelineSetup<'_>, desc: &MaterialDesc<'_>) -> Self {
         let mut source = String::from(MATERIAL_WGSL);
+        if desc.textured {
+            source.push_str(MATERIAL_TEXTURE_WGSL);
+        }
         source.push_str(desc.wgsl);
         // shortcut: a text search, so a `vs_main` in a comment counts; parse with naga if
         // that ever bites.
-        if !desc.wgsl.contains("fn vs_main") {
+        let has_own_vertices = desc.wgsl.contains("fn vs_main");
+        if !has_own_vertices {
             source.push_str(include_str!("mesh_vs_main.wgsl"));
         }
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(desc.label),
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
+        let mut groups = vec![Some(setup.camera_bgl), Some(setup.scene_bgl)];
+        if desc.textured {
+            groups.push(Some(setup.texture_bgl));
+        }
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(desc.label),
-            bind_group_layouts: &[Some(setup.camera_bgl), Some(setup.scene_bgl)],
+            bind_group_layouts: &groups,
             immediate_size: 0,
         });
         let vertex = wgpu::VertexState {
@@ -220,6 +267,12 @@ impl Material {
         });
         Self {
             blend: desc.blend,
+            textured: desc.textured,
+            vertex_reach: if has_own_vertices {
+                desc.vertex_reach
+            } else {
+                Some(0.0)
+            },
             pipelines: setup.formats.iter().map(|&f| (f, pipeline(f))).collect(),
             shadow,
         }
@@ -250,7 +303,74 @@ impl Material {
 }
 
 /// One queued mesh instance.
-type Draw = (MaterialId, MeshId, MeshInstance);
+pub(crate) struct Draw {
+    pub material: MaterialId,
+    pub mesh: MeshId,
+    /// What a textured material samples; `None` for white. Ignored by the others.
+    pub texture: Option<TextureId>,
+    pub instance: MeshInstance,
+}
+
+impl Draw {
+    /// Draws with the same key share pipeline, texture and buffers, so they form one call.
+    fn key(&self) -> (MaterialId, Option<u32>, MeshId) {
+        (self.material, self.texture.map(|t| t.0), self.mesh)
+    }
+}
+
+/// Instances next to each other in the instance buffer that share a [`Draw::key`].
+struct Run {
+    key: (MaterialId, Option<u32>, MeshId),
+    texture: Option<TextureId>,
+    instances: Range<u32>,
+}
+
+/// Append the instances of `draws` to `flat`, and return the runs they form there.
+fn collect_runs<'a>(
+    draws: impl Iterator<Item = &'a Draw>,
+    flat: &mut Vec<MeshInstance>,
+) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    for draw in draws {
+        let at = flat.len() as u32;
+        flat.push(draw.instance);
+        match runs.last_mut() {
+            Some(run) if run.key == draw.key() => run.instances.end = at + 1,
+            _ => runs.push(Run {
+                key: draw.key(),
+                texture: draw.texture,
+                instances: at..at + 1,
+            }),
+        }
+    }
+    runs
+}
+
+/// Append the instances of `runs` that have `bit` set in `areas`, one entry for each of them, to
+/// `flat` once more, and return the runs they form there.
+fn runs_of_area(runs: &[Run], areas: &[u8], bit: u8, flat: &mut Vec<MeshInstance>) -> Vec<Run> {
+    let mut picked = Vec::new();
+    for run in runs {
+        let start = flat.len() as u32;
+        for i in run.instances.clone().map(|i| i as usize) {
+            if areas[i] & bit != 0 {
+                flat.push(flat[i]);
+            }
+        }
+        let instances = start..flat.len() as u32;
+        if !instances.is_empty() {
+            picked.push(Run { instances, ..*run });
+        }
+    }
+    picked
+}
+
+/// The meshes and textures queued draws name.
+#[derive(Copy, Clone)]
+pub(crate) struct Registries<'a> {
+    pub meshes: &'a MeshRegistry,
+    pub textures: &'a TextureRegistry,
+}
 
 pub(crate) struct MeshBatcher {
     materials: Vec<Material>,
@@ -262,9 +382,13 @@ pub(crate) struct MeshBatcher {
     solid: Vec<Draw>,
     /// Transparent instances; sorted back to front on upload. In `instance_vb` after `solid`.
     transparent: Vec<Draw>,
-    /// Scratch for the flattened `solid` then `transparent` instances on upload, kept to
-    /// reuse its allocation across frames.
+    /// Scratch for the flattened `solid` then `transparent` instances on upload, then those of
+    /// each shadow area, kept to reuse its allocation across frames.
     flat: Vec<MeshInstance>,
+    /// `solid` then `transparent` in `instance_vb`.
+    runs: Vec<Run>,
+    /// What each shadow area of the directional light draws of them, in `instance_vb` as well.
+    area_runs: Vec<Vec<Run>>,
 }
 
 impl MeshBatcher {
@@ -285,6 +409,8 @@ impl MeshBatcher {
             solid: Vec::new(),
             transparent: Vec::new(),
             flat: Vec::new(),
+            runs: Vec::new(),
+            area_runs: Vec::new(),
         }
     }
 
@@ -298,9 +424,9 @@ impl MeshBatcher {
         MaterialId(self.materials.len() as u32 - 1)
     }
 
-    pub fn push(&mut self, material: MaterialId, id: MeshId, instance: MeshInstance) {
-        let Some(m) = self.materials.get(material.0 as usize) else {
-            log::warn!("unknown {material:?}; mesh skipped");
+    pub fn push(&mut self, draw: Draw) {
+        let Some(m) = self.materials.get(draw.material.0 as usize) else {
+            log::warn!("unknown {:?}; mesh skipped", draw.material);
             return;
         };
         let queue = if m.blend == MaterialBlend::Transparent {
@@ -308,29 +434,47 @@ impl MeshBatcher {
         } else {
             &mut self.solid
         };
-        queue.push((material, id, instance));
+        queue.push(draw);
         self.uploaded = false;
     }
 
     /// Sort the queued instances and upload them, once per flush: the shadow passes and the
-    /// scene pass read the same buffer.
-    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, eye: [f32; 3]) {
+    /// scene pass read the same buffer. `areas` are the directional light's, if shadows are
+    /// drawn in this flush.
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        eye: [f32; 3],
+        meshes: &MeshRegistry,
+        areas: &[ShadowArea],
+    ) {
         if self.uploaded {
             return;
         }
         self.uploaded = true;
-        // Group by material and mesh so pipelines and buffers bind once per group.
-        self.solid.sort_by_key(|(m, id, _)| (*m, *id));
+        // Group by material, texture and mesh so each binds once per group.
+        self.solid.sort_by_key(Draw::key);
         // Farthest first, by the distance of the instance's origin.
         let distance = |i: &MeshInstance| {
             let [x, y, z, _] = i.model[3];
             (x - eye[0]).powi(2) + (y - eye[1]).powi(2) + (z - eye[2]).powi(2)
         };
         self.transparent
-            .sort_by(|a, b| distance(&b.2).total_cmp(&distance(&a.2)));
-        let total = self.solid.len() + self.transparent.len();
-        if total > self.capacity {
-            self.capacity = total.next_power_of_two();
+            .sort_by(|a, b| distance(&b.instance).total_cmp(&distance(&a.instance)));
+        self.flat.clear();
+        self.runs = collect_runs(self.solid.iter().chain(&self.transparent), &mut self.flat);
+        let needed = self.areas_to_draw(meshes, areas);
+        self.area_runs = (0..areas.len())
+            .map(|i| {
+                let before = self.flat.len();
+                let runs = runs_of_area(&self.runs, &needed, 1 << i, &mut self.flat);
+                log::trace!("shadow area {i}: {} instances", self.flat.len() - before);
+                runs
+            })
+            .collect();
+        if self.flat.len() > self.capacity {
+            self.capacity = self.flat.len().next_power_of_two();
             self.instance_vb = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("mesh.instances"),
                 size: (self.capacity * size_of::<MeshInstance>()) as u64,
@@ -338,49 +482,66 @@ impl MeshBatcher {
                 mapped_at_creation: false,
             });
         }
-        self.flat.clear();
-        self.flat.extend(
-            self.solid
-                .iter()
-                .chain(&self.transparent)
-                .map(|(_, _, i)| *i),
-        );
         queue.write_buffer(&self.instance_vb, 0, bytemuck::cast_slice(&self.flat));
     }
 
-    /// Draw `draws` (whose instances start at `first` in the buffer) into `pass`, with each
-    /// material's pipeline for `stage`.
+    /// Which of `areas` have to draw each of the queued instances, see
+    /// [`casters::areas_to_draw`].
+    fn areas_to_draw(&self, meshes: &MeshRegistry, areas: &[ShadowArea]) -> Vec<u8> {
+        if areas.is_empty() {
+            return Vec::new();
+        }
+        let mut needed = Vec::with_capacity(self.flat.len());
+        for run in &self.runs {
+            let (material, _, id) = run.key;
+            let material = &self.materials[material.0 as usize];
+            let instances = &self.flat[run.instances.start as usize..run.instances.end as usize];
+            let mesh = meshes.map.get(&id).filter(|_| material.shadow.is_some());
+            needed.extend(instances.iter().map(|instance| {
+                let (Some(mesh), Some(reach)) = (mesh, material.vertex_reach) else {
+                    return if mesh.is_some() { u8::MAX } else { 0 };
+                };
+                casters::areas_to_draw(areas, &instance.model, &mesh.bounds, reach)
+            }));
+        }
+        needed
+    }
+
+    /// Draw `runs` into `pass`, with each material's pipeline for `stage`.
     fn record(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        registry: &MeshRegistry,
-        draws: &[Draw],
-        first: usize,
+        registries: Registries<'_>,
+        runs: &[Run],
         stage: Stage,
     ) {
         pass.set_vertex_buffer(1, self.instance_vb.slice(..));
         let mut bound = None;
-        let mut i = 0;
-        while i < draws.len() {
-            let (material, id, _) = draws[i];
-            let start = i;
-            while i < draws.len() && draws[i].0 == material && draws[i].1 == id {
-                i += 1;
-            }
-            let Some(p) = self.materials[material.0 as usize].pipeline(stage) else {
+        let mut bound_texture = None;
+        for run in runs {
+            let (material, _, id) = run.key;
+            let m = &self.materials[material.0 as usize];
+            let Some(p) = m.pipeline(stage) else {
                 continue;
             };
             if bound != Some(material) {
                 pass.set_pipeline(p);
                 bound = Some(material);
             }
-            let Some(mesh) = registry.map.get(&id) else {
+            // Shadow pipelines have no fragment stage, so no texture group either.
+            if m.textured && matches!(stage, Stage::Colour(_)) {
+                let texture = run.texture.unwrap_or(registries.textures.white());
+                if bound_texture != Some(texture) {
+                    pass.set_bind_group(2, registries.textures.bind_group(texture), &[]);
+                    bound_texture = Some(texture);
+                }
+            }
+            let Some(mesh) = registries.meshes.map.get(&id) else {
                 continue;
             };
             pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
             pass.set_index_buffer(mesh.index_buf.slice(..), mesh.index_format);
-            let instances = (first + start) as u32..(first + i) as u32;
-            pass.draw_indexed(0..mesh.index_count, 0, instances);
+            pass.draw_indexed(0..mesh.index_count, 0, run.instances.clone());
         }
     }
 
@@ -390,16 +551,21 @@ impl MeshBatcher {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        registry: &MeshRegistry,
+        registries: Registries<'_>,
         encoder: &mut wgpu::CommandEncoder,
         binds: ShadowBinds<'_>,
     ) {
-        let ShadowBinds { passes, scene, eye } = binds;
+        let ShadowBinds {
+            passes,
+            areas,
+            scene,
+            eye,
+        } = binds;
         if self.is_empty() || passes.is_empty() {
             return;
         }
-        self.upload(device, queue, eye);
-        for target in passes {
+        self.upload(device, queue, eye, registries.meshes, areas);
+        for (i, target) in passes.iter().enumerate() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("shadow.pass"),
                 color_attachments: &[],
@@ -417,9 +583,9 @@ impl MeshBatcher {
             });
             pass.set_bind_group(0, &target.camera, &[]);
             pass.set_bind_group(1, scene, &[]);
-            self.record(&mut pass, registry, &self.solid, 0, Stage::Shadow);
-            let first = self.solid.len();
-            self.record(&mut pass, registry, &self.transparent, first, Stage::Shadow);
+            // A point light's cube draws everything, whatever its materials say.
+            let runs = self.area_runs.get(i).unwrap_or(&self.runs);
+            self.record(&mut pass, registries, runs, Stage::Shadow);
         }
     }
 
@@ -427,7 +593,7 @@ impl MeshBatcher {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        registry: &MeshRegistry,
+        registries: Registries<'_>,
         encoder: &mut wgpu::CommandEncoder,
         targets: &Targets<'_>,
         binds: MeshBinds<'_>,
@@ -435,7 +601,7 @@ impl MeshBatcher {
         if self.is_empty() {
             return;
         }
-        self.upload(device, queue, binds.eye);
+        self.upload(device, queue, binds.eye, registries.meshes, &[]);
         let stage = Stage::Colour(binds.format);
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -448,9 +614,7 @@ impl MeshBatcher {
         });
         pass.set_bind_group(0, binds.camera, &[]);
         pass.set_bind_group(1, binds.scene, &[]);
-        self.record(&mut pass, registry, &self.solid, 0, stage);
-        let first = self.solid.len();
-        self.record(&mut pass, registry, &self.transparent, first, stage);
+        self.record(&mut pass, registries, &self.runs, stage);
     }
 
     pub fn clear(&mut self) {

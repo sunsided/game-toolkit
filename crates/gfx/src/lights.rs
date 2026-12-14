@@ -4,14 +4,19 @@
 use bytemuck::{Pod, Zeroable};
 
 use crate::camera3d::{Camera, Camera3D};
+use crate::casters::ShadowArea;
 use crate::color::Color;
-use crate::transform::{Mat4, mul, scale};
+use crate::transform::{Mat4, identity, mul, scale};
 
 /// How many [`PointLight`]s the scene uniform holds; extra ones are ignored.
 pub const MAX_POINT_LIGHTS: usize = 8;
 
 /// How many point lights cast shadows: the first ones with [`PointLight::shadow`] set.
 pub const MAX_POINT_SHADOWS: usize = 2;
+
+/// How many areas the [`DirectionalLight`] casts shadows in: [`DirectionalLight::shadow`] and
+/// the first ones of [`Graphics::outer_shadows`](crate::Graphics::outer_shadows).
+pub const MAX_DIRECTIONAL_SHADOWS: usize = 4;
 
 /// WGSL for your own shaders: the `scene` uniform at `@group(1) @binding(0)` (bind
 /// `Graphics::scene_bind_group` there) and `scene_light(world, normal)`, the light arriving at a
@@ -33,7 +38,9 @@ pub struct DirectionalLight {
 
 /// The region a [`DirectionalLight`] casts shadows in: a ball around a point, usually the
 /// part of the level around the player. The shadow map's resolution is spread over it, so a
-/// smaller ball gives sharper shadows.
+/// smaller ball gives sharper shadows; larger ones around it go into
+/// [`Graphics::outer_shadows`](crate::Graphics::outer_shadows). The map moves in steps of its
+/// texels, so shadows do not crawl while `center` moves and `radius` stays.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct DirectionalShadow {
     /// Centre of the shadowed region.
@@ -158,15 +165,22 @@ pub(crate) struct SceneUniform {
     height_fog: [f32; 4],
     /// x: number of point lights.
     counts: [u32; 4],
-    /// World to the directional shadow map's clip space.
+    /// World to the first directional shadow map's clip space.
     dir_shadow: Mat4,
-    /// x: 1 when the directional light casts shadows; y: normal offset in world units.
+    /// x: number of directional shadow areas; y: normal offset of the first in world units;
+    /// z: [`DIR_SHADOW_BLEND`].
     dir_shadow_params: [f32; 4],
     points: [PointGpu; MAX_POINT_LIGHTS],
+    /// World to the clip space of the outer areas' maps.
+    outer_shadows: [Mat4; MAX_DIRECTIONAL_SHADOWS - 1],
+    /// Normal offsets of the outer areas in world units.
+    outer_shadow_offsets: [f32; 4],
 }
 
-/// Edge length of the directional shadow map, in texels.
+/// Edge length of each directional shadow map, in texels.
 pub(crate) const DIR_SHADOW_SIZE: u32 = 2048;
+/// Share of an area's radius, at its edge, over which the next area takes over.
+pub(crate) const DIR_SHADOW_BLEND: f32 = 0.125;
 /// Edge length of each face of a point light's shadow cube, in texels.
 pub(crate) const CUBE_SHADOW_SIZE: u32 = 512;
 
@@ -183,15 +197,19 @@ const CUBE_FACES: [([f32; 3], [f32; 3]); 6] = [
 /// The views the shadow maps are rendered from this frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ShadowViews {
-    /// The directional light's view-projection.
-    pub directional: Option<Mat4>,
+    /// The directional light's areas, in the order the shader tries them.
+    pub directional: Vec<ShadowArea>,
     /// Each shadowed point light's six cube-face view-projections.
     pub cubes: Vec<[Mat4; 6]>,
 }
 
-/// The directional shadow map's view-projection: looking along `-direction` at the ball.
-fn directional_view(direction: [f32; 3], shadow: DirectionalShadow) -> Mat4 {
-    let r = shadow.radius.max(1e-3);
+/// The directional shadow map's view-projection: looking along `-direction` (unit length) at
+/// the ball, from `toward` before its centre to `away` behind it.
+fn directional_view(
+    direction: [f32; 3],
+    shadow: DirectionalShadow,
+    [toward, away]: [f32; 2],
+) -> Mat4 {
     let [cx, cy, cz] = shadow.center;
     let [dx, dy, dz] = direction;
     // Any up vector that isn't parallel to the view.
@@ -201,16 +219,43 @@ fn directional_view(direction: [f32; 3], shadow: DirectionalShadow) -> Mat4 {
         [0.0, 1.0, 0.0]
     };
     let camera = Camera3D {
-        eye: [cx + dx * r, cy + dy * r, cz + dz * r],
+        eye: [cx + dx * toward, cy + dy * toward, cz + dz * toward],
         target: shadow.center,
         up,
-        ortho_height: Some(2.0 * r),
+        ortho_height: Some(2.0 * shadow.radius),
         aspect: 1.0,
         near: 0.0,
-        far: 2.0 * r,
+        far: toward + away,
         ..Camera3D::new(1.0)
     };
-    camera.view_proj()
+    let mut view = camera.view_proj();
+    // The world's origin falls onto the corner of a texel, and with it everything that stands
+    // still keeps its place among the texels wherever the ball goes.
+    let texel = 2.0 / DIR_SHADOW_SIZE as f32;
+    for shift in &mut view[3][..2] {
+        *shift = (*shift / texel).round() * texel;
+    }
+    view
+}
+
+/// The maps of `shadows` for light from `direction` (unit length). All of them are as deep as
+/// all balls together: what casts a shadow into a small ball may stand outside it.
+fn directional_areas(direction: [f32; 3], shadows: &[DirectionalShadow]) -> Vec<ShadowArea> {
+    let along = |p: [f32; 3]| p[0] * direction[0] + p[1] * direction[1] + p[2] * direction[2];
+    let area = |shadow: &DirectionalShadow| {
+        let furthest = |sign: f32| {
+            shadows
+                .iter()
+                .map(|s| (along(s.center) - along(shadow.center)) * sign + s.radius)
+                .fold(shadow.radius, f32::max)
+        };
+        let range = [furthest(1.0), furthest(-1.0)];
+        ShadowArea {
+            view_proj: directional_view(direction, *shadow, range),
+            radius: shadow.radius,
+        }
+    };
+    shadows.iter().map(area).collect()
 }
 
 /// The view-projection of cube face `face` around a light at `pos`. Cube maps are
@@ -237,12 +282,20 @@ fn cube_planes(light: &PointLight, shadow: PointShadow) -> (f32, f32) {
 }
 
 impl ShadowViews {
-    pub(crate) fn new(lights: &Lights) -> Self {
+    /// The views for `lights`, with the `outer` areas around that of the directional light.
+    pub(crate) fn new(lights: &Lights, outer: &[DirectionalShadow]) -> Self {
         let directional = lights.directional.and_then(|d| {
             let [x, y, z] = d.direction;
             let len = (x * x + y * y + z * z).sqrt().max(1e-6);
-            d.shadow
-                .map(|s| directional_view([x / len, y / len, z / len], s))
+            let shadows: Vec<_> = std::iter::once(d.shadow?)
+                .chain(outer.iter().copied())
+                .take(MAX_DIRECTIONAL_SHADOWS)
+                .map(|s| DirectionalShadow {
+                    radius: s.radius.max(1e-3),
+                    ..s
+                })
+                .collect();
+            Some(directional_areas([x / len, y / len, z / len], &shadows))
         });
         let cubes = shadowed_points(lights)
             .map(|(p, s)| {
@@ -250,7 +303,10 @@ impl ShadowViews {
                 std::array::from_fn(|face| cube_face_view(p.position, face, near, far))
             })
             .collect();
-        Self { directional, cubes }
+        Self {
+            directional: directional.unwrap_or_default(),
+            cubes,
+        }
     }
 }
 
@@ -274,10 +330,10 @@ impl SceneUniform {
     /// The uniform for `lights` seen from `eye`, computing the shadow views itself. Use
     /// [`Self::with_shadows`] when the caller already has them.
     pub(crate) fn new(lights: &Lights, eye: [f32; 3], time: f32) -> Self {
-        Self::with_shadows(lights, &ShadowViews::new(lights), eye, time)
+        Self::with_shadows(lights, &ShadowViews::new(lights, &[]), eye, time)
     }
 
-    /// The uniform for `lights` seen from `eye`, taking the directional shadow matrix from
+    /// The uniform for `lights` seen from `eye`, taking the directional shadow matrices from
     /// `shadows` (built from the same `lights`) so a frame builds [`ShadowViews`] only once.
     pub(crate) fn with_shadows(
         lights: &Lights,
@@ -322,12 +378,14 @@ impl SceneUniform {
                 cube += 1;
             }
         }
-        let dir_shadow = shadows.directional;
+        let areas = &shadows.directional;
+        let view = |i: usize| areas.get(i).map_or_else(identity, |area| area.view_proj);
         // About one and a half shadow texels, against acne on surfaces facing the light.
-        let dir_offset = lights
-            .directional
-            .and_then(|d| d.shadow)
-            .map_or(0.0, |s| 3.0 * s.radius / DIR_SHADOW_SIZE as f32);
+        let offset = |i: usize| {
+            areas
+                .get(i)
+                .map_or(0.0, |area| 3.0 * area.radius / DIR_SHADOW_SIZE as f32)
+        };
         Self {
             eye_time: [eye[0], eye[1], eye[2], time],
             ambient: linear(lights.ambient, lights.ambient_intensity),
@@ -336,14 +394,11 @@ impl SceneUniform {
             fog,
             height_fog,
             counts: [lights.points.len().min(MAX_POINT_LIGHTS) as u32, 0, 0, 0],
-            dir_shadow: dir_shadow.unwrap_or(crate::transform::identity()),
-            dir_shadow_params: [
-                f32::from(u8::from(dir_shadow.is_some())),
-                dir_offset,
-                0.0,
-                0.0,
-            ],
+            dir_shadow: view(0),
+            dir_shadow_params: [areas.len() as f32, offset(0), DIR_SHADOW_BLEND, 0.0],
             points,
+            outer_shadows: std::array::from_fn(|i| view(i + 1)),
+            outer_shadow_offsets: std::array::from_fn(|i| offset(i + 1)),
         }
     }
 }
@@ -354,9 +409,13 @@ mod tests {
 
     #[test]
     fn uniform_matches_the_wgsl_struct_size() {
-        // 7 vec4s, a mat4, a vec4, then 8 point lights of 3 vec4s: std140-compatible
-        // without padding.
-        assert_eq!(size_of::<SceneUniform>(), (12 + 3 * MAX_POINT_LIGHTS) * 16);
+        // 7 vec4s, a mat4, a vec4, 8 point lights of 3 vec4s, then a mat4 per outer area and a
+        // vec4: std140-compatible without padding.
+        let outer = 4 * (MAX_DIRECTIONAL_SHADOWS - 1) + 1;
+        assert_eq!(
+            size_of::<SceneUniform>(),
+            (12 + 3 * MAX_POINT_LIGHTS + outer) * 16
+        );
     }
 
     #[test]
@@ -388,7 +447,10 @@ mod tests {
         // Only the first lights with a shadow get a cube.
         assert_eq!(u.points[1].shadow[0], 1.0);
         assert_eq!(u.points[2].shadow[0], -1.0);
-        assert_eq!(ShadowViews::new(&lights).cubes.len(), MAX_POINT_SHADOWS);
+        assert_eq!(
+            ShadowViews::new(&lights, &[]).cubes.len(),
+            MAX_POINT_SHADOWS
+        );
     }
 
     /// Apply `m` to the point `p`, with the perspective divide.
@@ -423,7 +485,7 @@ mod tests {
             center: [5.0, 0.0, -2.0],
             radius: 4.0,
         };
-        let m = directional_view([0.0, 1.0, 0.0], shadow);
+        let m = directional_view([0.0, 1.0, 0.0], shadow, [4.0, 4.0]);
         // The centre lands in the middle; the near (towards the light) and far ends of the
         // ball at the depth range's ends.
         let [x, y, z] = project(&m, [5.0, 0.0, -2.0]);
@@ -432,5 +494,61 @@ mod tests {
         assert!(project(&m, [5.0, -3.9, -2.0])[2] > 0.95);
         // Sideways to the edge of the ball: the edge of the map.
         assert!((project(&m, [9.0, 0.0, -2.0])[0].abs() - 1.0).abs() < 1e-4);
+    }
+    /// The sun in the tests below: neither straight above nor along an axis.
+    const SUN: [f32; 3] = [0.48, 0.6, 0.64];
+
+    #[test]
+    fn what_stands_still_keeps_its_place_among_the_texels() {
+        let texel = |center: [f32; 3]| {
+            let area = DirectionalShadow {
+                center,
+                radius: 30.0,
+            };
+            let m = directional_areas(SUN, &[area])[0].view_proj;
+            let [x, y, _] = project(&m, [3.0, 1.0, -2.0]);
+            [x, y].map(|c| (c + 1.0) * 0.5 * DIR_SHADOW_SIZE as f32)
+        };
+        let before = texel([0.0; 3]);
+        for step in 1..50 {
+            let t = step as f32;
+            let after = texel([0.031 * t, 0.002 * t, -0.017 * t]);
+            for (a, b) in before.iter().zip(after) {
+                let moved = b - a;
+                assert!((moved - moved.round()).abs() < 1e-2, "{moved} texels");
+            }
+        }
+    }
+
+    #[test]
+    fn small_areas_reach_as_far_towards_the_light_as_large_ones() {
+        let area = |radius| DirectionalShadow {
+            center: [0.0, 0.0, 0.0],
+            radius,
+        };
+        let areas = directional_areas(SUN, &[area(5.0), area(80.0)]);
+        // A roof far outside the small ball, right between its centre and the sun.
+        let roof = SUN.map(|c| c * 70.0);
+        let [x, y, z] = project(&areas[0].view_proj, roof);
+        assert!(x.abs() < 1e-3 && y.abs() < 1e-3 && (0.0..0.5).contains(&z));
+        // Depth means the same in all of them.
+        assert!((project(&areas[1].view_proj, roof)[2] - z).abs() < 1e-5);
+    }
+
+    #[test]
+    fn extra_areas_are_dropped() {
+        let area = DirectionalShadow {
+            center: [0.0; 3],
+            radius: 1.0,
+        };
+        let mut lights = Lights::default();
+        let outer = [area; MAX_DIRECTIONAL_SHADOWS + 2];
+        // Without the first one there are none.
+        assert!(ShadowViews::new(&lights, &outer).directional.is_empty());
+        lights.directional.as_mut().unwrap().shadow = Some(area);
+        let views = ShadowViews::new(&lights, &outer);
+        assert_eq!(views.directional.len(), MAX_DIRECTIONAL_SHADOWS);
+        let u = SceneUniform::with_shadows(&lights, &views, [0.0; 3], 0.0);
+        assert_eq!(u.dir_shadow_params[0], MAX_DIRECTIONAL_SHADOWS as f32);
     }
 }

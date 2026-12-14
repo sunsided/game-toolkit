@@ -5,6 +5,11 @@
 //! 2. call [`Ui::on_window_event`] from `Game::event` (you need to forward the raw winit event;
 //!    use `raw_event_passthrough` or pull the event from `GameEvent` in your own routing),
 //! 3. call [`Ui::run`] inside `Game::render`, passing a closure that builds the UI.
+//!
+//! Natively, screen readers can read and operate the widgets (through
+//! [AccessKit](https://accesskit.dev)) of the first `Ui` of the window. Widgets you paint
+//! yourself have to report what they are with `Response::widget_info`. In the browser nothing is
+//! announced: AccessKit has no web backend, so the page only shows a canvas.
 
 #![forbid(unsafe_code)]
 
@@ -22,6 +27,9 @@ pub struct Ui {
     state: State,
     renderer: Renderer,
     window: Arc<Window>,
+    /// What screen readers ask of the window; `None` if another `Ui` has the window's adapter.
+    #[cfg(not(target_arch = "wasm32"))]
+    accesskit_events: Option<std::sync::mpsc::Receiver<egui_winit::accesskit_winit::WindowEvent>>,
 }
 
 impl Ui {
@@ -30,7 +38,13 @@ impl Ui {
         let ctx = egui::Context::default();
         let viewport_id = ctx.viewport_id();
         let scale = Some(window.scale_factor() as f32);
-        let state = State::new(ctx.clone(), viewport_id, window.as_ref(), scale, None, None);
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut state = State::new(ctx.clone(), viewport_id, window.as_ref(), scale, None, None);
+        #[cfg(not(target_arch = "wasm32"))]
+        let accesskit_events = gfx.take_accesskit().map(|accesskit| {
+            state.accesskit = Some(accesskit.adapter);
+            accesskit.events
+        });
         let renderer = Renderer::new(
             gfx.device(),
             // egui outputs gamma-space colours; an sRGB target would encode them twice.
@@ -42,7 +56,25 @@ impl Ui {
             state,
             renderer,
             window,
+            #[cfg(not(target_arch = "wasm32"))]
+            accesskit_events,
         })
+    }
+
+    /// Serve what screen readers asked for since the last frame. egui describes its widgets only
+    /// while one is listening.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn answer_screen_reader(&mut self) {
+        use egui_winit::accesskit_winit::WindowEvent;
+        for event in self.accesskit_events.iter().flat_map(|e| e.try_iter()) {
+            match event {
+                WindowEvent::InitialTreeRequested => self.ctx.enable_accesskit(),
+                WindowEvent::ActionRequested(request) => {
+                    self.state.on_accesskit_action_request(request);
+                }
+                WindowEvent::AccessibilityDeactivated => self.ctx.disable_accesskit(),
+            }
+        }
     }
 
     /// Forward a raw winit `WindowEvent` to egui-winit. Call this from your `Game::event`
@@ -65,6 +97,8 @@ impl Ui {
         // Make sure prior 2D layers were submitted.
         gfx.flush_pending(frame);
 
+        #[cfg(not(target_arch = "wasm32"))]
+        self.answer_screen_reader();
         let raw_input = self.state.take_egui_input(&self.window);
         // `run_pass` (not `run_ui`): our public API hands users the `Context` so they can open
         // windows / panels rather than editing a single root `Ui`.

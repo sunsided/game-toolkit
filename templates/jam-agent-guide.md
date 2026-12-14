@@ -242,6 +242,8 @@ Atlas sprites with a layer or mirroring: `p.draw_sprite(..).region(..)` above, o
 ```rust
 ctx.input.key_pressed(Key::Space)   // also key_held / key_released
 ctx.input.mouse_pressed(MouseButton::Left) // mouse_held / mouse_released / mouse_pos() / mouse_delta() / scroll()
+ctx.capture_mouse(true)?             // first-person look: hide and lock the cursor (web: on a click)
+ctx.input.mouse_motion()             // raw movement this frame, also while the cursor is locked
 ctx.input.any_pressed()             // "press any key": any non-modifier key, mouse/pad button or touch
 // also any_key_pressed / any_mouse_pressed / keys_pressed() (iterator) / pad.any_button_pressed()
 for t in ctx.input.touches_started() { /* t.id(), t.pos() */ } // touches() / touch(id) / touches_ended()
@@ -424,13 +426,21 @@ mesh_vertex(in);` (wind: time is `scene.eye_time.w`). `scene_light`, `scene_fog`
 `AlphaToCoverage` (cut-outs with smooth MSAA edges; needs `msaa_samples` > 1, else `discard`)
 and `Transparent` (drawn after the rest, farthest first, without depth writes). Only opaque
 materials cast shadows by default (`.with_casts_shadows(..)`), through their own `vs_main`.
+`MaterialDesc::new(..).with_texture()` adds `mesh_texture` and `mesh_sampler` to the scope;
+`p.mesh_textured(mesh, instance, material, texture)` picks the texture per draw (nearest
+filtering, no mipmaps), and `ctx.gfx.remove_texture(id)` frees one.
 
 Shadows: `shadow: Some(DirectionalShadow { center, radius })` on the directional light
-shadows meshes inside that ball (smaller is sharper; follow the player with `center`), and
+shadows meshes inside that ball (smaller is sharper; follow the player with `center`, and keep
+`radius` constant while it moves, so edges stay still), and
 `shadow: Some(PointShadow::default())` (or `PointShadow { near }`) on up to
 `MAX_POINT_SHADOWS` (2) point lights shadows within their `range`. Every mesh drawn with
 `p.mesh` casts and receives; meshes of the frame's first painter that draws any cast, later
-ones only receive. `scene_light` in your own shaders includes them.
+ones only receive. `scene_light` in your own shaders includes them. For crisp shadows nearby and
+complete ones far away, add larger areas around the first (cascades), smallest first, up to
+`MAX_DIRECTIONAL_SHADOWS` (4) in all: `ctx.gfx.outer_shadows = vec![DirectionalShadow { center,
+radius: 60.0 }]`. Each is another pass; give materials with their own `vs_main`
+`.with_vertex_reach(metres)`, the most it moves a vertex, so areas can skip what they don't need.
 
 HDR: `AppConfig::hdr: true` draws meshes into a floating-point target, so lights may be
 brighter than white (`intensity` above 1), then blooms the bright parts and tonemaps it (ACES)
