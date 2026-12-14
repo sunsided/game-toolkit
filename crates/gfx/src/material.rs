@@ -346,6 +346,25 @@ fn collect_runs<'a>(
     runs
 }
 
+/// Append the instances of `runs` that have `bit` set in `areas`, one entry for each of them, to
+/// `flat` once more, and return the runs they form there.
+fn runs_of_area(runs: &[Run], areas: &[u8], bit: u8, flat: &mut Vec<MeshInstance>) -> Vec<Run> {
+    let mut picked = Vec::new();
+    for run in runs {
+        let start = flat.len() as u32;
+        for i in run.instances.clone().map(|i| i as usize) {
+            if areas[i] & bit != 0 {
+                flat.push(flat[i]);
+            }
+        }
+        let instances = start..flat.len() as u32;
+        if !instances.is_empty() {
+            picked.push(Run { instances, ..*run });
+        }
+    }
+    picked
+}
+
 /// The meshes and textures queued draws name.
 #[derive(Copy, Clone)]
 pub(crate) struct Registries<'a> {
@@ -444,17 +463,16 @@ impl MeshBatcher {
         self.transparent
             .sort_by(|a, b| distance(&b.instance).total_cmp(&distance(&a.instance)));
         self.flat.clear();
-        let mut flat = std::mem::take(&mut self.flat);
-        self.runs = collect_runs(self.solid.iter().chain(&self.transparent), &mut flat);
-        self.area_runs = (1..=areas.len())
-            .map(|n| {
-                let before = flat.len();
-                let runs = collect_runs(self.casters(meshes, &areas[..n]), &mut flat);
-                log::trace!("shadow area {}: {} instances", n - 1, flat.len() - before);
+        self.runs = collect_runs(self.solid.iter().chain(&self.transparent), &mut self.flat);
+        let needed = self.areas_to_draw(meshes, areas);
+        self.area_runs = (0..areas.len())
+            .map(|i| {
+                let before = self.flat.len();
+                let runs = runs_of_area(&self.runs, &needed, 1 << i, &mut self.flat);
+                log::trace!("shadow area {i}: {} instances", self.flat.len() - before);
                 runs
             })
             .collect();
-        self.flat = flat;
         if self.flat.len() > self.capacity {
             self.capacity = self.flat.len().next_power_of_two();
             self.instance_vb = device.create_buffer(&wgpu::BufferDescriptor {
@@ -467,18 +485,26 @@ impl MeshBatcher {
         queue.write_buffer(&self.instance_vb, 0, bytemuck::cast_slice(&self.flat));
     }
 
-    /// The queued instances that the last of `areas` has to draw.
-    fn casters(&self, meshes: &MeshRegistry, areas: &[ShadowArea]) -> impl Iterator<Item = &Draw> {
-        self.solid.iter().chain(&self.transparent).filter(|draw| {
-            let material = &self.materials[draw.material.0 as usize];
-            let Some(mesh) = meshes.map.get(&draw.mesh) else {
-                return false;
-            };
-            material.shadow.is_some()
-                && material.vertex_reach.is_none_or(|reach| {
-                    casters::is_caster(areas, &draw.instance.model, &mesh.bounds, reach)
-                })
-        })
+    /// Which of `areas` have to draw each of the queued instances, see
+    /// [`casters::areas_to_draw`].
+    fn areas_to_draw(&self, meshes: &MeshRegistry, areas: &[ShadowArea]) -> Vec<u8> {
+        if areas.is_empty() {
+            return Vec::new();
+        }
+        let mut needed = Vec::with_capacity(self.flat.len());
+        for run in &self.runs {
+            let (material, _, id) = run.key;
+            let material = &self.materials[material.0 as usize];
+            let instances = &self.flat[run.instances.start as usize..run.instances.end as usize];
+            let mesh = meshes.map.get(&id).filter(|_| material.shadow.is_some());
+            needed.extend(instances.iter().map(|instance| {
+                let (Some(mesh), Some(reach)) = (mesh, material.vertex_reach) else {
+                    return if mesh.is_some() { u8::MAX } else { 0 };
+                };
+                casters::areas_to_draw(areas, &instance.model, &mesh.bounds, reach)
+            }));
+        }
+        needed
     }
 
     /// Draw `runs` into `pass`, with each material's pipeline for `stage`.
