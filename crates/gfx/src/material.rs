@@ -136,6 +136,8 @@ pub(crate) struct ShadowBinds<'a> {
     pub areas: &'a [ShadowArea],
     /// Group 1: the scene uniform only, as the maps are being drawn.
     pub scene: &'a wgpu::BindGroup,
+    /// Whether the maps hold other casters of this frame already.
+    pub state: crate::shadow::ShadowState,
     /// The camera position, for sorting transparent instances.
     pub eye: [f32; 3],
 }
@@ -248,18 +250,7 @@ impl Material {
                 vertex: vertex.clone(),
                 fragment: None,
                 primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: crate::shadow::SHADOW_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: wgpu::StencilState::default(),
-                    // Pushes casters away from the light, against self-shadowing on lit faces.
-                    bias: wgpu::DepthBiasState {
-                        constant: 2,
-                        slope_scale: 2.0,
-                        clamp: 0.0,
-                    },
-                }),
+                depth_stencil: Some(crate::shadow::depth_stencil()),
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
@@ -546,7 +537,7 @@ impl MeshBatcher {
     }
 
     /// Draw the queued shadow casters into the shadow maps of `binds.passes`, clearing each
-    /// first.
+    /// first unless it holds other casters of this frame.
     pub fn draw_shadows(
         &mut self,
         device: &wgpu::Device,
@@ -559,6 +550,7 @@ impl MeshBatcher {
             passes,
             areas,
             scene,
+            state,
             eye,
         } = binds;
         if self.is_empty() || passes.is_empty() {
@@ -566,21 +558,8 @@ impl MeshBatcher {
         }
         self.upload(device, queue, eye, registries.meshes, areas);
         for (i, target) in passes.iter().enumerate() {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("shadow.pass"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &target.view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                occlusion_query_set: None,
-                timestamp_writes: None,
-                multiview_mask: None,
-            });
+            let load = state.load();
+            let mut pass = crate::shadow::begin_pass(encoder, "shadow.pass", &target.view, load);
             pass.set_bind_group(0, &target.camera, &[]);
             pass.set_bind_group(1, scene, &[]);
             // A point light's cube draws everything, whatever its materials say.

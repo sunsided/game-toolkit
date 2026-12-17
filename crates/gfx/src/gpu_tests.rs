@@ -748,12 +748,25 @@ fn draw_quads_with(
     quads: &[Quad],
     depth: Option<bool>,
 ) -> Vec<u8> {
+    draw_quads_and_cast(device, queue, (lights, outer), eye, quads, depth, None)
+}
+
+/// [`draw_quads_with`], with a strip over `cast` along x (z 0.2) that only casts a shadow.
+fn draw_quads_and_cast(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    (lights, outer): (&crate::Lights, &[crate::DirectionalShadow]),
+    eye: [f32; 3],
+    quads: &[Quad],
+    depth: Option<bool>,
+    cast: Option<[f32; 2]>,
+) -> Vec<u8> {
     use crate::Camera as _;
     use crate::clusters::Clusters;
     use crate::lights::{SceneUniform, ShadowViews};
     use crate::material::{Draw, MeshBatcher, MeshBinds, PipelineSetup, Registries, ShadowBinds};
     use crate::mesh::{MeshInstance, MeshRegistry, MeshVertex};
-    use crate::shadow::ShadowMaps;
+    use crate::shadow::{ShadowMaps, ShadowState};
 
     let size = [8, 8];
     let camera = crate::Camera3D::new(1.0);
@@ -876,10 +889,22 @@ fn draw_quads_with(
         meshes: &registry,
         textures: &textures,
     };
+    let mut state = ShadowState::Stale;
+    if let Some(x) = cast {
+        let pipeline = strip_pipeline(device, [&camera_bgl, &scene_uniform_bgl], x);
+        let maps = (shadows.passes(), &scene_uniform_bg);
+        state = crate::shadow::cast((device, queue), &mut encoder, maps, state, |cast| {
+            let mut pass = cast.begin_render_pass("strip");
+            pass.set_pipeline(&pipeline);
+            pass.draw(0..4, 0..1);
+        });
+        assert_eq!(state, ShadowState::Cast);
+    }
     let shadow_binds = ShadowBinds {
         passes: shadows.passes(),
         areas: shadows.areas(),
         scene: &scene_uniform_bg,
+        state,
         eye,
     };
     batcher.draw_shadows(device, queue, registries, &mut encoder, shadow_binds);
@@ -1202,6 +1227,134 @@ fn directional_light_casts_mesh_shadows() {
         "no shadow without one: {}",
         column(&unshaded, 4)
     );
+}
+
+/// A pipeline that draws the strip over `x` (z 0.2) into a shadow map.
+fn strip_pipeline(
+    device: &wgpu::Device,
+    layouts: [&wgpu::BindGroupLayout; 2],
+    x: [f32; 2],
+) -> wgpu::RenderPipeline {
+    let source = format!(
+        "@group(0) @binding(0) var<uniform> view_proj: mat4x4<f32>;
+        @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{
+            let x = mix({:?}, {:?}, f32(i & 1u));
+            return view_proj * vec4<f32>(x, f32(i >> 1u) * 2.0 - 1.0, 0.2, 1.0);
+        }}",
+        x[0], x[1]
+    );
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &layouts.map(Some),
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: None,
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: None,
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: Some(crate::shadow::depth_stencil()),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Casters of [`crate::Frame::cast_shadows`] shadow meshes, alone and next to mesh casters, whose
+/// shadows they keep.
+#[test]
+fn cast_shadows_joins_the_meshes() {
+    use crate::{DirectionalLight, DirectionalShadow, Lights};
+
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    // As in `directional_light_casts_mesh_shadows`: a strip shades the ground 0.3 further along x.
+    let sun = Lights {
+        ambient_intensity: 0.0,
+        directional: Some(DirectionalLight {
+            direction: [-1.0, 0.0, -1.0],
+            color: Color::WHITE,
+            intensity: 1.0,
+            shadow: Some(DirectionalShadow {
+                center: [0.0, 0.0, 0.35],
+                radius: 2.0,
+            }),
+        }),
+        ..Lights::default()
+    };
+    let both = strip_over_ground(None);
+    let draw = |quads: &[Quad], cast| {
+        let lights = (&sun, [].as_slice());
+        let pixels = draw_quads_and_cast(&device, &queue, lights, EYE, quads, None, cast);
+        // Behind the mesh strip, behind the cast one, and in the open.
+        [4, 6, 1].map(|x| column(&pixels, x) < 20)
+    };
+    let cast = Some([0.1, 0.5]);
+    let ground = &both[..1];
+    assert_eq!(draw(ground, None), [false, false, false]);
+    assert_eq!(draw(ground, cast), [false, true, false]);
+    assert_eq!(draw(&both, None), [true, false, false]);
+    assert_eq!(draw(&both, cast), [true, true, false]);
+}
+
+/// Once meshes were shaded with the maps, casting more shadows does nothing.
+#[test]
+fn cast_shadows_is_ignored_after_the_meshes() {
+    use crate::shadow::{ShadowMaps, ShadowState, cast};
+
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let camera_bgl = uniform_layout(&device, wgpu::ShaderStages::VERTEX);
+    let scene = uniform_bind(
+        &device,
+        &camera_bgl,
+        &CameraUniform {
+            view_proj: crate::transform::identity(),
+        },
+    );
+    let lights = crate::Lights {
+        directional: Some(crate::DirectionalLight {
+            direction: [0.0, 1.0, 0.0],
+            color: Color::WHITE,
+            intensity: 1.0,
+            shadow: Some(crate::DirectionalShadow {
+                center: [0.0; 3],
+                radius: 1.0,
+            }),
+        }),
+        ..Default::default()
+    };
+    let views = crate::lights::ShadowViews::new(&lights, &[]);
+    let mut maps = ShadowMaps::new(&device);
+    maps.prepare(&device, &queue, &camera_bgl, &views);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    for (before, after, want) in [
+        (ShadowState::Stale, ShadowState::Cast, 1),
+        (ShadowState::Cast, ShadowState::Cast, 1),
+        (ShadowState::Done, ShadowState::Done, 0),
+    ] {
+        let mut calls = 0;
+        let binds = (maps.passes(), &scene);
+        let state = cast((&device, &queue), &mut encoder, binds, before, |_| {
+            calls += 1;
+        });
+        assert_eq!((state, calls), (after, want), "{before:?}");
+    }
 }
 
 /// Ground and a strip above it, which `material` draws, where those of
