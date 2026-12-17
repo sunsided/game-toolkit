@@ -92,6 +92,9 @@ inked columns. Draw sheets in white and colour with the tint. `bitmap_text_ex` /
 Full-screen effects run after the scene, in two stages: `PostStage::Canvas` (at the virtual
 resolution, before the upscale: palette tricks, dithering) and `PostStage::Window` (after it, at
 window resolution: scanlines, masks, bloom). Without a virtual resolution both run at window size.
+With `hdr: true` a third stage, `PostStage::Scene`, runs on the HDR 3D scene before bloom and the
+tonemap; its `PostPass` also has `depth` and `camera` (a `SceneCamera`), for fog or ambient
+occlusion. Implement `PostEffect` for it; `ShaderEffect` doesn't bind the depth.
 
 ```rust
 let fx = ShaderEffect::new(&ctx.gfx, "invert", r#"

@@ -29,6 +29,7 @@ mod mesh;
 mod painter;
 mod post;
 mod primitives;
+mod scene_depth;
 mod shadow;
 mod shapes;
 mod sprite;
@@ -78,7 +79,7 @@ pub use mesh::{MESH_WGSL, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshVert
 pub use painter::Painter;
 pub use post::{
     BAYER_WGSL, PostEffect, PostEffectId, PostGlobals, PostPass, PostStage, SHADER_PRELUDE,
-    ShaderEffect,
+    SceneCamera, ShaderEffect,
 };
 pub use primitives::CircleInstance;
 pub use shadow::ShadowCast;

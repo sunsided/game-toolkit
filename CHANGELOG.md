@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `PostStage::Scene`: post effects on the HDR 3D scene, before bloom and the tonemap, for
+  ambient occlusion, fog, sky and light shafts. Their `PostPass` carries the scene depth
+  (`PostPass::depth`) and the camera (`PostPass::camera`, a `SceneCamera` with `view_proj`, its
+  inverse, the previous frame's `view_proj`, the eye and `reversed_z`). With MSAA the depth is the
+  first sample of each pixel in an `R32Float` texture. On the GL backend (WebGL2) it is `None`:
+  there the depth read back only as its clear value. The stage needs `AppConfig::hdr`, and needs no
+  canvas.
+- `transform::inverse` inverts a `Mat4`.
+
+### Changed
+
+- `PostStage` has a new variant, so exhaustive `match`es on it need an arm for `Scene`.
+- `PostPass` has the new public fields `depth` and `camera`.
+- Off WebGL2, a multisampled depth buffer is `TEXTURE_BINDING` too, so the scene effects can copy
+  it.
+
 ## [0.17.0] - 2026-12-17
 
 ### Added

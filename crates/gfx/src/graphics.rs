@@ -21,7 +21,7 @@ use crate::material::{
     Draw, MaterialDesc, MaterialId, MeshBatcher, MeshBinds, PipelineSetup, Registries, ShadowBinds,
 };
 use crate::mesh::{MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshRegistry, MeshVertex};
-use crate::post::{self, PostChain, PostEffect, PostEffectId, PostStage, StageRun};
+use crate::post::{self, PostChain, PostEffect, PostEffectId, PostStage, SceneCamera, StageRun};
 use crate::primitives::PrimitiveBatcher;
 use crate::shadow::{self, ShadowCast, ShadowMaps, ShadowState};
 use crate::shapes::ShapeBatcher;
@@ -62,9 +62,16 @@ pub struct Graphics {
     reversed_z: bool,
     /// Multisampled color target (resolved to the surface) when `sample_count > 1`.
     msaa_view: Option<wgpu::TextureView>,
-    /// Depth attachment when `depth_format` is set, also bindable without MSAA. Recreated on
-    /// resize.
+    /// Depth attachment when `depth_format` is set, also bindable without MSAA or when
+    /// [`Self::msaa_depth_bindable`]. Recreated on resize.
     depth_view: Option<wgpu::TextureView>,
+    /// Whether a multisampled depth buffer can be bound, to copy it for the scene effects, and
+    /// whether the scene effects get depth at all: not on GL, which WebGL2 is.
+    msaa_depth_bindable: bool,
+    /// Copies the multisampled depth for the scene effects; made when they first need it.
+    depth_resolve: Option<crate::scene_depth::DepthResolve>,
+    /// The 3D camera as uploaded at the start of this frame, for the scene effects.
+    scene_camera: SceneCamera,
     /// Perspective camera for 3D meshes. Set its fields to move the view.
     pub camera3d: Camera3D,
     camera3d_buf: wgpu::Buffer,
@@ -452,8 +459,15 @@ impl Graphics {
             sample_count,
             depth_format,
         );
-        let (msaa_view, depth_view) =
-            make_attachments(&device, [width, height], format, sample_count, depth_format);
+        let msaa_depth_bindable = backend != wgpu::Backend::Gl;
+        let (msaa_view, depth_view) = make_attachments(
+            &device,
+            [width, height],
+            format,
+            sample_count,
+            depth_format,
+            msaa_depth_bindable,
+        );
         let hdr = match hdr.then(|| crate::hdr::unsupported(&adapter, &device, sample_count)) {
             Some(Some(why)) => {
                 log::warn!("HDR off: {why}");
@@ -518,6 +532,9 @@ impl Graphics {
             reversed_z,
             msaa_view,
             depth_view,
+            msaa_depth_bindable,
+            depth_resolve: None,
+            scene_camera: SceneCamera::new(&camera3d, reversed_z, None),
             camera3d,
             camera3d_buf,
             camera3d_bg,
@@ -586,7 +603,7 @@ impl Graphics {
         let (w, h) = self.window_size();
         let wanted = match self.virtual_resolution {
             Some((cw, ch)) => Some(([cw.max(1), ch.max(1)], false)),
-            None if !self.post.is_empty() || self.is_indexed() => Some(([w, h], true)),
+            None if self.post.needs_canvas() || self.is_indexed() => Some(([w, h], true)),
             None => None,
         };
         let current = self.canvas.as_ref().map(|c| (c.size(), c.follows_window));
@@ -618,6 +635,7 @@ impl Graphics {
             self.surface_format(),
             self.sample_count,
             self.depth_format,
+            self.msaa_depth_bindable,
         );
         self.msaa_view = msaa_view;
         self.depth_view = depth_view;
@@ -1266,15 +1284,16 @@ impl Graphics {
                 view_proj: self.camera.view_proj(),
             }),
         );
+        self.scene_camera = SceneCamera::new(
+            &self.camera3d,
+            self.reversed_z,
+            Some(self.scene_camera.view_proj),
+        );
         self.queue.write_buffer(
             &self.camera3d_buf,
             0,
             bytemuck::bytes_of(&CameraUniform {
-                view_proj: if self.reversed_z {
-                    self.camera3d.view_proj_reversed_z()
-                } else {
-                    self.camera3d.view_proj()
-                },
+                view_proj: self.scene_camera.view_proj,
             }),
         );
         let views = ShadowViews::new(&self.lights, &self.outer_shadows);
@@ -1412,6 +1431,9 @@ impl Graphics {
         if !std::mem::take(&mut frame.scene_open) {
             return;
         }
+        if let Some(encoder) = frame.encoder.as_mut() {
+            self.run_scene_effects(encoder);
+        }
         let (Some(hdr), Some(mut encoder)) = (self.hdr.as_ref(), frame.encoder.take()) else {
             return;
         };
@@ -1422,6 +1444,64 @@ impl Graphics {
             &self.tonemap,
         );
         frame.encoder = Some(encoder);
+    }
+
+    /// Run the effects of the [`PostStage::Scene`] stage on the HDR scene and put their result
+    /// back into it, for bloom and the tonemap.
+    fn run_scene_effects(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let Some(hdr) = self.hdr.as_ref() else {
+            return;
+        };
+        if !self.post.active(PostStage::Scene) {
+            return;
+        }
+        let size = hdr.size();
+        let depth = match &self.depth_view {
+            // shortcut: on WebGL2 (ANGLE) the scene effects read the depth as its clear value,
+            // so GL gets none; find out why before offering it there.
+            _ if !self.msaa_depth_bindable => None,
+            Some(depth) if self.sample_count == 1 => Some(crate::scene_depth::depth_only(depth)),
+            Some(depth) => Some(
+                self.depth_resolve
+                    .get_or_insert_with(|| crate::scene_depth::DepthResolve::new(&self.device))
+                    .run(&self.device, encoder, depth, size)
+                    .clone(),
+            ),
+            _ => None,
+        };
+        let window = [self.surface_config.width, self.surface_config.height];
+        let rect = self.canvas_rect().unwrap_or(CanvasRect {
+            origin: [0.0, 0.0],
+            size: [window[0] as f32, window[1] as f32],
+        });
+        let run = StageRun {
+            device: &self.device,
+            queue: &self.queue,
+            blit: &self.blit,
+            format: HDR_FORMAT,
+            globals: post::globals(
+                size,
+                window,
+                rect,
+                self.start.elapsed().as_secs_f32(),
+                self.frame_count,
+            ),
+            indices: None,
+            textures: &self.textures,
+            depth: depth.as_ref(),
+            camera: Some(self.scene_camera),
+        };
+        let post = &mut self.post;
+        let Some(out) = post.run(PostStage::Scene, &run, encoder, hdr.scene_view(), size) else {
+            return;
+        };
+        if let Some(result) = post.output(PostStage::Scene, out) {
+            encoder.copy_texture_to_texture(
+                result.texture.as_image_copy(),
+                hdr.scene_texture().as_image_copy(),
+                hdr.scene_texture().size(),
+            );
+        }
     }
 
     /// Run the post effects and scale the canvas onto the window, once per frame; nothing
@@ -1493,6 +1573,8 @@ impl Graphics {
             ),
             indices: None,
             textures: &self.textures,
+            depth: None,
+            camera: None,
         };
 
         // Indexed canvas: indices become colour before any effect sees the scene.
@@ -1913,13 +1995,15 @@ fn fit_surface(width: u32, height: u32, max_side: u32) -> (u32, u32) {
 /// format is set), both `size` pixels. Returns `(msaa_view, depth_view)`.
 ///
 /// Without MSAA the depth texture is also `TEXTURE_BINDING`, so a custom pass can sample it
-/// (see [`CustomPass::depth_view`]). A multisampled depth texture is not bindable here.
+/// (see [`CustomPass::depth_view`]). A multisampled one is only with `msaa_bindable`, so that
+/// the scene effects can copy it.
 pub(crate) fn make_attachments(
     device: &wgpu::Device,
     size: [u32; 2],
     color_format: wgpu::TextureFormat,
     sample_count: u32,
     depth_format: Option<wgpu::TextureFormat>,
+    msaa_bindable: bool,
 ) -> (Option<wgpu::TextureView>, Option<wgpu::TextureView>) {
     let size = wgpu::Extent3d {
         width: size[0].max(1),
@@ -1949,7 +2033,7 @@ pub(crate) fn make_attachments(
                 sample_count,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage: depth_usage(sample_count),
+                usage: depth_usage(sample_count, msaa_bindable),
                 view_formats: &[],
             })
             .create_view(&wgpu::TextureViewDescriptor::default())
@@ -1957,9 +2041,10 @@ pub(crate) fn make_attachments(
     (msaa_view, depth_view)
 }
 
-/// Usages of the depth texture: a render attachment, and bindable when it has one sample.
-fn depth_usage(sample_count: u32) -> wgpu::TextureUsages {
-    if sample_count == 1 {
+/// Usages of the depth texture: a render attachment, and bindable when it has one sample or
+/// `msaa_bindable`.
+fn depth_usage(sample_count: u32, msaa_bindable: bool) -> wgpu::TextureUsages {
+    if sample_count == 1 || msaa_bindable {
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
     } else {
         wgpu::TextureUsages::RENDER_ATTACHMENT

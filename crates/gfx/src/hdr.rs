@@ -85,11 +85,8 @@ pub(crate) fn unsupported(
 struct Views {
     /// Multisampled scene target, resolving into `scene`; `None` without MSAA.
     msaa: Option<wgpu::TextureView>,
-    /// The resolved scene, sampled by bloom and tonemap; tests upload into it.
-    #[cfg_attr(
-        not(all(test, feature = "indexed", not(target_arch = "wasm32"))),
-        allow(dead_code)
-    )]
+    /// The resolved scene, sampled by bloom and tonemap; scene effects copy their result into
+    /// it, tests upload into it.
     scene_tex: wgpu::Texture,
     scene: wgpu::TextureView,
     /// Bloom levels, from half the scene's size down.
@@ -113,6 +110,8 @@ pub(crate) struct Hdr {
     up: wgpu::RenderPipeline,
     tonemap: wgpu::RenderPipeline,
     views: Views,
+    /// Width and height of the scene.
+    size: [u32; 2],
 }
 
 impl Hdr {
@@ -230,6 +229,7 @@ impl Hdr {
             up,
             tonemap,
             views,
+            size,
         }
     }
 
@@ -243,6 +243,7 @@ impl Hdr {
             self.sample_count,
             size,
         );
+        self.size = size;
     }
 
     /// The scene targets, sharing the painter's `depth`.
@@ -261,10 +262,19 @@ impl Hdr {
         }
     }
 
-    /// The resolved scene texture, for tests to fill.
-    #[cfg(all(test, feature = "indexed", not(target_arch = "wasm32")))]
+    /// The resolved scene texture: scene effects copy their result into it, tests fill it.
     pub fn scene_texture(&self) -> &wgpu::Texture {
         &self.views.scene_tex
+    }
+
+    /// The resolved scene, as the scene effects read it.
+    pub fn scene_view(&self) -> &wgpu::TextureView {
+        &self.views.scene
+    }
+
+    /// Width and height of the scene.
+    pub fn size(&self) -> [u32; 2] {
+        self.size
     }
 
     /// Bloom the scene and tonemap it into `out` (cleared first). Once per frame: the
