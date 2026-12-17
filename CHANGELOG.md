@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-17
+
 ### Added
 
 - Textures on meshes: `MaterialDesc::with_texture` puts `mesh_texture` and `mesh_sampler` in a
@@ -860,7 +862,8 @@ the `game-toolkit` umbrella; add one dependency and `use game_toolkit::prelude::
 - Top-level and per-crate `README.md`s, crates.io metadata, and `#![forbid(unsafe_code)]`
   across every crate.
 
-[Unreleased]: https://github.com/sunsided/game-toolkit/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/sunsided/game-toolkit/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/sunsided/game-toolkit/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/sunsided/game-toolkit/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/sunsided/game-toolkit/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/sunsided/game-toolkit/compare/v0.13.0...v0.14.0
