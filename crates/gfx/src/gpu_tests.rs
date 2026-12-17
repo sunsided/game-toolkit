@@ -751,7 +751,16 @@ fn draw_quads_with(
     draw_quads_and_cast(device, queue, (lights, outer), eye, quads, depth, None)
 }
 
-/// [`draw_quads_with`], with a strip over `cast` along x (z 0.2) that only casts a shadow.
+/// What [`draw_quads_and_cast`] draws with [`crate::Frame::cast_shadows`].
+#[derive(Copy, Clone)]
+enum Cast {
+    /// A strip over this range along x (z 0.2) that only casts a shadow.
+    Strip([f32; 2]),
+    /// Nothing, into maps an earlier frame left all in shadow.
+    Skip,
+}
+
+/// [`draw_quads_with`], with shadows cast as `cast` says.
 fn draw_quads_and_cast(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -759,7 +768,7 @@ fn draw_quads_and_cast(
     eye: [f32; 3],
     quads: &[Quad],
     depth: Option<bool>,
-    cast: Option<[f32; 2]>,
+    cast: Option<Cast>,
 ) -> Vec<u8> {
     use crate::Camera as _;
     use crate::clusters::Clusters;
@@ -890,13 +899,29 @@ fn draw_quads_and_cast(
         textures: &textures,
     };
     let mut state = ShadowState::Stale;
-    if let Some(x) = cast {
-        let pipeline = strip_pipeline(device, [&camera_bgl, &scene_uniform_bgl], x);
+    if let Some(cast) = cast {
+        let pipeline = match cast {
+            Cast::Strip(x) => Some(strip_pipeline(device, [&camera_bgl, &scene_uniform_bgl], x)),
+            Cast::Skip => {
+                for pass in shadows.passes() {
+                    let all = wgpu::LoadOp::Clear(0.0);
+                    drop(crate::shadow::begin_pass(
+                        &mut encoder,
+                        "old",
+                        &pass.view,
+                        all,
+                    ));
+                }
+                None
+            }
+        };
         let maps = (shadows.passes(), &scene_uniform_bg);
         state = crate::shadow::cast((device, queue), &mut encoder, maps, state, |cast| {
-            let mut pass = cast.begin_render_pass("strip");
-            pass.set_pipeline(&pipeline);
-            pass.draw(0..4, 0..1);
+            if let Some(pipeline) = &pipeline {
+                let mut pass = cast.begin_render_pass("strip");
+                pass.set_pipeline(pipeline);
+                pass.draw(0..4, 0..1);
+            }
         });
         assert_eq!(state, ShadowState::Cast);
     }
@@ -1274,7 +1299,7 @@ fn strip_pipeline(
 }
 
 /// Casters of [`crate::Frame::cast_shadows`] shadow meshes, alone and next to mesh casters, whose
-/// shadows they keep.
+/// shadows they keep. A map the closure skips still loses an earlier frame's shadows.
 #[test]
 fn cast_shadows_joins_the_meshes() {
     use crate::{DirectionalLight, DirectionalShadow, Lights};
@@ -1303,9 +1328,10 @@ fn cast_shadows_joins_the_meshes() {
         // Behind the mesh strip, behind the cast one, and in the open.
         [4, 6, 1].map(|x| column(&pixels, x) < 20)
     };
-    let cast = Some([0.1, 0.5]);
+    let cast = Some(Cast::Strip([0.1, 0.5]));
     let ground = &both[..1];
     assert_eq!(draw(ground, None), [false, false, false]);
+    assert_eq!(draw(ground, Some(Cast::Skip)), [false, false, false]);
     assert_eq!(draw(ground, cast), [false, true, false]);
     assert_eq!(draw(&both, None), [true, false, false]);
     assert_eq!(draw(&both, cast), [true, true, false]);
