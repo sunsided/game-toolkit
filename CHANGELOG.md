@@ -12,8 +12,9 @@ All notable changes to this project are documented here. The format is based on
   ambient occlusion, fog, sky and light shafts. Their `PostPass` carries the scene depth
   (`PostPass::depth`) and the camera (`PostPass::camera`, a `SceneCamera` with `view_proj`, its
   inverse, the previous frame's `view_proj`, the eye and `reversed_z`). With MSAA the depth is the
-  first sample of each pixel in an `R32Float` texture; on WebGL2, which can't read multisampled
-  depth, it is `None` with MSAA. The stage needs `AppConfig::hdr`, and needs no canvas.
+  first sample of each pixel in an `R32Float` texture. On the GL backend (WebGL2) it is `None`:
+  there the depth read back only as its clear value. The stage needs `AppConfig::hdr`, and needs no
+  canvas.
 - `transform::inverse` inverts a `Mat4`.
 
 ### Changed

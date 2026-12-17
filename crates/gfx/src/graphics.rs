@@ -65,8 +65,8 @@ pub struct Graphics {
     /// Depth attachment when `depth_format` is set, also bindable without MSAA or when
     /// [`Self::msaa_depth_bindable`]. Recreated on resize.
     depth_view: Option<wgpu::TextureView>,
-    /// Whether a multisampled depth buffer can be bound, to copy it for the scene effects: not
-    /// on GL, which WebGL2 is.
+    /// Whether a multisampled depth buffer can be bound, to copy it for the scene effects, and
+    /// whether the scene effects get depth at all: not on GL, which WebGL2 is.
     msaa_depth_bindable: bool,
     /// Copies the multisampled depth for the scene effects; made when they first need it.
     depth_resolve: Option<crate::scene_depth::DepthResolve>,
@@ -1457,8 +1457,11 @@ impl Graphics {
         }
         let size = hdr.size();
         let depth = match &self.depth_view {
+            // shortcut: on WebGL2 (ANGLE) the scene effects read the depth as its clear value,
+            // so GL gets none; find out why before offering it there.
+            _ if !self.msaa_depth_bindable => None,
             Some(depth) if self.sample_count == 1 => Some(crate::scene_depth::depth_only(depth)),
-            Some(depth) if self.msaa_depth_bindable => Some(
+            Some(depth) => Some(
                 self.depth_resolve
                     .get_or_insert_with(|| crate::scene_depth::DepthResolve::new(&self.device))
                     .run(&self.device, encoder, depth, size)

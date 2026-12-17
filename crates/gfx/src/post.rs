@@ -86,8 +86,8 @@ pub struct PostPass<'a> {
     /// `AppConfig::depth_format` is set; else `None`. Bind it as `texture_2d<f32>`
     /// (`TextureSampleType::Float { filterable: false }`) and read `textureLoad(..).x`, in the
     /// depth convention of [`CustomPass::depth_view`](crate::CustomPass::depth_view). With MSAA
-    /// it is the first sample of each pixel, in an `R32Float` texture; on WebGL2, which cannot
-    /// read multisampled depth, it is `None` with MSAA.
+    /// it is the first sample of each pixel, in an `R32Float` texture. `None` on the GL backend
+    /// (WebGL2), where reading it back gave only the clear value.
     pub depth: Option<&'a wgpu::TextureView>,
     /// In the [`Scene`](PostStage::Scene) stage, the 3D camera the scene was drawn with; else
     /// `None`.
