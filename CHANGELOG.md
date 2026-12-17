@@ -28,6 +28,9 @@ All notable changes to this project are documented here. The format is based on
   vertices. Shadow areas then skip instances that don't touch them or that a finer area covers
   completely; materials without an own `vs_main` always do. This is another new public field for
   struct literals of `MaterialDesc`.
+- `Frame::cast_shadows` lets a custom renderer draw its own casters into the shadow maps, through a
+  `ShadowCast` per map, next to the meshes. `Graphics::shadow_depth_stencil` and
+  `Graphics::shadow_scene_bind_group_layout` are for its pipelines.
 - `mesh_shadow_texel()` in `MATERIAL_WGSL`: the texel size of the directional shadow area that the
   vertex stage is drawing, 0 in the picture and in point light cubes.
 - Screen readers can read and operate egui overlays: the `ui` feature connects the window to

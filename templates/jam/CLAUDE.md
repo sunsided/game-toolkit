@@ -379,7 +379,11 @@ attributes, `mesh_model(in)`), build the pipeline with `MeshVertex::LAYOUT`,
 `MeshInstance::LAYOUT` and `ctx.gfx.camera_bind_group_layout()`, and draw from
 `ctx.gfx.mesh_buffers(id)` with `ctx.gfx.camera3d_bind_group()` (also `pass.camera3d_bind_group()`
 in a custom pass). For a long-lived renderer, `frame.custom(&mut ctx.gfx, |pass| ..)` runs right
-away with a borrowing closure, on top of what painters drew so far.
+away with a borrowing closure, on top of what painters drew so far. To let it cast shadows too,
+call `frame.cast_shadows(&mut ctx.gfx, |cast| ..)` before the first painter that draws meshes: the
+closure runs once per shadow map, and `cast.begin_render_pass(..)` has the light's view at group 0
+and the scene uniform at group 1. Pipelines for it take `ctx.gfx.shadow_depth_stencil()`,
+`ctx.gfx.shadow_scene_bind_group_layout()`, no colour target and one sample.
 
 Reading scene depth (SSAO, soft particles, fog from depth, a depth pyramid): with
 `msaa_samples: 1` the depth buffer is bindable. Bind `pass.depth_view` as `texture_2d<f32>`

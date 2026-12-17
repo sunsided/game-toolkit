@@ -23,7 +23,7 @@ use crate::material::{
 use crate::mesh::{MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshRegistry, MeshVertex};
 use crate::post::{self, PostChain, PostEffect, PostEffectId, PostStage, StageRun};
 use crate::primitives::PrimitiveBatcher;
-use crate::shadow::ShadowMaps;
+use crate::shadow::{self, ShadowCast, ShadowMaps, ShadowState};
 use crate::shapes::ShapeBatcher;
 use crate::sprite::SpriteBatcher;
 use crate::target::Targets;
@@ -1160,6 +1160,19 @@ impl Graphics {
         &self.scene_bgl
     }
 
+    /// Layout of group 1 while drawing into shadow maps ([`Frame::cast_shadows`]): the `Scene`
+    /// uniform of [`SCENE_WGSL`](crate::SCENE_WGSL) at binding 0 only, as the maps at the other
+    /// bindings are being drawn.
+    pub fn shadow_scene_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.scene_uniform_bgl
+    }
+
+    /// Depth state for pipelines that draw into shadow maps ([`Frame::cast_shadows`]), with the
+    /// bias that the toolkit's meshes have there.
+    pub fn shadow_depth_stencil(&self) -> wgpu::DepthStencilState {
+        shadow::depth_stencil()
+    }
+
     /// The bind group holding [`Self::lights`] and the camera eye, updated at the start of
     /// each frame; bind it at group 1 for [`SCENE_WGSL`](crate::SCENE_WGSL). Also on
     /// [`CustomPass::scene_bind_group`]. Fetch it each frame rather than keeping a clone: it
@@ -1325,7 +1338,7 @@ impl Graphics {
             clear_color: self.clear_color,
             flushed: false,
             scene_open: self.hdr.is_some() && !self.is_indexed(),
-            shadows_drawn: false,
+            shadows: ShadowState::default(),
             composited: false,
             indexed: self.is_indexed(),
         })
@@ -1599,6 +1612,16 @@ impl Graphics {
         frame.encoder = Some(encoder);
     }
 
+    /// Run `f` for each shadow map of the frame; see [`Frame::cast_shadows`].
+    pub(crate) fn cast_shadows(&mut self, frame: &mut Frame, f: impl FnMut(&mut ShadowCast<'_>)) {
+        let Some(encoder) = frame.encoder.as_mut() else {
+            return;
+        };
+        let maps = (self.shadows.passes(), &self.scene_uniform_bg);
+        let gpu = (&self.device, &self.queue);
+        frame.shadows = shadow::cast(gpu, encoder, maps, frame.shadows, f);
+    }
+
     /// Whether a flush would draw anything: something is queued with a painter or mesh call.
     fn has_queued_draws(&self) -> bool {
         #[cfg(feature = "vector")]
@@ -1695,8 +1718,8 @@ impl Graphics {
 
         // Shadow maps first, from the meshes of the frame's first flush that has any: later
         // meshes still receive shadows but cast none.
-        if !frame.shadows_drawn && !self.mesh_batcher.is_empty() {
-            frame.shadows_drawn = true;
+        if frame.shadows != ShadowState::Done && !self.mesh_batcher.is_empty() {
+            let state = std::mem::replace(&mut frame.shadows, ShadowState::Done);
             self.mesh_batcher.draw_shadows(
                 &self.device,
                 &self.queue,
@@ -1709,6 +1732,7 @@ impl Graphics {
                     passes: self.shadows.passes(),
                     areas: self.shadows.areas(),
                     scene: &self.scene_uniform_bg,
+                    state,
                     eye: self.camera3d.eye,
                 },
             );

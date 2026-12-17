@@ -81,6 +81,7 @@ pub use post::{
     ShaderEffect,
 };
 pub use primitives::CircleInstance;
+pub use shadow::ShadowCast;
 pub use sprite::{BlendMode, SpriteInstance};
 pub use text::Align;
 pub use texture::{Texture, TextureId, TextureWrap};

@@ -1,5 +1,6 @@
 use crate::graphics::Graphics;
 use crate::painter::Painter;
+use crate::shadow::{ShadowCast, ShadowState};
 
 pub struct Frame {
     pub(crate) encoder: Option<wgpu::CommandEncoder>,
@@ -17,8 +18,8 @@ pub struct Frame {
     /// Whether 3D still draws into the HDR target: until the first 2D content or the end of
     /// the frame tonemaps it into the painter's target.
     pub(crate) scene_open: bool,
-    /// Whether the shadow maps were drawn this frame.
-    pub(crate) shadows_drawn: bool,
+    /// How far this frame's shadow maps are.
+    pub(crate) shadows: ShadowState,
     /// Whether the canvas has been scaled onto the window this frame.
     pub(crate) composited: bool,
     /// Whether indexed colour was on when the frame began (the canvas holds indices).
@@ -42,6 +43,23 @@ impl Frame {
     /// ```
     pub fn custom(&mut self, gfx: &mut Graphics, f: impl FnOnce(&mut crate::CustomPass<'_>)) {
         gfx.custom_now(self, f);
+    }
+
+    /// Draw your own shadow casters: `f` runs right away, once for each shadow map of
+    /// [`Graphics::lights`] (one per area of the directional light, six per point light with a
+    /// shadow; never without any). Meshes drawn later this frame join them in the maps, and
+    /// everything drawn later is shaded with both.
+    ///
+    /// Call it before the frame's first meshes are drawn, that is before any painter that draws
+    /// meshes is dropped. After that it is too late: it logs an error and does nothing.
+    ///
+    /// ```ignore
+    /// frame.cast_shadows(&mut ctx.gfx, |cast| self.renderer.draw_shadow(cast));
+    /// frame.painter(&mut ctx.gfx).mesh(self.ground, model, Color::WHITE);
+    /// frame.custom(&mut ctx.gfx, |pass| self.renderer.draw(pass));
+    /// ```
+    pub fn cast_shadows(&mut self, gfx: &mut Graphics, f: impl FnMut(&mut ShadowCast<'_>)) {
+        gfx.cast_shadows(self, f);
     }
 
     pub fn encoder_mut(&mut self) -> Option<&mut wgpu::CommandEncoder> {

@@ -8,7 +8,7 @@ use crate::camera::CameraUniform;
 use crate::casters::ShadowArea;
 use crate::clusters::Clusters;
 use crate::lights::{CUBE_SHADOW_SIZE, DIR_SHADOW_SIZE, MAX_POINT_SHADOWS, ShadowViews};
-use crate::transform::identity;
+use crate::transform::{Mat4, identity};
 
 /// Format of every shadow map.
 pub(crate) const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -18,6 +18,137 @@ pub(crate) struct ShadowPass {
     pub view: wgpu::TextureView,
     buffer: wgpu::Buffer,
     pub camera: wgpu::BindGroup,
+    /// What `camera` holds this frame: world to the map's clip space.
+    pub view_proj: Mat4,
+}
+
+/// How far a frame's shadow maps are.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ShadowState {
+    /// They still hold an earlier frame's shadows.
+    #[default]
+    Stale,
+    /// Only [`Frame::cast_shadows`](crate::Frame::cast_shadows) drew into them.
+    Cast,
+    /// The meshes are in them, and have been shaded with them.
+    Done,
+}
+
+impl ShadowState {
+    /// What to load before drawing more casters into a map.
+    pub fn load(self) -> wgpu::LoadOp<f32> {
+        match self {
+            Self::Stale => wgpu::LoadOp::Clear(1.0),
+            Self::Cast | Self::Done => wgpu::LoadOp::Load,
+        }
+    }
+}
+
+/// Depth state of everything that draws into the shadow maps.
+pub(crate) fn depth_stencil() -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: SHADOW_FORMAT,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(wgpu::CompareFunction::Less),
+        stencil: wgpu::StencilState::default(),
+        // Pushes casters away from the light, against self-shadowing on lit faces.
+        bias: wgpu::DepthBiasState {
+            constant: 2,
+            slope_scale: 2.0,
+            clamp: 0.0,
+        },
+    }
+}
+
+/// A render pass onto a shadow map.
+pub(crate) fn begin_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    label: &str,
+    view: &wgpu::TextureView,
+    load: wgpu::LoadOp<f32>,
+) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view,
+            depth_ops: Some(wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        occlusion_query_set: None,
+        timestamp_writes: None,
+        multiview_mask: None,
+    })
+}
+
+/// What a [`Frame::cast_shadows`](crate::Frame::cast_shadows) closure gets, once per shadow map:
+/// the frame's encoder and the map.
+///
+/// Draw with [`Self::begin_render_pass`]. Build the pipeline without colour targets and without
+/// multisampling, with
+/// [`Graphics::shadow_depth_stencil`](crate::Graphics::shadow_depth_stencil), and with
+/// [`Graphics::camera_bind_group_layout`](crate::Graphics::camera_bind_group_layout) and
+/// [`Graphics::shadow_scene_bind_group_layout`](crate::Graphics::shadow_scene_bind_group_layout)
+/// at groups 0 and 1. It needs a fragment stage only to `discard`, for cut-out casters.
+pub struct ShadowCast<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    /// The depth view of the map.
+    pub view: &'a wgpu::TextureView,
+    /// World to the map's clip space, e.g. to skip casters outside it.
+    pub view_proj: Mat4,
+    pub(crate) camera: &'a wgpu::BindGroup,
+    pub(crate) scene: &'a wgpu::BindGroup,
+}
+
+impl ShadowCast<'_> {
+    /// A render pass onto the map that keeps the casters already there, with the light's view
+    /// bound at group 0 and the scene uniform at group 1.
+    pub fn begin_render_pass(&mut self, label: &str) -> wgpu::RenderPass<'_> {
+        let mut pass = begin_pass(self.encoder, label, self.view, wgpu::LoadOp::Load);
+        pass.set_bind_group(0, self.camera, &[]);
+        pass.set_bind_group(1, self.scene, &[]);
+        pass
+    }
+}
+
+/// Run `f` for each of `passes`, after clearing the maps if they are stale. Does nothing, and
+/// logs an error, once meshes have been shaded with them. Returns the maps' new state.
+pub(crate) fn cast(
+    (device, queue): (&wgpu::Device, &wgpu::Queue),
+    encoder: &mut wgpu::CommandEncoder,
+    (passes, scene): (&[ShadowPass], &wgpu::BindGroup),
+    state: ShadowState,
+    mut f: impl FnMut(&mut ShadowCast<'_>),
+) -> ShadowState {
+    if state == ShadowState::Done {
+        log::error!("cast_shadows ignored: meshes were already drawn this frame; call it before");
+        return state;
+    }
+    for pass in passes {
+        if state == ShadowState::Stale {
+            drop(begin_pass(
+                encoder,
+                "shadow.clear",
+                &pass.view,
+                state.load(),
+            ));
+        }
+        f(&mut ShadowCast {
+            device,
+            queue,
+            encoder,
+            view: &pass.view,
+            view_proj: pass.view_proj,
+            camera: &pass.camera,
+            scene,
+        });
+    }
+    ShadowState::Cast
 }
 
 /// Fewest layers of the directional map. wgpu's OpenGL backend takes a texture with one layer
@@ -187,7 +318,8 @@ impl ShadowMaps {
         }
         let areas = views.directional.iter().map(|area| &area.view_proj);
         let matrices = areas.chain(views.cubes.iter().flatten());
-        for (pass, view_proj) in self.passes.iter().zip(matrices) {
+        for (pass, view_proj) in self.passes.iter_mut().zip(matrices) {
+            pass.view_proj = *view_proj;
             let uniform = CameraUniform {
                 view_proj: *view_proj,
             };
@@ -228,6 +360,7 @@ impl ShadowMaps {
                 view,
                 buffer,
                 camera,
+                view_proj: identity(),
             }
         };
         let layers = 0..areas as u32;
