@@ -460,6 +460,8 @@ fn crt_index_mask_blooms_only_emissive_indices() {
         indices: Some(&index_view),
         format: FORMAT,
         stage: PostStage::Window,
+        depth: None,
+        camera: None,
         size,
         globals,
         textures: &textures,
@@ -520,6 +522,8 @@ fn shader_effect_reads_its_source_texture() {
             indices: None,
             format: FORMAT,
             stage: PostStage::Canvas,
+            depth: None,
+            camera: None,
             size,
             globals,
             textures,
@@ -601,6 +605,8 @@ fn crt_source_is_filtered_into_its_rectangle() {
             indices: None,
             format: FORMAT,
             stage: PostStage::Window,
+            depth: None,
+            camera: None,
             size,
             globals,
             textures: &textures,
@@ -875,8 +881,14 @@ fn draw_quads_and_cast(
         });
     }
     let (tex, view) = target(device, size);
-    let (_, depth_view) =
-        crate::graphics::make_attachments(device, size, FORMAT, 1, depth.map(|_| DEPTH_FORMAT));
+    let (_, depth_view) = crate::graphics::make_attachments(
+        device,
+        size,
+        FORMAT,
+        1,
+        depth.map(|_| DEPTH_FORMAT),
+        false,
+    );
     let targets = Targets {
         color: &view,
         resolve: None,
@@ -1779,11 +1791,13 @@ fn single_sample_depth_buffer_is_sampleable() {
     };
     let size = [4, 4];
     let depth_format = Some(wgpu::TextureFormat::Depth32Float);
-    let (_, msaa_depth) = crate::graphics::make_attachments(&device, size, FORMAT, 4, depth_format);
+    let (_, msaa_depth) =
+        crate::graphics::make_attachments(&device, size, FORMAT, 4, depth_format, false);
     let msaa_usage = msaa_depth.expect("depth format is set").texture().usage();
     assert!(!msaa_usage.contains(wgpu::TextureUsages::TEXTURE_BINDING));
 
-    let (_, depth) = crate::graphics::make_attachments(&device, size, FORMAT, 1, depth_format);
+    let (_, depth) =
+        crate::graphics::make_attachments(&device, size, FORMAT, 1, depth_format, false);
     let depth = depth.expect("depth format is set");
     let (tex, view) = target(&device, size);
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -1839,6 +1853,81 @@ fn single_sample_depth_buffer_is_sampleable() {
     );
 }
 
+/// The scene effects read a multisampled depth buffer through a copy of its first sample, in
+/// the same convention as the buffer itself; with stencil, through its depth only.
+#[test]
+fn multisampled_depth_resolves_for_the_scene_effects() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let size = [4, 4];
+    for format in [
+        wgpu::TextureFormat::Depth32Float,
+        wgpu::TextureFormat::Depth24PlusStencil8,
+    ] {
+        let (_, depth) =
+            crate::graphics::make_attachments(&device, size, FORMAT, 4, Some(format), true);
+        let depth = depth.expect("depth format is set");
+        let mut encoder = device.create_command_encoder(&Default::default());
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("test.depth.clear"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.25),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: format.has_stencil_aspect().then_some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0),
+                    store: wgpu::StoreOp::Store,
+                }),
+            }),
+            ..Default::default()
+        }));
+        let mut resolve = crate::scene_depth::DepthResolve::new(&device);
+        let copy = resolve.run(&device, &mut encoder, &depth, size).clone();
+
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&copy),
+            }],
+        });
+        let (tex, view) = target(&device, size);
+        full_screen(
+            &device,
+            &mut encoder,
+            &view,
+            "@group(0) @binding(0) var depth: texture_2d<f32>;
+            @fragment fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+                return vec4<f32>(select(0.0, 1.0, abs(textureLoad(depth, vec2<i32>(p.xy), 0).x - 0.25) < 0.001));
+            }",
+            Some((&bgl, &bg)),
+        );
+        let pixels = read_back(&device, &queue, encoder, &tex, size);
+        assert!(
+            pixels.iter().all(|&b| b == 255),
+            "{format:?} depth read back as 0.25: {pixels:?}"
+        );
+    }
+}
+
 /// With MSAA, vector content composites into the multisampled texture: a later painter pass
 /// (which loads that texture and resolves it over the target) keeps it instead of resolving
 /// the pre-vector contents over it.
@@ -1853,7 +1942,7 @@ fn msaa_vector_composite_survives_a_later_resolve() {
     };
     let size = [8, 8];
     let (tex, view) = target(&device, size);
-    let (msaa, _) = crate::graphics::make_attachments(&device, size, FORMAT, 4, None);
+    let (msaa, _) = crate::graphics::make_attachments(&device, size, FORMAT, 4, None, false);
     let targets = Targets {
         color: msaa.as_ref().expect("4 samples make an MSAA texture"),
         resolve: Some(&view),

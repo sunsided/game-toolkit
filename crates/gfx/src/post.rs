@@ -8,10 +8,17 @@ use wgpu::util::DeviceExt;
 
 use crate::canvas::{Blit, CanvasRect, RenderTexture};
 use crate::texture::{TextureId, TextureRegistry};
+use crate::transform::Mat4;
 
 /// Where in the frame a post effect runs.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PostStage {
+    /// On the HDR 3D scene, before bloom and the tonemap (`AppConfig::hdr`), at the drawing
+    /// size: ambient occlusion, fog, sky, light shafts, anything that works in linear light
+    /// and needs the depth. Input and output are `HDR_FORMAT`; [`PostPass::depth`] and
+    /// [`PostPass::camera`] are set. Runs once per frame when the scene closes, so only 3D
+    /// drawn before the first 2D content is in it. Without HDR the stage never runs.
+    Scene,
     /// On the canvas, at the virtual resolution, before it is scaled onto the window (palette
     /// tricks, dithering, anything that should stay on the pixel grid). Without a virtual
     /// resolution the canvas is the window, so this runs at window resolution, before the
@@ -29,6 +36,7 @@ impl PostStage {
         match self {
             Self::Canvas => 0,
             Self::Window => 1,
+            Self::Scene => 2,
         }
     }
 }
@@ -74,6 +82,16 @@ pub struct PostPass<'a> {
     pub stage: PostStage,
     /// Width and height of `input` and `output`.
     pub size: [u32; 2],
+    /// In the [`Scene`](PostStage::Scene) stage, the depth of the scene, `size` pixels, when
+    /// `AppConfig::depth_format` is set; else `None`. Bind it as `texture_2d<f32>`
+    /// (`TextureSampleType::Float { filterable: false }`) and read `textureLoad(..).x`, in the
+    /// depth convention of [`CustomPass::depth_view`](crate::CustomPass::depth_view). With MSAA
+    /// it is the first sample of each pixel, in an `R32Float` texture; on WebGL2, which cannot
+    /// read multisampled depth, it is `None` with MSAA.
+    pub depth: Option<&'a wgpu::TextureView>,
+    /// In the [`Scene`](PostStage::Scene) stage, the 3D camera the scene was drawn with; else
+    /// `None`.
+    pub camera: Option<SceneCamera>,
     pub globals: PostGlobals,
     /// The painter's textures, for [`Self::texture`].
     pub(crate) textures: &'a TextureRegistry,
@@ -92,6 +110,42 @@ impl<'a> PostPass<'a> {
     /// The size of a painter texture in pixels; `None` for an unknown id.
     pub fn texture_size(&self, id: TextureId) -> Option<[u32; 2]> {
         self.textures.get(id).map(|t| t.size)
+    }
+}
+
+/// The 3D camera of the scene, for effects in the [`Scene`](PostStage::Scene) stage that
+/// turn depth back into places: with `uv` from 0 to 1 (down is +y) and the depth `d`, the
+/// world position is `inv_view_proj * vec4(uv.x * 2 - 1, 1 - uv.y * 2, d, 1)`, divided by `w`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct SceneCamera {
+    /// World to clip space, as the meshes were drawn (with reversed Z when it is on).
+    pub view_proj: Mat4,
+    /// Clip to world space; all zeros if the camera is degenerate.
+    pub inv_view_proj: Mat4,
+    /// `view_proj` of the frame before, to find where a place was on screen then (motion for
+    /// temporal effects). The same as `view_proj` on the first frame.
+    pub previous_view_proj: Mat4,
+    /// The camera's position in the world.
+    pub eye: [f32; 3],
+    /// Whether depth is reversed: 1 at the near plane, 0 at the far plane.
+    pub reversed_z: bool,
+}
+
+impl SceneCamera {
+    /// The scene camera for `camera`, after a frame drawn with `previous` (if any).
+    pub(crate) fn new(camera: &crate::Camera3D, reversed_z: bool, previous: Option<Mat4>) -> Self {
+        let view_proj = if reversed_z {
+            camera.view_proj_reversed_z()
+        } else {
+            crate::Camera::view_proj(camera)
+        };
+        Self {
+            view_proj,
+            inv_view_proj: crate::transform::inverse(&view_proj).unwrap_or_default(),
+            previous_view_proj: previous.unwrap_or(view_proj),
+            eye: camera.eye,
+            reversed_z,
+        }
     }
 }
 
@@ -197,7 +251,7 @@ impl Stage {
 /// Both stages' effects.
 #[derive(Default)]
 pub(crate) struct PostChain {
-    stages: [Stage; 2],
+    stages: [Stage; 3],
     next_id: u64,
 }
 
@@ -210,11 +264,19 @@ pub(crate) struct StageRun<'a> {
     /// The indexed canvas before the palette lookup, when indexed colour is on.
     pub indices: Option<&'a wgpu::TextureView>,
     pub textures: &'a TextureRegistry,
+    /// For the scene stage: see [`PostPass::depth`].
+    pub depth: Option<&'a wgpu::TextureView>,
+    /// For the scene stage: see [`PostPass::camera`].
+    pub camera: Option<SceneCamera>,
 }
 
 impl PostChain {
-    pub fn is_empty(&self) -> bool {
-        self.stages.iter().all(|s| s.effects.is_empty())
+    /// Whether the frame needs a canvas for the effects: those of the scene stage work on the
+    /// HDR scene and need none.
+    pub fn needs_canvas(&self) -> bool {
+        [PostStage::Canvas, PostStage::Window]
+            .iter()
+            .any(|s| !self.stages[s.index()].effects.is_empty())
     }
 
     pub fn active(&self, stage: PostStage) -> bool {
@@ -289,6 +351,7 @@ impl PostChain {
         let label = match stage {
             PostStage::Canvas => "post.canvas",
             PostStage::Window => "post.window",
+            PostStage::Scene => "post.scene",
         };
         st.ensure_targets(run.device, run.blit, run.format, size, label);
         let targets = st.targets.as_ref()?;
@@ -311,6 +374,8 @@ impl PostChain {
                 format: run.format,
                 stage,
                 size,
+                depth: run.depth,
+                camera: run.camera,
                 globals,
             };
             entry.effect.apply(&mut pass);
