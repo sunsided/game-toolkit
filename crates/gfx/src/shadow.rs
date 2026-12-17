@@ -87,8 +87,11 @@ pub(crate) fn begin_pass<'a>(
 /// What a [`Frame::cast_shadows`](crate::Frame::cast_shadows) closure gets, once per shadow map:
 /// the frame's encoder and the map.
 ///
-/// Draw with [`Self::begin_render_pass`]. Build the pipeline without colour targets and without
-/// multisampling, with
+/// Draw with [`Self::begin_render_pass`], not with passes of your own onto `view`: it clears an
+/// earlier frame's shadows in the first pass, and the map is cleared after the closure if it
+/// began none, which would wipe your own passes.
+///
+/// Build the pipeline without colour targets and without multisampling, with
 /// [`Graphics::shadow_depth_stencil`](crate::Graphics::shadow_depth_stencil), and with
 /// [`Graphics::camera_bind_group_layout`](crate::Graphics::camera_bind_group_layout) and
 /// [`Graphics::shadow_scene_bind_group_layout`](crate::Graphics::shadow_scene_bind_group_layout)
@@ -103,21 +106,25 @@ pub struct ShadowCast<'a> {
     pub view_proj: Mat4,
     pub(crate) camera: &'a wgpu::BindGroup,
     pub(crate) scene: &'a wgpu::BindGroup,
+    /// What the next pass loads: a clear while the map holds an earlier frame's shadows.
+    load: wgpu::LoadOp<f32>,
 }
 
 impl ShadowCast<'_> {
-    /// A render pass onto the map that keeps the casters already there, with the light's view
-    /// bound at group 0 and the scene uniform at group 1.
+    /// A render pass onto the map that keeps the casters of this frame already there, with the
+    /// light's view bound at group 0 and the scene uniform at group 1.
     pub fn begin_render_pass(&mut self, label: &str) -> wgpu::RenderPass<'_> {
-        let mut pass = begin_pass(self.encoder, label, self.view, wgpu::LoadOp::Load);
+        let load = std::mem::replace(&mut self.load, wgpu::LoadOp::Load);
+        let mut pass = begin_pass(self.encoder, label, self.view, load);
         pass.set_bind_group(0, self.camera, &[]);
         pass.set_bind_group(1, self.scene, &[]);
         pass
     }
 }
 
-/// Run `f` for each of `passes`, after clearing the maps if they are stale. Does nothing, and
-/// logs an error, once meshes have been shaded with them. Returns the maps' new state.
+/// Run `f` for each of `passes`, clearing the maps if they are stale: in the first pass `f`
+/// begins, or after it if it begins none. Does nothing, and logs an error, once meshes have been
+/// shaded with them. Returns the maps' new state.
 pub(crate) fn cast(
     (device, queue): (&wgpu::Device, &wgpu::Queue),
     encoder: &mut wgpu::CommandEncoder,
@@ -130,23 +137,20 @@ pub(crate) fn cast(
         return state;
     }
     for pass in passes {
-        if state == ShadowState::Stale {
-            drop(begin_pass(
-                encoder,
-                "shadow.clear",
-                &pass.view,
-                state.load(),
-            ));
-        }
-        f(&mut ShadowCast {
+        let mut cast = ShadowCast {
             device,
             queue,
-            encoder,
+            encoder: &mut *encoder,
             view: &pass.view,
             view_proj: pass.view_proj,
             camera: &pass.camera,
             scene,
-        });
+            load: state.load(),
+        };
+        f(&mut cast);
+        if let load @ wgpu::LoadOp::Clear(_) = cast.load {
+            drop(begin_pass(encoder, "shadow.clear", &pass.view, load));
+        }
     }
     ShadowState::Cast
 }
