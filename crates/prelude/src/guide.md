@@ -441,6 +441,9 @@ mesh_vertex(in);` (wind: time is `scene.eye_time.w`). `scene_light`, `scene_fog`
 and `Transparent` (drawn after the rest, farthest first by the middle of each instance's mesh,
 without depth writes; instance sets after the single instances, in the order queued). Only
 opaque materials cast shadows by default (`.with_casts_shadows(..)`), through their own `vs_main`.
+A cut-out (leaves, fences) that also defines `@fragment fn fs_shadow(in: VsOut)`, which returns
+nothing and `discard`s like its `fs_main` does, casts the shadow of its shape instead of its whole
+card; it may read `mesh_texture`, but not the lights.
 `MaterialDesc::new(..).with_texture()` adds `mesh_texture` and `mesh_sampler` to the scope;
 `p.mesh_textured(mesh, instance, material, texture)` picks the texture per draw, and
 `ctx.gfx.remove_texture(id)` frees one. Textures sample the nearest texel (pixel art) until

@@ -26,6 +26,10 @@ All notable changes to this project are documented here. The format is based on
   into a texture, `Graphics::output_texture`; `resize` and `request_screenshot` work on it, and
   `Graphics::read_output` returns its pixels (not on the web).
   `Graphics::window` panics on a headless one.
+- Cut-out shadows: a material whose WGSL defines `@fragment fn fs_shadow(in: VsOut)` runs it in
+  the shadow maps, where it `discard`s what is not there (by `in`, `scene` or, if textured,
+  `mesh_texture`). Leaves and fences then cast their shape instead of their whole card.
+  `MaterialDesc::with_blend` keeps `casts_shadows` on for such a material.
 - `CustomPass::sampled_depth()` and `sampled_scene()`: a custom pass reads what was drawn before
   it, for soft particles, water, glass and decals. `sampled_depth` is the depth as a
   `texture_2d<f32>` with any sample count (with MSAA a copy of the first sample of each pixel,
