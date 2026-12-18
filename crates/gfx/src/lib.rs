@@ -34,6 +34,7 @@ mod scene_depth;
 mod scene_view;
 mod shadow;
 mod shapes;
+mod sky;
 mod sprite;
 mod target;
 mod text;
@@ -75,7 +76,7 @@ pub use indexed::{
 };
 pub use lights::{
     DirectionalLight, DirectionalShadow, Fog, HeightFog, Lights, MAX_DIRECTIONAL_SHADOWS,
-    MAX_POINT_LIGHTS, MAX_POINT_SHADOWS, PointLight, PointShadow, SCENE_WGSL, SpotCone,
+    MAX_POINT_LIGHTS, MAX_POINT_SHADOWS, PointLight, PointShadow, SCENE_WGSL, Sky, SpotCone,
 };
 pub use material::{
     InstanceSetId, MATERIAL_TEXTURE_WGSL, MATERIAL_WGSL, MaterialBlend, MaterialDesc, MaterialId,

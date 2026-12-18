@@ -202,6 +202,8 @@ pub struct Graphics {
     msaa_depth_bindable: bool,
     /// Copies the multisampled depth for the scene effects; made when they first need it.
     depth_resolve: Option<crate::scene_depth::DepthResolve>,
+    /// Draws [`Lights::sky`]; made when a frame first has one.
+    sky_pass: Option<crate::sky::SkyPass>,
     /// The 3D camera as uploaded at the start of this frame, for the scene effects.
     scene_camera: SceneCamera,
     /// Perspective camera for 3D meshes. Set its fields to move the view.
@@ -688,6 +690,7 @@ impl Graphics {
             scene_depth: None,
             msaa_depth_bindable,
             depth_resolve: None,
+            sky_pass: None,
             scene_camera: SceneCamera::new(&camera3d, reversed_z, None),
             scene_uniform: bytemuck::Zeroable::zeroed(),
             scene_views: HashMap::new(),
@@ -1701,7 +1704,17 @@ impl Graphics {
             (&views, &self.clusters.view),
             self.camera3d.eye,
             self.start.elapsed().as_secs_f32(),
-        );
+        )
+        .seen_from(self.camera3d.eye, &self.scene_camera.view_proj);
+        if self.lights.sky.is_some() && self.sky_pass.is_none() {
+            self.sky_pass = Some(crate::sky::SkyPass::new(
+                &self.device,
+                &self.mesh_formats,
+                [&self.camera_bgl, &self.scene_bgl],
+                self.sample_count,
+                (self.depth_format, self.reversed_z),
+            ));
+        }
         self.queue
             .write_buffer(&self.scene_buf, 0, bytemuck::bytes_of(&self.scene_uniform));
         let have_maps_grown =
@@ -2164,6 +2177,12 @@ impl Graphics {
         (targets, texture)
     }
 
+    /// Whether `frame` shows [`Lights::sky`] behind its scene: not as palette indices, which
+    /// have no gradient.
+    fn draws_sky(&self, frame: &Frame) -> bool {
+        self.lights.sky.is_some() && !frame.indexed
+    }
+
     /// Write the 3D camera and the eye of the scene uniform; they reach the GPU with the next
     /// submit.
     fn write_scene_camera(&self, view_proj: Mat4, eye: [f32; 3]) {
@@ -2175,7 +2194,7 @@ impl Graphics {
         self.queue.write_buffer(
             &self.scene_buf,
             0,
-            bytemuck::bytes_of(&self.scene_uniform.seen_from(eye)),
+            bytemuck::bytes_of(&self.scene_uniform.seen_from(eye, &view_proj)),
         );
     }
 
@@ -2220,7 +2239,8 @@ impl Graphics {
             });
         // The last pass resolves the samples: the mesh pass, or this one without meshes.
         let cleared = targets.targets(self.mesh_batcher.is_empty());
-        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let format = self.scene_format();
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("view.clear"),
             timestamp_writes: self.pass_timer.writes("view.clear"),
             color_attachments: &[Some(cleared.color_attachment(wgpu::LoadOp::Clear(
@@ -2236,8 +2256,11 @@ impl Graphics {
             )),
             occlusion_query_set: None,
             multiview_mask: None,
-        }));
-        let format = self.scene_format();
+        });
+        if let Some(sky) = self.sky_pass.as_ref().filter(|_| self.draws_sky(frame)) {
+            sky.draw(&mut pass, format, [&self.camera3d_bg, &self.scene_bg]);
+        }
+        drop(pass);
         self.mesh_batcher.draw(
             &self.device,
             &self.queue,
@@ -2395,8 +2418,8 @@ impl Graphics {
         // it, and so does a later flush. With HDR the scene target takes the clear colour, so
         // it is tonemapped like the scene (and fog of the same colour meets it seamlessly).
         if first_flush {
-            let (scene, _) = self.scene_targets(frame);
-            let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let (scene, format) = self.scene_targets(frame);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("clear.pass"),
                 timestamp_writes: self.pass_timer.writes("clear.pass"),
                 color_attachments: &[Some(scene.color_attachment(wgpu::LoadOp::Clear(
@@ -2414,6 +2437,10 @@ impl Graphics {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if let Some(sky) = self.sky_pass.as_ref().filter(|_| self.draws_sky(frame)) {
+                sky.draw(&mut pass, format, [&self.camera3d_bg, &self.scene_bg]);
+            }
+            drop(pass);
             // The scene has a depth of its own: the painter's still needs its clear, for
             // the meshes drawn after the scene is closed.
             if frame.scene_open && self.scene_depth.is_some() {

@@ -430,8 +430,11 @@ Lighting: `ctx.gfx.lights` (`Lights`) holds `ambient` + `ambient_intensity`, an 
 `points: Vec<PointLight { position, color, intensity, range, shadow, cone }>` (a spot light with
 `cone: Some(SpotCone { direction, inner, outer })`, angles in radians from the axis; fill the
 rest with `..Default::default()`) and an optional
-`fog: Fog { color, density, height: Option<HeightFog { base, falloff, density }> }`. The default
-is the classic look: a white light from the upper right plus 25% ambient, no fog. Your own
+`fog: Fog { color, density, height: Option<HeightFog { base, falloff, density }> }`, and
+`sky: Some(Sky::default())` (or `Sky { zenith, horizon, ground, sun_size, sun_intensity }`) puts a
+gradient with the sun's disc behind the scene, in place of the clear colour; give the fog the
+horizon's colour. The default
+is the classic look: a white light from the upper right plus 25% ambient, no fog, no sky. Your own
 shaders get the same lighting by prepending `SCENE_WGSL` and binding
 `ctx.gfx.scene_bind_group()` at group 1: `scene_light(world, normal)` and
 `scene_fog(world, color)`. For highlights (wet stone, metal, water) use
