@@ -1,0 +1,25 @@
+[package]
+name = "game-toolkit-gltf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Load glTF 2.0 models (.glb, .gltf) into meshes, textures and animations for game-toolkit."
+keywords = ["gltf", "glb", "mesh", "gamedev", "3d"]
+categories = ["game-development", "rendering::data-formats"]
+
+[dependencies]
+game-toolkit-gfx = { workspace = true }
+gltf        = { workspace = true }
+anyhow      = { workspace = true }
+log         = { workspace = true }
+
+[dev-dependencies]
+image       = { workspace = true }
+pollster    = { workspace = true }
+
+[lints]
+workspace = true

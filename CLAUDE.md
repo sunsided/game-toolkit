@@ -17,12 +17,13 @@ re-exports every subsystem crate's public surface).
 | `audio` | `game-toolkit-audio` | sound load + playback on kira; optional `synth` chiptune |
 | `assets` | `game-toolkit-assets` | asset-path resolution + hot-reload watcher |
 | `aseprite` | `game-toolkit-aseprite` | `.aseprite` + exported-sheet loading into a GPU `SpriteSheet` |
+| `gltf` | `game-toolkit-gltf` | glTF 2.0 (`.glb`/`.gltf`) loading into meshes, textures and materials |
 | `ecs` | `game-toolkit-ecs` | glue for the sillyecs archetype ECS |
 | `ui` | `game-toolkit-ui` | egui debug-overlay integration (feature-gated) |
 | `compute` | `game-toolkit-compute` | GPU compute helpers: WGSL kernels, ping-pong buffers, non-blocking read-back |
-| `prelude` | `game-toolkit` | umbrella + prelude; default features `audio`, `gamepad`; optional `ui`, `aseprite`, `ecs`, `synth`, `vector`, `crt`, `indexed`, `compute` |
+| `prelude` | `game-toolkit` | umbrella + prelude; default features `audio`, `gamepad`; optional `ui`, `aseprite`, `gltf`, `ecs`, `synth`, `vector`, `crt`, `indexed`, `compute` |
 
-**One-way dependencies.** `aseprite` and `compute` depend on `gfx`, never the reverse. No
+**One-way dependencies.** `aseprite`, `gltf` and `compute` depend on `gfx`, never the reverse. No
 renderer types in `core`, no back-edges.
 
 `#![forbid(unsafe_code)]` in every crate - keep it.

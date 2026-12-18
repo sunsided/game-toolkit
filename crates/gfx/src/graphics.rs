@@ -1708,6 +1708,9 @@ impl Graphics {
     /// meshes draw into (and the HDR scene) and, if it casts shadows, one for the shadow
     /// maps. Invalid WGSL panics natively with the compiler's message and is reported as a
     /// device error on the web, like any wgpu validation error.
+    ///
+    /// The same description again gives the material made for it the first time, so a
+    /// loader may ask for its material with every model.
     pub fn create_material(&mut self, desc: &MaterialDesc<'_>) -> MaterialId {
         if desc.normal_mapped {
             self.textures

@@ -602,6 +602,8 @@ pub(crate) struct Registries<'a> {
 
 pub(crate) struct MeshBatcher {
     materials: Vec<Material>,
+    /// The materials made so far by their description, so the same one is made once.
+    known: HashMap<String, MaterialId>,
     /// Whether the queue is sorted and in `instance_vb`.
     uploaded: bool,
     instance_vb: wgpu::Buffer,
@@ -645,6 +647,7 @@ impl MeshBatcher {
         let builtin = MaterialDesc::new("mesh.material", include_str!("mesh.wgsl"));
         Self {
             materials: vec![Material::new(device, setup, &builtin)],
+            known: HashMap::new(),
             uploaded: false,
             instance_vb,
             capacity,
@@ -668,8 +671,15 @@ impl MeshBatcher {
         setup: &PipelineSetup<'_>,
         desc: &MaterialDesc<'_>,
     ) -> MaterialId {
+        // Everything a material is made from, its WGSL included.
+        let key = format!("{desc:?}");
+        if let Some(&known) = self.known.get(&key) {
+            return known;
+        }
         self.materials.push(Material::new(device, setup, desc));
-        MaterialId(self.materials.len() as u32 - 1)
+        let id = MaterialId(self.materials.len() as u32 - 1);
+        self.known.insert(key, id);
+        id
     }
 
     pub fn push(&mut self, draw: Draw) {

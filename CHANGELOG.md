@@ -26,6 +26,15 @@ All notable changes to this project are documented here. The format is based on
   into a texture, `Graphics::output_texture`; `resize` and `request_screenshot` work on it, and
   `Graphics::read_output` returns its pixels (not on the web).
   `Graphics::window` panics on a headless one.
+- glTF models: the new crate `game-toolkit-gltf` (feature `gltf` of `game-toolkit`) loads
+  `.glb` and `.gltf` files. `ctx.load_gltf("ship.glb")?` gives a `Model`, and
+  `model.draw(&mut p, transform)` draws its meshes where its nodes put them, with base colour
+  factor and texture, normal map, alpha mode (cut-outs cast the shadow of their shape) and
+  `doubleSided`, lit by the scene's lights. `ModelData::from_slice(bytes)` reads a file into
+  plain data without a GPU; `upload(&mut gfx)` makes the meshes and textures and
+  `Model::remove` frees them. The lighting is the toolkit's, not physically based: roughness
+  sets the size of the highlight, metallic tints it. Emission, occlusion, the
+  metallic-roughness texture, cameras, lights and morph targets are not read.
 - Normal maps: a material made `.with_normal_map()` gets `mesh_mapped_normal(in)`, the normal
   of the fragment tilted by the map of the texture it draws, and
   `Graphics::set_normal_map(texture, Some(normal_map))` gives a texture its map (a flat one
@@ -107,6 +116,8 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- `Graphics::create_material` gives the material it already made when it is asked for the
+  same description again (label, WGSL and options), so loaders can ask per model.
 - With a depth buffer, the opaque and cut-out meshes of one material draw nearest first (by the
   box around each mesh) instead of in the order of their mesh ids, so the depth test rejects what
   is hidden before it is shaded and written. The instances of one mesh keep the order they were

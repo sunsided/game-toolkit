@@ -28,6 +28,10 @@
   - changed-files:
       - any-glob-to-any-file: crates/aseprite/**
 
+"area: gltf":
+  - changed-files:
+      - any-glob-to-any-file: crates/gltf/**
+
 "area: ecs":
   - changed-files:
       - any-glob-to-any-file: crates/ecs/**
