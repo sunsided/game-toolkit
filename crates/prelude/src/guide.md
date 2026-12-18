@@ -370,6 +370,7 @@ ctx.gfx.camera3d.eye = [2.5, 2.0, 3.5];               // perspective Camera3D (3
 // ctx.gfx.camera3d.design_aspect = Some(16.0 / 9.0); // keep a 16:9 width on narrower windows
 let (x, y) = ctx.input.mouse_pos();
 let ray = ctx.gfx.screen_ray(x, y);                   // Ray { origin, direction } under the mouse
+p.line_3d(ray.origin, ray.at(10.0), Color::RED);      // a line in the 3D scene, for debugging
 let ground = ray.hits_plane([0.0; 3], [0.0, 1.0, 0.0]); // Option<[f32; 3]>; hits_sphere(center, r) -> distance
 let label = ctx.gfx.world_to_screen([0.0, 2.0, 0.0]); // Option<[f32; 2]>: pixels, None behind the camera
 ctx.gfx.request_screenshot("shot.png");               // saves the next presented frame (native only)
@@ -515,7 +516,7 @@ Where the frame time goes: with `preferred_features: wgpu::Features::TIMESTAMP_Q
 `AppConfig`, `ctx.gfx.set_pass_timing(true)` (returns `false` where the adapter can't) times every
 render pass on the GPU, and `ctx.gfx.take_pass_timings()` gives the latest measured frame as
 `Vec<PassTiming { label, start_ms, duration_ms }>` (`None` until a new one is back; not every
-frame is measured). Labels are the toolkit's (`shadow.pass`, `mesh.pass`, `painter.pass`,
+frame is measured). Labels are the toolkit's (`shadow.pass`, `mesh.pass`, `lines.pass`, `painter.pass`,
 `resolve.pass`, `hdr.resolve`, `hdr.bloom`, `hdr.tonemap`, `post.pass`, `blit.pass`) and those
 you give `pass.begin_render_pass(label)`. A pass set up by hand joins in with
 `timestamp_writes: pass.pass_timestamps("name")`. Measure before optimising: a slow `mesh.pass`

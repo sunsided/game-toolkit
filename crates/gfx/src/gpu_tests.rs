@@ -3117,6 +3117,71 @@ fn scene_view_clears_to_its_own_colour() {
     assert_pixel(presented(&gfx, [30, 1]), [0, 0, 0, 255]);
 }
 
+/// A line in the 3D scene shows where no mesh is in front of it, with and without MSAA and in
+/// the HDR scene.
+#[test]
+fn line_3d_is_drawn_through_the_camera_and_hidden_by_nearer_meshes() {
+    for (msaa_samples, hdr) in [(1, false), (4, false), (4, true)] {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let config = crate::GraphicsConfig {
+            depth_format: Some(wgpu::TextureFormat::Depth32Float),
+            msaa_samples,
+            hdr,
+            ..Default::default()
+        };
+        let mut gfx = crate::Graphics::offscreen(gpu, [32, 32], &config);
+        let quad = lit_quad(&mut gfx);
+        // How many pixels of column `x` the red line shows in.
+        let red_in = |gfx: &crate::Graphics, x: u32| {
+            let reds = (0..32).filter(|&y| {
+                let [r, g, b, _] = presented(gfx, [x, y]);
+                r > g.max(b).saturating_add(80)
+            });
+            reds.count()
+        };
+
+        // Across the view at eye level, with nothing else: a pixel or two in every column.
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let mut painter = frame.painter(&mut gfx);
+        painter.line_3d([-9.0, 0.0, 0.0], [9.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0]);
+        drop(painter);
+        gfx.present(frame);
+        let setup = (msaa_samples, hdr);
+        for x in [2, 16, 29] {
+            assert!((1..=2).contains(&red_in(&gfx, x)), "{setup:?}: column {x}");
+        }
+
+        // A green quad a step nearer hides its middle.
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let mut painter = frame.painter(&mut gfx);
+        painter.line_3d([-9.0, 0.0, 0.0], [9.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0]);
+        let nearer = crate::transform::translation([0.0, 0.0, 1.0]);
+        painter.mesh(quad, nearer, [0.0, 1.0, 0.0, 1.0]);
+        drop(painter);
+        gfx.present(frame);
+        assert_eq!(red_in(&gfx, 16), 0, "{setup:?}: hidden behind the quad");
+        assert!(red_in(&gfx, 2) >= 1, "{setup:?}: seen beside the quad");
+
+        // Two painters in a frame: each one's lines stay where they were drawn.
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        for y in [0.5, -0.5] {
+            let mut painter = frame.painter(&mut gfx);
+            painter.line_3d([-9.0, y, 0.0], [9.0, y, 0.0], [1.0, 0.0, 0.0, 1.0]);
+        }
+        gfx.present(frame);
+        let reds: Vec<_> = (0..32)
+            .filter(|&y| {
+                let [r, g, b, _] = presented(&gfx, [16, y]);
+                r > g.max(b).saturating_add(80)
+            })
+            .collect();
+        let (first, last) = (reds[0], reds[reds.len() - 1]);
+        assert!(first < 16 && last >= 16, "{setup:?}: both lines: {reds:?}");
+    }
+}
+
 /// A sky that is blue above, black at eye level and red below, without a sun.
 fn test_sky() -> crate::Sky {
     crate::Sky {

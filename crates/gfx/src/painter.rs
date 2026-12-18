@@ -602,6 +602,14 @@ impl<'a> Painter<'a> {
             .draw_mesh(mesh, MeshInstance::new(model, color.into().to_array()));
     }
 
+    /// Draw a line in the 3D scene from `from` to `to`, one pixel wide: for rays, paths,
+    /// boxes and other things to look at while making a game. Meshes hide it where they are
+    /// nearer (with a depth buffer); it hides nothing from the depth test itself, and is
+    /// not drawn into scene views.
+    pub fn line_3d(&mut self, from: [f32; 3], to: [f32; 3], color: impl Into<Color>) {
+        self.gfx.draw_line_3d(from, to, color.into());
+    }
+
     /// Draw an instance of `mesh` with `material` (from
     /// [`Graphics::create_material`](crate::Graphics::create_material)); `instance` carries
     /// the model matrix, tint and the free `params` the material may read.

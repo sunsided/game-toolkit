@@ -204,6 +204,8 @@ pub struct Graphics {
     depth_resolve: Option<crate::scene_depth::DepthResolve>,
     /// Draws [`Lights::sky`]; made when a frame first has one.
     sky_pass: Option<crate::sky::SkyPass>,
+    /// The lines of [`Painter::line_3d`](crate::Painter::line_3d); made with the first one.
+    lines: Option<crate::lines::Lines>,
     /// The 3D camera as uploaded at the start of this frame, for the scene effects.
     scene_camera: SceneCamera,
     /// Perspective camera for 3D meshes. Set its fields to move the view.
@@ -691,6 +693,7 @@ impl Graphics {
             msaa_depth_bindable,
             depth_resolve: None,
             sky_pass: None,
+            lines: None,
             scene_camera: SceneCamera::new(&camera3d, reversed_z, None),
             scene_uniform: bytemuck::Zeroable::zeroed(),
             scene_views: HashMap::new(),
@@ -2352,7 +2355,27 @@ impl Graphics {
             && self.primitives.is_empty()
             && self.text.is_empty()
             && self.mesh_batcher.is_empty()
+            && self
+                .lines
+                .as_ref()
+                .is_none_or(crate::lines::Lines::is_empty)
             && self.custom.is_empty())
+    }
+
+    /// Queue a line in the 3D scene; see [`Painter::line_3d`](crate::Painter::line_3d).
+    pub(crate) fn draw_line_3d(&mut self, from: [f32; 3], to: [f32; 3], color: Color) {
+        let lines = self.lines.get_or_insert_with(|| {
+            crate::lines::Lines::new(
+                &self.device,
+                &self.mesh_formats,
+                &self.camera_bgl,
+                self.sample_count,
+                (self.depth_format, self.reversed_z),
+            )
+        });
+        let mut linear = crate::lights::linear(color, 1.0);
+        linear[3] = color.a;
+        lines.push(from, to, linear);
     }
 
     pub(crate) fn flush_into(&mut self, frame: &mut Frame) {
@@ -2511,6 +2534,11 @@ impl Graphics {
                 timer: &self.pass_timer,
             },
         );
+        if let Some(lines) = self.lines.as_mut() {
+            let gpu = (&self.device, &self.queue);
+            let onto = (&scene, scene_format);
+            lines.draw(gpu, &mut encoder, onto, &self.camera3d_bg, &self.pass_timer);
+        }
 
         if has_2d {
             frame.encoder = Some(encoder);
