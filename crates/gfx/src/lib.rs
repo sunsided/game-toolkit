@@ -17,6 +17,7 @@ mod crt;
 mod custom;
 mod draw;
 mod frame;
+mod frustum;
 #[cfg(all(test, feature = "indexed", not(target_arch = "wasm32")))]
 mod gpu_tests;
 mod graphics;

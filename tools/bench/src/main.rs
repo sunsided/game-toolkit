@@ -89,6 +89,7 @@ const SCENES_3D: &[Scene] = &[
     Scene::Terrain,
     Scene::Lights,
     Scene::Glass,
+    Scene::Inside,
 ];
 
 const SUITES: &[Suite] = &[

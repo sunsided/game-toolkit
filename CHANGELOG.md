@@ -60,6 +60,12 @@ All notable changes to this project are documented here. The format is based on
   scene passes.
 - Bloom and the tonemap read the output of the `PostStage::Scene` effects directly instead of a
   copy of it in the scene texture.
+- Mesh instances that the camera cannot see are no longer drawn in the scene pass: the box around
+  each is tested against the camera's view, for the frame's camera and for the camera of each
+  scene view. A material with its own `vs_main` takes part only if it gives `vertex_reach`,
+  which must now bound what it moves a vertex by in every direction; without it all its
+  instances are drawn as before. Shadow passes draw what they did. `tools/bench` has the scene
+  `3d/inside` for it.
 - `MaterialDesc` has the new public fields `cull_mode` and `sort_instances`.
 
 ### Fixed

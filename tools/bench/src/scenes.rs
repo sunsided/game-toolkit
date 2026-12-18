@@ -32,6 +32,8 @@ pub enum Scene {
     Glass,
     /// [`Self::Cubes`] with an effect on the HDR scene.
     Graded,
+    /// [`Self::Cubes`] seen from the middle of the grid: three of four cubes are out of view.
+    Inside,
 }
 
 impl Scene {
@@ -197,6 +199,10 @@ impl World {
         let camera = &mut ctx.gfx.camera3d;
         (camera.eye, camera.target) = ([0.0, 40.0, 120.0], [0.0, 0.0, 0.0]);
         match scene {
+            Scene::Inside => {
+                lights.directional = Some(sun(110.0));
+                (camera.eye, camera.target) = ([0.0, 12.0, 0.0], [0.0, 4.0, -100.0]);
+            }
             Scene::Terrain => {
                 lights.directional = Some(sun(90.0));
                 // Low over the near edge, looking across the hills.
@@ -269,7 +275,7 @@ impl World {
                     );
                 }
             }
-            Scene::Cubes | Scene::Graded => self.cubes(&mut p, GRID, None),
+            Scene::Cubes | Scene::Graded | Scene::Inside => self.cubes(&mut p, GRID, None),
             Scene::Sorted => self.cubes(&mut p, GRID, Some(self.sorted)),
             Scene::Lights => self.cubes(&mut p, GRID / 2, None),
             Scene::Glass => self.cubes(&mut p, 45, Some(self.glass)),

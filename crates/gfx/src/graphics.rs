@@ -2138,6 +2138,7 @@ impl Graphics {
                 camera: &self.camera3d_bg,
                 scene: &self.scene_bg,
                 eye: seen.eye,
+                view_proj: seen.view_proj,
                 timer: &self.pass_timer,
             },
         );
@@ -2322,6 +2323,7 @@ impl Graphics {
                     scene: &self.scene_uniform_bg,
                     state,
                     eye: self.camera3d.eye,
+                    view_proj: self.scene_camera.view_proj,
                     timer: &self.pass_timer,
                 },
             );
@@ -2354,6 +2356,7 @@ impl Graphics {
                 camera: &self.camera3d_bg,
                 scene: &self.scene_bg,
                 eye: self.camera3d.eye,
+                view_proj: self.scene_camera.view_proj,
                 timer: &self.pass_timer,
             },
         );
