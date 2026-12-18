@@ -2290,7 +2290,8 @@ fn msaa_vector_composite_survives_a_later_resolve() {
 }
 
 /// The pass timer hands out timestamp writes for the passes of a frame and reads them back
-/// in order, without measuring the frames in between.
+/// in order, also when the frame goes out in two submits, without measuring the frames in
+/// between.
 #[test]
 fn pass_timer_reads_back_the_passes_of_a_frame() {
     let Some((device, queue)) = device() else {
@@ -2302,9 +2303,16 @@ fn pass_timer_reads_back_the_passes_of_a_frame() {
         return;
     }
     let (_texture, view) = target(&device, [4, 4]);
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     timer.begin_frame();
     let mut encoder = device.create_command_encoder(&Default::default());
     for label in ["first", "second"] {
+        if label == "second" {
+            // A frame with two painters submits what the first recorded: the readings of
+            // those passes are resolved in a later submit.
+            let next = device.create_command_encoder(&Default::default());
+            queue.submit([std::mem::replace(&mut encoder, next).finish()]);
+        }
         drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &view,
@@ -2337,6 +2345,8 @@ fn pass_timer_reads_back_the_passes_of_a_frame() {
     assert_eq!(labels, ["first", "second"]);
     assert_eq!(timings[0].start_ms, 0.0);
     assert!(timings[1].start_ms >= timings[0].duration_ms, "{timings:?}");
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "{error:?}");
 
     // And the frame after that is measured again.
     timer.begin_frame();
