@@ -337,7 +337,8 @@ impl Graphics {
     /// ([`Self::output_texture`]) instead of onto a surface. For tests, tools and servers that
     /// render images. Everything else works as with a window, with that texture in its place:
     /// [`Self::resize`] changes its size, and [`Self::request_screenshot`] saves it.
-    /// `GraphicsConfig::vsync` has no meaning here.
+    /// `GraphicsConfig::vsync` has no meaning here, and what needs a window cannot be made for
+    /// it: [`Self::window`] panics, so an egui overlay is out.
     ///
     /// Fails like [`Self::new`], and when the machine has no adapter at all.
     ///
