@@ -35,6 +35,12 @@ All notable changes to this project are documented here. The format is based on
   `Model::remove` frees them. The lighting is the toolkit's, not physically based: roughness
   sets the size of the highlight, metallic tints it. Emission, occlusion, the
   metallic-roughness texture, cameras, lights and morph targets are not read.
+- glTF animations and skins: `model.animate(&mut ctx.gfx, animation, time)` poses a `Model` as
+  an animation has it at a time: nodes move their parts, and the joints of a skin move the
+  vertices of its mesh (on the CPU, through `Graphics::update_mesh`, so shadows and culling
+  follow). `model.animation("walk")` finds one by name, `model.duration(..)` gives its length
+  for looping, and `model.node_transform(model.node("hand")?)` says where a node is, to hang
+  something on it. Cubic spline keys are played as straight lines.
 - Normal maps: a material made `.with_normal_map()` gets `mesh_mapped_normal(in)`, the normal
   of the fragment tilted by the map of the texture it draws, and
   `Graphics::set_normal_map(texture, Some(normal_map))` gives a texture its map (a flat one

@@ -16,6 +16,8 @@ pub struct ModelData {
     pub materials: Vec<MaterialData>,
     /// The textures the materials name, in the order they were met: not the file's.
     pub textures: Vec<TextureData>,
+    pub skins: Vec<SkinData>,
+    pub animations: Vec<AnimationData>,
 }
 
 /// A node: a place in the hierarchy, and maybe a mesh there.
@@ -30,6 +32,8 @@ pub struct NodeData {
     pub scale: [f32; 3],
     /// Index into [`ModelData::meshes`].
     pub mesh: Option<usize>,
+    /// Index into [`ModelData::skins`]: the joints that move the vertices of [`Self::mesh`].
+    pub skin: Option<usize>,
 }
 
 impl NodeData {
@@ -81,6 +85,10 @@ pub struct PrimitiveData {
     pub indices: Vec<u32>,
     /// Index into [`ModelData::materials`].
     pub material: usize,
+    /// For a skinned mesh, the joints of its skin that move each vertex and how much each
+    /// counts; both empty otherwise.
+    pub joints: Vec<[u16; 4]>,
+    pub weights: Vec<[f32; 4]>,
 }
 
 /// How a material's alpha is used.
@@ -216,6 +224,11 @@ impl ModelData {
                 data.nodes[child.index()].parent = Some(node.index());
             }
         }
+        data.skins = document.skins().map(|s| skin_data(&s, buffers)).collect();
+        data.animations = document
+            .animations()
+            .map(|a| animation_data(&a, buffers))
+            .collect();
         let scene = document
             .default_scene()
             .or_else(|| document.scenes().next());
@@ -233,19 +246,28 @@ impl ModelData {
     /// node that is not in the scene. `local` gives the transform of a node to its parent,
     /// e.g. [`NodeData::local`].
     pub fn world(&self, local: impl Fn(usize) -> Mat4) -> Vec<Option<Mat4>> {
-        let mut world = vec![None; self.nodes.len()];
-        let mut open: Vec<_> = self.roots.iter().map(|&root| (root, identity())).collect();
-        while let Some((node, parent)) = open.pop() {
-            // A node reached twice would be a loop: not a tree, so not valid glTF.
-            let Some(place) = world.get_mut(node).filter(|place| place.is_none()) else {
-                continue;
-            };
-            let here = mul(&parent, &local(node));
-            *place = Some(here);
-            open.extend(self.nodes[node].children.iter().map(|&child| (child, here)));
-        }
-        world
+        world(&self.nodes, &self.roots, local)
     }
+}
+
+/// [`ModelData::world`] for `nodes` hanging on `roots`.
+pub(crate) fn world(
+    nodes: &[NodeData],
+    roots: &[usize],
+    local: impl Fn(usize) -> Mat4,
+) -> Vec<Option<Mat4>> {
+    let mut world = vec![None; nodes.len()];
+    let mut open: Vec<_> = roots.iter().map(|&root| (root, identity())).collect();
+    while let Some((node, parent)) = open.pop() {
+        // A node reached twice would be a loop: not a tree, so not valid glTF.
+        let Some(place) = world.get_mut(node).filter(|place| place.is_none()) else {
+            continue;
+        };
+        let here = mul(&parent, &local(node));
+        *place = Some(here);
+        open.extend(nodes[node].children.iter().map(|&child| (child, here)));
+    }
+    world
 }
 
 fn node_data(node: &gltf::Node<'_>) -> NodeData {
@@ -258,6 +280,7 @@ fn node_data(node: &gltf::Node<'_>) -> NodeData {
         rotation,
         scale,
         mesh: node.mesh().map(|m| m.index()),
+        skin: node.skin().map(|s| s.index()),
     }
 }
 
@@ -307,10 +330,24 @@ fn primitive_data(
             .with_uv(uv)
             .with_color(color.map_or([1.0; 4], to_srgb))
     });
+    let vertices: Vec<MeshVertex> = vertices.collect();
+    let joints: Option<Vec<[u16; 4]>> = reader
+        .read_joints(0)
+        .map(|joints| joints.into_u16().collect());
+    let weights: Option<Vec<[f32; 4]>> = reader
+        .read_weights(0)
+        .map(|weights| weights.into_f32().collect());
+    // Skinned only with both, one of each for every vertex.
+    let (joints, weights) = match (joints, weights) {
+        (Some(j), Some(w)) if (j.len(), w.len()) == (vertices.len(), vertices.len()) => (j, w),
+        _ => Default::default(),
+    };
     Some(PrimitiveData {
-        vertices: vertices.collect(),
+        vertices,
         indices,
         material,
+        joints,
+        weights,
     })
 }
 
@@ -409,4 +446,162 @@ fn rgba8(image: &gltf::image::Data) -> Option<Vec<u8>> {
         _ => [channel(p, 0), channel(p, 1), channel(p, 2), channel(p, 3)],
     });
     Some(rgba.collect())
+}
+
+/// The joints of a skinned mesh.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkinData {
+    /// The nodes that are its joints.
+    pub joints: Vec<usize>,
+    /// For each joint, the transform from the mesh to the joint as the mesh was bound.
+    pub inverse_bind: Vec<Mat4>,
+}
+
+/// An animation: values over time for the translation, rotation or scale of nodes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimationData {
+    pub name: Option<String>,
+    /// The time of its last key, in seconds.
+    pub duration: f32,
+    pub channels: Vec<ChannelData>,
+}
+
+/// What an animation does to one property of one node.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChannelData {
+    pub node: usize,
+    /// The times of the keys, rising.
+    pub times: Vec<f32>,
+    /// A value for each key.
+    pub values: Values,
+    /// Whether a value holds until the next key, not blending into it.
+    pub step: bool,
+}
+
+/// The values of a channel, by the property they set.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Values {
+    Translation(Vec<[f32; 3]>),
+    /// Unit quaternions, `[x, y, z, w]`.
+    Rotation(Vec<[f32; 4]>),
+    Scale(Vec<[f32; 3]>),
+}
+
+/// Where a node is relative to its parent: translation, rotation, scale.
+pub(crate) type Local = ([f32; 3], [f32; 4], [f32; 3]);
+
+impl ChannelData {
+    /// Set the property of `local` this channel animates to its value at `time`, which is
+    /// held before the first key and after the last.
+    pub(crate) fn apply(&self, time: f32, local: &mut Local) {
+        if self.times.is_empty() {
+            return;
+        }
+        // The key at or before `time`, the one after it, and how far `time` is between them.
+        let after = self.times.partition_point(|&key| key <= time);
+        let from = after.saturating_sub(1);
+        let to = after.min(self.times.len() - 1);
+        let span = self.times[to] - self.times[from];
+        let t = if self.step || span <= 0.0 {
+            0.0
+        } else {
+            ((time - self.times[from]) / span).clamp(0.0, 1.0)
+        };
+        let lerp = |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t);
+        match &self.values {
+            Values::Translation(v) if to < v.len() => local.0 = lerp(v[from], v[to]),
+            Values::Rotation(v) if to < v.len() => local.1 = slerp(v[from], v[to], t),
+            Values::Scale(v) if to < v.len() => local.2 = lerp(v[from], v[to]),
+            // Fewer values than keys: not valid glTF.
+            _ => {}
+        }
+    }
+}
+
+/// The rotation `t` of the way from `a` to `b` along the shorter arc.
+fn slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    let dot: f32 = a.iter().zip(b).map(|(a, b)| a * b).sum();
+    // `b` and `-b` are the same rotation; the nearer one is the shorter way.
+    let (b, dot) = if dot < 0.0 {
+        (b.map(|c| -c), -dot)
+    } else {
+        (b, dot)
+    };
+    let angle = dot.min(1.0).acos();
+    // Close together the arc is a line, and its sine too small to divide by.
+    let (wa, wb) = if angle < 1e-3 {
+        (1.0 - t, t)
+    } else {
+        let sin = angle.sin();
+        (((1.0 - t) * angle).sin() / sin, (t * angle).sin() / sin)
+    };
+    let q = [0, 1, 2, 3].map(|i| a[i] * wa + b[i] * wb);
+    let length = q.iter().map(|c| c * c).sum::<f32>().sqrt();
+    q.map(|c| c / length)
+}
+
+/// The skin `skin` of the file: its joints and where each was when the mesh was bound.
+fn skin_data(skin: &gltf::Skin<'_>, buffers: &[gltf::buffer::Data]) -> SkinData {
+    let joints: Vec<usize> = skin.joints().map(|joint| joint.index()).collect();
+    let reader = skin.reader(|buffer| buffers.get(buffer.index()).map(|data| data.0.as_slice()));
+    let mut inverse_bind: Vec<Mat4> = reader
+        .read_inverse_bind_matrices()
+        .map(Iterator::collect)
+        .unwrap_or_default();
+    // Without them (or with too few) a joint was bound where the mesh is.
+    inverse_bind.resize(joints.len(), identity());
+    SkinData {
+        joints,
+        inverse_bind,
+    }
+}
+
+/// The animation `animation` of the file, without the channels the toolkit does not play.
+fn animation_data(
+    animation: &gltf::Animation<'_>,
+    buffers: &[gltf::buffer::Data],
+) -> AnimationData {
+    use gltf::animation::Interpolation;
+    use gltf::animation::util::ReadOutputs;
+
+    let channels = animation.channels().filter_map(|channel| {
+        let reader =
+            channel.reader(|buffer| buffers.get(buffer.index()).map(|data| data.0.as_slice()));
+        let times: Vec<f32> = reader.read_inputs()?.collect();
+        let interpolation = channel.sampler().interpolation();
+        // A cubic spline has a tangent before and one after each value.
+        let (every, skip) = match interpolation {
+            Interpolation::CubicSpline => {
+                log::warn!("glTF: a cubic spline animation is played as straight lines");
+                (3, 1)
+            }
+            Interpolation::Linear | Interpolation::Step => (1, 0),
+        };
+        let values = match reader.read_outputs()? {
+            ReadOutputs::Translations(v) => {
+                Values::Translation(v.skip(skip).step_by(every).collect())
+            }
+            ReadOutputs::Rotations(v) => {
+                Values::Rotation(v.into_f32().skip(skip).step_by(every).collect())
+            }
+            ReadOutputs::Scales(v) => Values::Scale(v.skip(skip).step_by(every).collect()),
+            ReadOutputs::MorphTargetWeights(_) => {
+                log::warn!("glTF: an animation of morph targets is skipped");
+                return None;
+            }
+        };
+        Some(ChannelData {
+            node: channel.target().node().index(),
+            times,
+            values,
+            step: interpolation == Interpolation::Step,
+        })
+    });
+    let channels: Vec<ChannelData> = channels.collect();
+    let ends = channels.iter().filter_map(|c| c.times.last().copied());
+    AnimationData {
+        name: animation.name().map(str::to_owned),
+        duration: ends.fold(0.0, f32::max),
+        channels,
+    }
 }

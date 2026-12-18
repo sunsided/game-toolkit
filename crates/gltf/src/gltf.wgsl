@@ -17,6 +17,8 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     let lit = scene_lit(in.world, n, shininess);
     let metallic = clamp(in.params.z, 0.0, 1.0);
     let mirrors = mix(vec3<f32>(0.04), base.rgb, metallic) * (shininess + 8.0) / 25.0;
-    let color = base.rgb * (1.0 - metallic) * lit.diffuse + mirrors * lit.specular;
+    // A metal would mirror its surroundings, which are not there to mirror: it keeps a third
+    // of its diffuse light in their place, where it would be black.
+    let color = base.rgb * mix(1.0, 0.35, metallic) * lit.diffuse + mirrors * lit.specular;
     return vec4<f32>(scene_fog(in.world, color), base.a);
 }
