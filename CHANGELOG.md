@@ -6,6 +6,25 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `MaterialDesc::cull_mode` and `with_cull_mode`: a material can skip the back (or front) of its
+  triangles in the colour passes. `None`, the default, draws both sides as before. The front is
+  the side whose corners run counter-clockwise.
+
+### Changed
+
+- With a depth buffer, opaque and cut-out meshes of one material draw nearest first (by the box
+  around each mesh) instead of in the order of their mesh ids, so the depth test rejects what is
+  hidden before it is shaded and written. Without a depth buffer the order is as before.
+- With HDR and MSAA, the passes into the 3D scene no longer resolve its samples each; the scene
+  is resolved once, when it is complete. `CustomPass::resolve_target` is `None` in a
+  `Frame::custom` pass into the HDR scene, so the resolved scene can no longer be read between
+  scene passes.
+- Bloom and the tonemap read the output of the `PostStage::Scene` effects directly instead of a
+  copy of it in the scene texture.
+- `MaterialDesc` has the new public field `cull_mode`.
+
 ### Fixed
 
 - Emoji and icons in egui overlays (the `ui` feature) showed as boxes: egui ships the fonts for

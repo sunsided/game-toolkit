@@ -172,6 +172,18 @@ impl Bounds {
             half: axes.map(|[_, half]| half),
         }
     }
+
+    /// The squared distance from `eye` to the box around this one placed with `model`; 0 inside
+    /// it.
+    pub fn distance_squared(&self, model: &Mat4, eye: [f32; 3]) -> f32 {
+        let along = |axis: usize| {
+            let column = |c: usize| model[c][axis];
+            let center = (0..3).map(|c| column(c) * self.center[c]).sum::<f32>() + column(3);
+            let half = (0..3).map(|c| column(c).abs() * self.half[c]).sum::<f32>();
+            ((center - eye[axis]).abs() - half).max(0.0)
+        };
+        along(0).powi(2) + along(1).powi(2) + along(2).powi(2)
+    }
 }
 
 pub(crate) struct MeshGpu {

@@ -85,9 +85,8 @@ pub(crate) fn unsupported(
 struct Views {
     /// Multisampled scene target, resolving into `scene`; `None` without MSAA.
     msaa: Option<wgpu::TextureView>,
-    /// The resolved scene, sampled by bloom and tonemap; scene effects copy their result into
-    /// it, tests upload into it.
-    scene_tex: wgpu::Texture,
+    /// The resolved scene, sampled by the scene effects, bloom and the tonemap; tests upload
+    /// into it.
     scene: wgpu::TextureView,
     /// Bloom levels, from half the scene's size down.
     levels: Vec<wgpu::TextureView>,
@@ -246,12 +245,14 @@ impl Hdr {
         self.size = size;
     }
 
-    /// The scene targets, sharing the painter's `depth`.
+    /// The scene targets, sharing the painter's `depth`. Passes onto them do not resolve the
+    /// samples: [`Self::resolve_samples`] does that once, when the scene is complete, as every
+    /// resolve reads the whole multisampled target.
     pub fn targets<'a>(&'a self, depth: Option<&'a wgpu::TextureView>) -> Targets<'a> {
         match &self.views.msaa {
             Some(msaa) => Targets {
                 color: msaa,
-                resolve: Some(&self.views.scene),
+                resolve: None,
                 depth,
             },
             None => Targets {
@@ -262,9 +263,10 @@ impl Hdr {
         }
     }
 
-    /// The resolved scene texture: scene effects copy their result into it, tests fill it.
+    /// The resolved scene texture, for the GPU tests to fill.
+    #[cfg(all(test, feature = "indexed", not(target_arch = "wasm32")))]
     pub fn scene_texture(&self) -> &wgpu::Texture {
-        &self.views.scene_tex
+        self.views.scene.texture()
     }
 
     /// The resolved scene, as the scene effects read it.
@@ -277,14 +279,38 @@ impl Hdr {
         self.size
     }
 
+    /// Resolve the samples of the complete scene into the texture the scene effects, bloom and
+    /// the tonemap read. Nothing without MSAA. The samples are not kept: the next frame clears
+    /// them.
+    pub fn resolve_samples(&self, encoder: &mut wgpu::CommandEncoder) {
+        let Some(msaa) = &self.views.msaa else {
+            return;
+        };
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hdr.resolve"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: msaa,
+                depth_slice: None,
+                resolve_target: Some(&self.views.scene),
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Discard,
+                },
+            })],
+            ..Default::default()
+        }));
+    }
+
     /// Bloom the scene and tonemap it into `out` (cleared first). Once per frame: the
-    /// settings go through `queue.write_buffer`.
+    /// settings go through `queue.write_buffer`. `source` is the scene to read instead of the
+    /// resolved one, of the same size: what the scene effects made of it.
     pub fn resolve(
         &self,
-        queue: &wgpu::Queue,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
         encoder: &mut wgpu::CommandEncoder,
         out: &Targets<'_>,
         settings: &Tonemap,
+        source: Option<&wgpu::TextureView>,
     ) {
         let params = Params {
             exposure: settings.exposure,
@@ -295,12 +321,23 @@ impl Hdr {
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
 
         let v = &self.views;
+        // The two passes that read the scene itself.
+        let read = |bloom| {
+            let shared = (&self.layout, &self.sampler, &self.params);
+            source.map(|source| bind_group(device, shared, source, bloom))
+        };
+        let (prefilter, tonemap) = match source {
+            Some(source) => (read(source), read(&v.levels[0])),
+            None => (None, None),
+        };
+        let prefilter = prefilter.as_ref().unwrap_or(&v.prefilter);
+        let tonemap = tonemap.as_ref().unwrap_or(&v.tonemap);
         if params.strength > 0.0 {
             let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
             fullscreen(
                 encoder,
                 &self.prefilter,
-                &v.prefilter,
+                prefilter,
                 &v.levels[0],
                 None,
                 clear,
@@ -317,7 +354,7 @@ impl Hdr {
         fullscreen(
             encoder,
             &self.tonemap,
-            &v.tonemap,
+            tonemap,
             out.color,
             out.resolve,
             clear,
@@ -383,30 +420,7 @@ impl Views {
             side = [(side[0] / 2).max(1), (side[1] / 2).max(1)];
             levels.push(target("hdr.bloom", side, 1, sampled));
         }
-        let bind = |src: &wgpu::TextureView, bloom: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("hdr.bg"),
-                layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(src),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: params.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(bloom),
-                    },
-                ],
-            })
-        };
+        let bind = |src, bloom| bind_group(device, (layout, sampler, params), src, bloom);
         // Bindings 0 and 3 must differ where a pass writes level 0; the scene is never written
         // by the bloom passes.
         let prefilter = bind(&scene, &scene);
@@ -415,7 +429,6 @@ impl Views {
         let tonemap = bind(&scene, &levels[0]);
         Self {
             msaa,
-            scene_tex,
             scene,
             levels,
             prefilter,
@@ -424,6 +437,37 @@ impl Views {
             tonemap,
         }
     }
+}
+
+/// The bind group of a pass that reads `src`, and `bloom` at binding 3.
+fn bind_group(
+    device: &wgpu::Device,
+    (layout, sampler, params): (&wgpu::BindGroupLayout, &wgpu::Sampler, &wgpu::Buffer),
+    src: &wgpu::TextureView,
+    bloom: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("hdr.bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(src),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: params.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(bloom),
+            },
+        ],
+    })
 }
 
 /// Draw the fullscreen triangle with `pipeline` and `bind_group` into `view`.

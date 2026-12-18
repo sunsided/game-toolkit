@@ -870,6 +870,11 @@ fn draw_quads_and_cast(
             .map_or(crate::MaterialId::DEFAULT, |(wgsl, blend)| {
                 let mut desc = crate::MaterialDesc::new("test", wgsl).with_blend(blend);
                 desc.textured = wgsl.contains("mesh_texture");
+                if wgsl.contains("// cull: back") {
+                    desc.cull_mode = Some(wgpu::Face::Back);
+                } else if wgsl.contains("// cull: front") {
+                    desc.cull_mode = Some(wgpu::Face::Front);
+                }
                 batcher.add_material(device, &setup, &desc)
             });
         let model = crate::transform::translation([0.0, 0.0, q.z]);
@@ -1091,16 +1096,13 @@ fn f16_bits(x: f32) -> u16 {
     (sign | (exp << 10) | ((b >> 13) & 0x3ff)) as u16
 }
 
-/// Tonemap a `size` HDR scene whose texel at `(x, y)` is `scene(x, y)` (grey, linear) with
-/// `settings`, into an sRGB target, and return its pixels.
-fn hdr_resolve(
-    device: &wgpu::Device,
+/// Fill the `size` HDR `texture` so that its texel at `(x, y)` is `scene(x, y)` (grey, linear).
+fn fill_hdr(
     queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
     size: [u32; 2],
     scene: impl Fn(u32, u32) -> f32,
-    settings: &crate::Tonemap,
-) -> Vec<u8> {
-    let hdr = crate::hdr::Hdr::new(device, FORMAT, 1, size);
+) {
     let mut texels = Vec::new();
     for y in 0..size[1] {
         for x in 0..size[0] {
@@ -1109,7 +1111,7 @@ fn hdr_resolve(
         }
     }
     queue.write_texture(
-        hdr.scene_texture().as_image_copy(),
+        texture.as_image_copy(),
         bytemuck::cast_slice(&texels),
         wgpu::TexelCopyBufferLayout {
             offset: 0,
@@ -1122,6 +1124,19 @@ fn hdr_resolve(
             depth_or_array_layers: 1,
         },
     );
+}
+
+/// Tonemap a `size` HDR scene whose texel at `(x, y)` is `scene(x, y)` (grey, linear) with
+/// `settings`, into an sRGB target, and return its pixels.
+fn hdr_resolve(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    size: [u32; 2],
+    scene: impl Fn(u32, u32) -> f32,
+    settings: &crate::Tonemap,
+) -> Vec<u8> {
+    let hdr = crate::hdr::Hdr::new(device, FORMAT, 1, size);
+    fill_hdr(queue, hdr.scene_texture(), size, scene);
     let (tex, view) = target(device, size);
     let mut encoder = device.create_command_encoder(&Default::default());
     let out = Targets {
@@ -1129,8 +1144,101 @@ fn hdr_resolve(
         resolve: None,
         depth: None,
     };
-    hdr.resolve(queue, &mut encoder, &out, settings);
+    hdr.resolve((device, queue), &mut encoder, &out, settings, None);
     read_back(device, queue, encoder, &tex, size)
+}
+
+/// Tonemap settings without bloom.
+fn no_bloom() -> crate::Tonemap {
+    crate::Tonemap {
+        bloom_strength: 0.0,
+        ..crate::Tonemap::default()
+    }
+}
+
+/// Passes onto the multisampled scene do not resolve it; the scene is resolved once, and the
+/// tonemap then shows what they drew.
+#[test]
+fn multisampled_scene_is_resolved_once_for_the_tonemap() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let size = [8, 8];
+    let hdr = crate::hdr::Hdr::new(&device, FORMAT, 4, size);
+    fill_hdr(&queue, hdr.scene_texture(), size, |_, _| 0.0);
+    let scene = hdr.targets(None);
+    assert!(scene.resolve.is_none(), "scene passes do not resolve");
+    let (tex, view) = target(&device, size);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let grey = wgpu::Color {
+        r: 0.5,
+        g: 0.5,
+        b: 0.5,
+        a: 1.0,
+    };
+    drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: None,
+        color_attachments: &[Some(scene.color_attachment(wgpu::LoadOp::Clear(grey)))],
+        ..Default::default()
+    }));
+    hdr.resolve_samples(&mut encoder);
+    // The tonemap writes into the painter's target, which has the scene's sample count.
+    let (msaa, _) = crate::graphics::make_attachments(&device, size, FORMAT, 4, None, false);
+    let out = Targets {
+        color: msaa.as_ref().expect("4 samples make an MSAA texture"),
+        resolve: Some(&view),
+        depth: None,
+    };
+    hdr.resolve((&device, &queue), &mut encoder, &out, &no_bloom(), None);
+    let px = read_back(&device, &queue, encoder, &tex, size);
+    assert!(px[0].abs_diff(aces_srgb(0.5)) <= 2, "{:?}", &px[..4]);
+}
+
+/// With scene effects, bloom and the tonemap read what the effects made of the scene.
+#[test]
+fn tonemap_reads_the_scene_effects_output() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let size = [8, 8];
+    let hdr = crate::hdr::Hdr::new(&device, FORMAT, 1, size);
+    fill_hdr(&queue, hdr.scene_texture(), size, |_, _| 0.0);
+    let effects = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("test.effects"),
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        ..hdr_descriptor(size)
+    });
+    fill_hdr(&queue, &effects, size, |_, _| 0.5);
+    let (tex, view) = target(&device, size);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let out = Targets {
+        color: &view,
+        resolve: None,
+        depth: None,
+    };
+    let source = effects.create_view(&Default::default());
+    let gpu = (&device, &queue);
+    hdr.resolve(gpu, &mut encoder, &out, &no_bloom(), Some(&source));
+    let px = read_back(&device, &queue, encoder, &tex, size);
+    assert!(px[0].abs_diff(aces_srgb(0.5)) <= 2, "{:?}", &px[..4]);
+}
+
+/// A `size` texture in the HDR scene's format, without usages.
+fn hdr_descriptor(size: [u32; 2]) -> wgpu::TextureDescriptor<'static> {
+    wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: crate::HDR_FORMAT,
+        usage: wgpu::TextureUsages::empty(),
+        view_formats: &[],
+    }
 }
 
 /// The sRGB byte of linear `x` after the ACES fit.
@@ -1465,6 +1573,46 @@ fn several_shadow_areas_complete_each_other() {
     assert!(shaded < 20, "shaded through the small area: {shaded}");
 }
 
+/// Each shadow area draws the casters it needs when the depth test lets the meshes draw in an
+/// order of their own, nearest first: the strip, queued last, still shades the ground, although
+/// the quad queued first, far away, is in no area.
+#[test]
+fn shadow_areas_keep_their_casters_when_meshes_are_reordered() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let [ground, strip] = strip_over_ground(None);
+    // Wider than a pixel of the perspective view.
+    let strip = Quad {
+        x: [-0.3, 0.5],
+        ..strip
+    };
+    // Far behind the ground, where its shadow misses everything and no area holds it.
+    let aside = Quad { z: -10.0, ..ground };
+    let area = |center, radius| crate::DirectionalShadow { center, radius };
+    let areas = [area([0.8, 0.0, 0.5], 0.1), area([0.0, 0.0, 0.35], 2.0)];
+    let lights = crate::Lights {
+        ambient_intensity: 0.0,
+        directional: Some(crate::DirectionalLight {
+            direction: [-1.0, 0.0, -1.0],
+            color: Color::WHITE,
+            intensity: 1.0,
+            shadow: Some(areas[0]),
+        }),
+        ..crate::Lights::default()
+    };
+    let eye = crate::Camera3D::new(1.0).eye;
+    let draw = |quads: &[Quad]| {
+        let lit = (&lights, &areas[1..]);
+        let px = draw_quads_with(&device, &queue, lit, eye, quads, Some(false));
+        column(&px, 4)
+    };
+    let lit = draw(&[aside, ground]);
+    assert!(lit > 200, "lit without the strip: {lit}");
+    let shaded = draw(&[aside, ground, strip]);
+    assert!(shaded < 20, "shaded by the strip: {shaded}");
+}
+
 /// `mesh_shadow_texel` tells a vertex stage that it draws a shadow area, whichever it is, and
 /// is zero in the picture.
 #[test]
@@ -1743,6 +1891,72 @@ fn transparent_meshes_blend_back_to_front() {
 
 /// Depth format of [`draw_quads_with`]'s depth buffer.
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// With a depth test, the nearer of two opaque meshes of one material is drawn first, so the
+/// farther one does not reach the target behind it: the red of a half-transparent far quad
+/// would otherwise show through the green near one drawn over it.
+#[test]
+fn nearer_opaque_mesh_is_drawn_first() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let lights = crate::Lights {
+        ambient_intensity: 1.0,
+        directional: None,
+        ..crate::Lights::default()
+    };
+    let quad = |z, tint| Quad {
+        x: [-1.0, 1.0],
+        z,
+        normal: [0.0, 0.0, 1.0],
+        tint,
+        material: None,
+    };
+    // The camera sits at z 5: red at z 0.2 is queued first and is the farther one.
+    let quads = [
+        quad(0.2, [1.0, 0.0, 0.0, 0.5]),
+        quad(0.6, [0.0, 1.0, 0.0, 0.5]),
+    ];
+    let eye = crate::Camera3D::new(1.0).eye;
+    let px = draw_quads_with(&device, &queue, (&lights, &[]), eye, &quads, Some(false));
+    let i = (4 * 8 + 4) * 4;
+    assert!(px[i] == 0 && px[i + 1] > 100, "{:?}", &px[i..i + 4]);
+}
+
+/// A material's `cull_mode` skips that side of its triangles. The quad's corners run
+/// counter-clockwise on the screen, so it shows its front.
+#[test]
+fn material_cull_mode_skips_one_side() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let draw = |wgsl: &'static str| {
+        let quad = Quad {
+            x: [-1.0, 1.0],
+            z: 0.5,
+            normal: [0.0, 0.0, 1.0],
+            tint: [1.0; 4],
+            material: Some((wgsl, crate::MaterialBlend::Opaque)),
+        };
+        let lights = crate::Lights::default();
+        draw_quads(&device, &queue, &lights, EYE, &[quad])[(4 * 8 + 4) * 4]
+    };
+    const BACK: &str = "// cull: back
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return in.color;
+}
+";
+    const FRONT: &str = "// cull: front
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return in.color;
+}
+";
+    assert_eq!(draw(UNLIT), 255, "both sides by default");
+    assert_eq!(draw(BACK), 255, "the front stays");
+    assert_eq!(draw(FRONT), 0, "the front is skipped");
+}
 
 /// In both depth modes the nearer opaque mesh hides the farther one drawn after it: the
 /// clear value, the depth test and the camera's projection agree. A mismatch (say `Less`

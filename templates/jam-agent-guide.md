@@ -437,6 +437,8 @@ materials cast shadows by default (`.with_casts_shadows(..)`), through their own
 `MaterialDesc::new(..).with_texture()` adds `mesh_texture` and `mesh_sampler` to the scope;
 `p.mesh_textured(mesh, instance, material, texture)` picks the texture per draw (nearest
 filtering, no mipmaps), and `ctx.gfx.remove_texture(id)` frees one.
+`.with_cull_mode(Some(wgpu::Face::Back))` skips triangles seen from behind (the front is the side
+whose corners run counter-clockwise): cheaper for closed meshes and for ground seen from above.
 
 Shadows: `shadow: Some(DirectionalShadow { center, radius })` on the directional light
 shadows meshes inside that ball (smaller is sharper; follow the player with `center`, and keep

@@ -1,7 +1,8 @@
 //! Mesh materials: the built-in lit material and your own WGSL ones
 //! ([`crate::Graphics::create_material`]), and the batcher that draws mesh instances with
-//! them: opaque and cut-out ones grouped by material and mesh, transparent ones sorted back to
-//! front after them, and the casters into the shadow maps.
+//! them: opaque and cut-out ones grouped by material and mesh, the nearest group first within a
+//! material, transparent ones sorted back to front after them, and the casters into the shadow
+//! maps.
 
 use std::ops::Range;
 
@@ -72,6 +73,11 @@ pub struct MaterialDesc<'a> {
     /// shadow area of the directional light skips the instances it doesn't need; `None`, the
     /// default, draws them into every area. Not needed without an own `vs_main`.
     pub vertex_reach: Option<f32>,
+    /// Which side of its triangles is not drawn: `None`, the default, draws both.
+    /// `Some(wgpu::Face::Back)` skips the triangles seen from behind, which a closed mesh or a
+    /// ground seen from above hides anyway; they then cost nothing. The front is the side from
+    /// which the corners run counter-clockwise. The shadow maps take both sides regardless.
+    pub cull_mode: Option<wgpu::Face>,
 }
 
 impl<'a> MaterialDesc<'a> {
@@ -84,6 +90,7 @@ impl<'a> MaterialDesc<'a> {
             casts_shadows: true,
             textured: false,
             vertex_reach: None,
+            cull_mode: None,
         }
     }
 
@@ -109,6 +116,12 @@ impl<'a> MaterialDesc<'a> {
     /// Bound how far the vertex stage moves a vertex; see [`Self::vertex_reach`].
     pub fn with_vertex_reach(mut self, reach: f32) -> Self {
         self.vertex_reach = Some(reach);
+        self
+    }
+
+    /// Skip one side of the triangles; see [`Self::cull_mode`].
+    pub fn with_cull_mode(mut self, face: Option<wgpu::Face>) -> Self {
+        self.cull_mode = face;
         self
     }
 }
@@ -223,9 +236,12 @@ impl Material {
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
-                // No backface culling: an opaque mesh relies on the depth test to hide its
-                // back faces, which keeps callers from having to match a winding order.
-                primitive: wgpu::PrimitiveState::default(),
+                // No culling unless asked for: an opaque mesh relies on the depth test to hide
+                // its back faces, which keeps callers from having to match a winding order.
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: desc.cull_mode,
+                    ..Default::default()
+                },
                 depth_stencil: setup.depth_format.map(|format| wgpu::DepthStencilState {
                     depth_write_enabled: Some(depth_write),
                     ..crate::target::depth_test(format, setup.reversed_z)
@@ -369,7 +385,7 @@ pub(crate) struct MeshBatcher {
     uploaded: bool,
     instance_vb: wgpu::Buffer,
     capacity: usize,
-    /// Opaque and cut-out instances; sorted by material and mesh on upload.
+    /// Opaque and cut-out instances; sorted by material and mesh, then nearest first, on upload.
     solid: Vec<Draw>,
     /// Transparent instances; sorted back to front on upload. In `instance_vb` after `solid`.
     transparent: Vec<Draw>,
@@ -380,6 +396,8 @@ pub(crate) struct MeshBatcher {
     runs: Vec<Run>,
     /// What each shadow area of the directional light draws of them, in `instance_vb` as well.
     area_runs: Vec<Vec<Run>>,
+    /// Whether the colour passes test depth, so that the order of opaque instances is free.
+    depth_tested: bool,
 }
 
 impl MeshBatcher {
@@ -402,6 +420,7 @@ impl MeshBatcher {
             flat: Vec::new(),
             runs: Vec::new(),
             area_runs: Vec::new(),
+            depth_tested: setup.depth_format.is_some(),
         }
     }
 
@@ -444,8 +463,19 @@ impl MeshBatcher {
             return;
         }
         self.uploaded = true;
-        // Group by material, texture and mesh so each binds once per group.
-        self.solid.sort_by_key(Draw::key);
+        // Group by material, texture and mesh so each binds once per group. With a depth test
+        // the nearest comes first, within a group and among the groups of a material: the test
+        // then spares the fragment stage, and the target, what is hidden behind it. Without
+        // one the order decides what shows, so it stays as it is.
+        let depth_tested = self.depth_tested;
+        let nearness = |mesh: MeshId, instance: &MeshInstance| {
+            let bounds = meshes.map.get(&mesh).filter(|_| depth_tested);
+            bounds.map_or(0, |m| {
+                m.bounds.distance_squared(&instance.model, eye).to_bits()
+            })
+        };
+        self.solid
+            .sort_by_cached_key(|d| (d.key(), nearness(d.mesh, &d.instance)));
         // Farthest first, by the distance of the instance's origin.
         let distance = |i: &MeshInstance| {
             let [x, y, z, _] = i.model[3];
@@ -454,7 +484,17 @@ impl MeshBatcher {
         self.transparent
             .sort_by(|a, b| distance(&b.instance).total_cmp(&distance(&a.instance)));
         self.flat.clear();
-        self.runs = collect_runs(self.solid.iter().chain(&self.transparent), &mut self.flat);
+        self.runs = collect_runs(self.solid.iter(), &mut self.flat);
+        let flat = &self.flat;
+        self.runs.sort_by_cached_key(|run| {
+            let (material, _, mesh) = run.key;
+            (
+                material,
+                nearness(mesh, &flat[run.instances.start as usize]),
+            )
+        });
+        let transparent = collect_runs(self.transparent.iter(), &mut self.flat);
+        self.runs.extend(transparent);
         let needed = self.areas_to_draw(meshes, areas);
         self.area_runs = (0..areas.len())
             .map(|i| {
@@ -482,18 +522,21 @@ impl MeshBatcher {
         if areas.is_empty() {
             return Vec::new();
         }
-        let mut needed = Vec::with_capacity(self.flat.len());
+        // One entry for each instance in `flat`, which the runs do not follow in order.
+        let mut needed = vec![0; self.flat.len()];
         for run in &self.runs {
             let (material, _, id) = run.key;
             let material = &self.materials[material.0 as usize];
-            let instances = &self.flat[run.instances.start as usize..run.instances.end as usize];
             let mesh = meshes.map.get(&id).filter(|_| material.shadow.is_some());
-            needed.extend(instances.iter().map(|instance| {
-                let (Some(mesh), Some(reach)) = (mesh, material.vertex_reach) else {
-                    return if mesh.is_some() { u8::MAX } else { 0 };
+            for i in run.instances.start as usize..run.instances.end as usize {
+                needed[i] = match (mesh, material.vertex_reach) {
+                    (Some(mesh), Some(reach)) => {
+                        casters::areas_to_draw(areas, &self.flat[i].model, &mesh.bounds, reach)
+                    }
+                    (Some(_), None) => u8::MAX,
+                    (None, _) => 0,
                 };
-                casters::areas_to_draw(areas, &instance.model, &mesh.bounds, reach)
-            }));
+            }
         }
         needed
     }
