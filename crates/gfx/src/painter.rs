@@ -602,6 +602,25 @@ impl<'a> Painter<'a> {
             .draw_mesh(mesh, MeshInstance::new(model, color.into().to_array()));
     }
 
+    /// Draw `texture` in the 3D scene on a quad of `size` world units around `center` that
+    /// always faces the camera: a particle, a glow, a far tree, a marker over a head. It is
+    /// tinted with `color`, unlit, blended by its alpha and behind the fog, casts no shadow,
+    /// and is sorted with the other transparent meshes, farthest first.
+    /// ([`Graphics::white_texture`](crate::Graphics::white_texture) gives a plain square.)
+    ///
+    /// For lit or cut-out billboards, a part of a texture, or thousands in an
+    /// [instance set](crate::Graphics::create_instance_set), write a material whose `vs_main`
+    /// returns `mesh_billboard(in)` and draw a quad of your own with it.
+    pub fn billboard(
+        &mut self,
+        texture: TextureId,
+        center: [f32; 3],
+        size: [f32; 2],
+        color: impl Into<Color>,
+    ) {
+        self.gfx.draw_billboard(texture, center, size, color.into());
+    }
+
     /// Draw a line in the 3D scene from `from` to `to`, one pixel wide: for rays, paths,
     /// boxes and other things to look at while making a game. Meshes hide it where they are
     /// nearer (with a depth buffer); it hides nothing from the depth test itself, and is

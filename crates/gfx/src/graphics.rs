@@ -204,6 +204,9 @@ pub struct Graphics {
     depth_resolve: Option<crate::scene_depth::DepthResolve>,
     /// Draws [`Lights::sky`]; made when a frame first has one.
     sky_pass: Option<crate::sky::SkyPass>,
+    /// The quad and the material of [`Painter::billboard`](crate::Painter::billboard); made
+    /// with the first one.
+    billboard: Option<(MeshId, MaterialId)>,
     /// The lines of [`Painter::line_3d`](crate::Painter::line_3d); made with the first one.
     lines: Option<crate::lines::Lines>,
     /// The 3D camera as uploaded at the start of this frame, for the scene effects.
@@ -693,6 +696,7 @@ impl Graphics {
             msaa_depth_bindable,
             depth_resolve: None,
             sky_pass: None,
+            billboard: None,
             lines: None,
             scene_camera: SceneCamera::new(&camera3d, reversed_z, None),
             scene_uniform: bytemuck::Zeroable::zeroed(),
@@ -1521,6 +1525,40 @@ impl Graphics {
             texture: None,
             instance,
         });
+    }
+
+    /// Queue a quad of `size` world units around `center` that faces the camera and shows
+    /// `texture`; see [`Painter::billboard`](crate::Painter::billboard).
+    pub(crate) fn draw_billboard(
+        &mut self,
+        texture: TextureId,
+        center: [f32; 3],
+        [width, height]: [f32; 2],
+        color: Color,
+    ) {
+        let (mesh, material) = self.billboard.unwrap_or_else(|| {
+            let corners = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+            let vertices = corners.map(|[x, y]| {
+                MeshVertex::new([x, y, 0.0], [0.0, 0.0, 1.0]).with_uv([x + 0.5, 0.5 - y])
+            });
+            // shortcut: no `vertex_reach`, so billboards off screen are still drawn (the box
+            // around the quad does not cover it once it is turned); give them bounds of
+            // their own if thousands of unseen ones turn out to cost.
+            let desc = MaterialDesc::new("billboard", include_str!("billboard.wgsl"))
+                .with_texture()
+                .with_blend(crate::MaterialBlend::Transparent);
+            (
+                self.create_mesh(&vertices, &[0_u16, 1, 2, 0, 2, 3]),
+                self.create_material(&desc),
+            )
+        });
+        self.billboard = Some((mesh, material));
+        let model = crate::transform::mul(
+            &crate::transform::translation(center),
+            &crate::transform::scale([width, height, 1.0]),
+        );
+        let instance = MeshInstance::new(model, color.to_array());
+        self.draw_mesh_textured(mesh, instance, material, texture);
     }
 
     /// Queue one instance of `mesh` drawn with a textured `material` sampling `texture`; see

@@ -384,6 +384,7 @@ ctx.gfx.camera3d.eye = [2.5, 2.0, 3.5];               // perspective Camera3D (3
 let (x, y) = ctx.input.mouse_pos();
 let ray = ctx.gfx.screen_ray(x, y);                   // Ray { origin, direction } under the mouse
 p.line_3d(ray.origin, ray.at(10.0), Color::RED);      // a line in the 3D scene, for debugging
+p.billboard(texture, [0.0, 2.0, 0.0], [1.0, 1.0], Color::WHITE); // a textured quad facing the camera
 let ground = ray.hits_plane([0.0; 3], [0.0, 1.0, 0.0]); // Option<[f32; 3]>; hits_sphere(center, r) -> distance
 let label = ctx.gfx.world_to_screen([0.0, 2.0, 0.0]); // Option<[f32; 2]>: pixels, None behind the camera
 ctx.gfx.request_screenshot("shot.png");               // saves the next presented frame (native only)
@@ -468,6 +469,8 @@ nothing and `discard`s like its `fs_main` does, casts the shadow of its shape in
 card; it may read `mesh_texture`, but not the lights.
 `MaterialDesc::new(..).with_texture()` adds `mesh_texture` and `mesh_sampler` to the scope;
 `p.mesh_textured(mesh, instance, material, texture)` picks the texture per draw, and
+a material whose `vs_main` is `return mesh_billboard(in);` turns its meshes to face the camera
+(`p.billboard(..)` is that with a quad, unlit and blended; no particle emitter comes with it);
 `ctx.gfx.remove_texture(id)` frees one. Textures sample the nearest texel (pixel art) until
 `ctx.gfx.set_texture_filter(tex, TextureFilter::Smooth)`: blended texels, mipmaps (made then) and
 anisotropic filtering, which is what the surfaces of a 3D scene want, as they flicker in the

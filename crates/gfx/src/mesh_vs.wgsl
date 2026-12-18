@@ -38,6 +38,32 @@ fn mesh_vertex(in: MeshVertexIn) -> VsOut {
     return out;
 }
 
+// An axis of the view in the world, 0 for right and 1 for up: that row of the camera, without
+// what a lens shift adds to it along the view.
+fn mesh_view_axis(row: i32) -> vec3<f32> {
+    let m = camera.view_proj;
+    let axis = vec3<f32>(m[0][row], m[1][row], m[2][row]);
+    // Along the view for a perspective camera, nothing for an orthographic one.
+    let depth = vec3<f32>(m[0][3], m[1][3], m[2][3]);
+    return normalize(axis - depth * (dot(axis, depth) / max(dot(depth, depth), 1e-12)));
+}
+
+// `mesh_vertex` for a billboard: the instance stays where it is and as large as it is, but its
+// x and y axes lie along the view's right and up, so a flat mesh in the xy plane faces the
+// camera from wherever it looks (in a scene view too). For a `vs_main` of your own, as
+// `return mesh_billboard(in);`. It turns a vertex by up to the size of the mesh: a material
+// with `vertex_reach` has to count that in. In a shadow pass the camera is the light, so one
+// that casts shadows faces the light there, and each face of a point light's cube by itself.
+fn mesh_billboard(in: MeshVertexIn) -> VsOut {
+    let right = mesh_view_axis(0);
+    let up = mesh_view_axis(1);
+    var facing = in;
+    facing.model_0 = vec4<f32>(right * length(in.model_0.xyz), 0.0);
+    facing.model_1 = vec4<f32>(up * length(in.model_1.xyz), 0.0);
+    facing.model_2 = vec4<f32>(cross(right, up) * length(in.model_2.xyz), 0.0);
+    return mesh_vertex(facing);
+}
+
 // The width of a texel in world units while the vertex stage draws a shadow area of the
 // directional light, and 0 while it draws anything else. For a `vs_main` that places what casts
 // shadows differently.
