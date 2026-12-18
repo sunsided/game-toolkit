@@ -3295,6 +3295,103 @@ fn instance_set_casts_shadows() {
     );
 }
 
+/// A cut-out with an `fs_shadow` casts the shadow of what that leaves, by a test of its own or
+/// by its texture; without one it casts its whole card.
+#[test]
+fn cut_out_material_casts_the_shadow_of_what_is_left() {
+    // Nothing of the casters themselves shows: what darkens the wall is their shadow.
+    const CARD: &str = "
+        @fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+            discard;
+            return vec4<f32>(0.0);
+        }";
+    const UPPER_HALF: &str = "
+        @fragment fn fs_shadow(in: VsOut) {
+            if in.world.y < 0.0 { discard; }
+        }";
+    const WHERE_TEXTURED: &str = "
+        @fragment fn fs_shadow(in: VsOut) {
+            if textureSample(mesh_texture, mesh_sampler, in.uv).a < 0.5 { discard; }
+        }";
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [64, 64], &config);
+    gfx.lights = crate::Lights {
+        ambient_intensity: 0.0,
+        // Straight onto the wall.
+        directional: Some(crate::DirectionalLight {
+            direction: [0.0, 0.0, 1.0],
+            color: Color::WHITE,
+            intensity: 1.0,
+            shadow: Some(crate::DirectionalShadow {
+                center: [0.0; 3],
+                radius: 6.0,
+            }),
+        }),
+        ..Default::default()
+    };
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    let vertices = corners.map(|[x, y]| {
+        crate::MeshVertex::new([x, y, 0.0], [0.0, 0.0, 1.0]).with_uv([x * 0.5 + 0.5, 0.25])
+    });
+    let quad = gfx.create_mesh(&vertices, &[0_u16, 1, 2, 0, 2, 3]);
+    let wall = crate::transform::scale([4.0, 4.0, 1.0]);
+    let caster = crate::MeshInstance::new(crate::transform::translation([0.0, 0.0, 1.0]), [1.0; 4]);
+    // Solid on the left, nothing on the right.
+    let half = gfx.create_texture_rgba(2, 1, &[255, 255, 255, 255, 0, 0, 0, 0], None);
+
+    let cut_out = crate::MaterialBlend::AlphaToCoverage;
+    let card = crate::MaterialDesc::new("test.card", CARD).with_blend(cut_out);
+    assert!(!card.casts_shadows, "a cut-out casts no shadow by itself");
+    let card = gfx.create_material(&card.with_casts_shadows(true));
+    let upper = format!("{CARD}{UPPER_HALF}");
+    let upper = crate::MaterialDesc::new("test.upper", &upper).with_blend(cut_out);
+    assert!(upper.casts_shadows, "one with an fs_shadow does");
+    let upper = gfx.create_material(&upper);
+    let textured = format!("{CARD}{WHERE_TEXTURED}");
+    let textured = crate::MaterialDesc::new("test.textured", &textured)
+        .with_blend(cut_out)
+        .with_texture();
+    let textured = gfx.create_material(&textured);
+
+    let mut lit = |material: Option<crate::MaterialId>| {
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let mut painter = frame.painter(&mut gfx);
+        painter.mesh(quad, wall, [1.0; 4]);
+        match material {
+            Some(material) if material == textured => {
+                painter.mesh_textured(quad, caster, material, half);
+            }
+            Some(material) => painter.mesh_ex(quad, caster, material),
+            None => {}
+        }
+        drop(painter);
+        gfx.present(frame);
+        let pixels = gfx.read_output().expect("a headless Graphics");
+        let (pixels, _) = pixels.as_chunks::<4>();
+        pixels.iter().filter(|p| p[0] > 128).count()
+    };
+    let alone = lit(None);
+    let whole = alone - lit(Some(card));
+    let upper = alone - lit(Some(upper));
+    let textured = alone - lit(Some(textured));
+    assert!(
+        whole > 60,
+        "the whole card shades {whole} of {alone} pixels"
+    );
+    for (name, part) in [("upper half", upper), ("textured half", textured)] {
+        assert!(
+            part * 100 > whole * 35 && part * 100 < whole * 65,
+            "the {name} shades {part} pixels, the whole card {whole}"
+        );
+    }
+}
+
 /// A texture's filter decides what shows between and across its texels: the nearest one, a
 /// blend of those around, or with smaller levels the mean of all that a pixel covers.
 #[test]

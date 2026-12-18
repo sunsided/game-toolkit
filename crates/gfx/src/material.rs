@@ -69,9 +69,16 @@ pub struct MaterialDesc<'a> {
     /// `@fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32>` (linear colour, alpha),
     /// and may define `@vertex fn vs_main(in: MeshVertexIn) -> VsOut`, e.g. to bend `in.pos`
     /// before calling `mesh_vertex(in)`. The scene's time is `scene.eye_time.w`.
+    ///
+    /// A cut-out may also define `@fragment fn fs_shadow(in: VsOut)`, which returns nothing
+    /// and `discard`s where the material is not there: the shadow maps then take the shape
+    /// that is left, not the whole card. It runs once per shadow map, so keep it to the test
+    /// (`in`, `scene` and, for a textured material, `mesh_texture` are there; the lights and
+    /// the shadow maps are not, as they are being drawn).
     pub wgsl: &'a str,
     pub blend: MaterialBlend,
-    /// Whether instances drawn with it cast shadows, through its own vertex stage.
+    /// Whether instances drawn with it cast shadows, through its own vertex stage and its
+    /// `fs_shadow`, if it has one.
     pub casts_shadows: bool,
     /// Whether the fragment stage samples a texture, chosen per draw with
     /// [`crate::Painter::mesh_textured`]: `mesh_texture` and `mesh_sampler` are then in scope
@@ -114,10 +121,11 @@ impl<'a> MaterialDesc<'a> {
     }
 
     /// Set the blend; cut-out and transparent materials then cast no shadows (the shadow
-    /// maps hold depth only, so a cut-out would cast its whole card).
+    /// maps hold depth only, so a cut-out would cast its whole card), unless the WGSL has an
+    /// `fs_shadow` that cuts the shadow out too (see [`Self::wgsl`]).
     pub fn with_blend(mut self, blend: MaterialBlend) -> Self {
         self.blend = blend;
-        self.casts_shadows = blend == MaterialBlend::Opaque;
+        self.casts_shadows = blend == MaterialBlend::Opaque || has_shadow_fragment(self.wgsl);
         self
     }
 
@@ -208,6 +216,8 @@ struct Material {
     blend: MaterialBlend,
     /// Its colour pipelines bind a texture at group 2.
     textured: bool,
+    /// Its shadow pipeline does too: it is textured and cuts its shadow out in `fs_shadow`.
+    shadow_textured: bool,
     /// How far its vertex stage moves a vertex at most; `None` if that is unknown.
     vertex_reach: Option<f32>,
     /// Whether its instances draw nearest first within a mesh.
@@ -288,17 +298,29 @@ impl Material {
                 cache: None,
             })
         };
+        // Depth only: a fragment stage is there just to discard, with the texture it may read.
+        let shadow_fragment = has_shadow_fragment(desc.wgsl);
+        let shadow_textured = shadow_fragment && desc.textured;
         let shadow = desc.casts_shadows.then(|| {
+            let mut groups = vec![Some(setup.camera_bgl), Some(setup.scene_uniform_bgl)];
+            if shadow_textured {
+                groups.push(Some(setup.texture_bgl));
+            }
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("mesh.shadow.layout"),
-                bind_group_layouts: &[Some(setup.camera_bgl), Some(setup.scene_uniform_bgl)],
+                bind_group_layouts: &groups,
                 immediate_size: 0,
             });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("mesh.shadow.pipeline"),
                 layout: Some(&layout),
                 vertex: vertex.clone(),
-                fragment: None,
+                fragment: shadow_fragment.then(|| wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_shadow"),
+                    compilation_options: Default::default(),
+                    targets: &[],
+                }),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: Some(crate::shadow::depth_stencil()),
                 multisample: wgpu::MultisampleState::default(),
@@ -309,6 +331,7 @@ impl Material {
         Self {
             blend: desc.blend,
             textured: desc.textured,
+            shadow_textured,
             vertex_reach: if has_own_vertices {
                 desc.vertex_reach
             } else {
@@ -319,6 +342,12 @@ impl Material {
             shadow,
         }
     }
+}
+
+/// Whether a material's `wgsl` has a fragment stage for the shadow maps.
+// shortcut: a text search, as for `vs_main`: an `fs_shadow` in a comment counts.
+fn has_shadow_fragment(wgsl: &str) -> bool {
+    wgsl.contains("fn fs_shadow")
 }
 
 /// Which of a material's pipelines a pass uses.
@@ -919,8 +948,8 @@ impl MeshBatcher {
                 pass.set_pipeline(p);
                 bound = Some(material);
             }
-            // Shadow pipelines have no fragment stage, so no texture group either.
-            if m.textured && matches!(stage, Stage::Colour(_)) {
+            // A shadow pipeline has a texture group only where its `fs_shadow` may read it.
+            if m.textured && (matches!(stage, Stage::Colour(_)) || m.shadow_textured) {
                 let texture = run.texture.unwrap_or(registries.textures.white());
                 if bound_texture != Some(texture) {
                     pass.set_bind_group(2, registries.textures.bind_group(texture), &[]);
