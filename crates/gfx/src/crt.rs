@@ -427,6 +427,10 @@ impl PostEffect for CrtEffect {
     fn uses_history(&self) -> bool {
         self.settings.persistence > 0.0
     }
+
+    fn uses_depth(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

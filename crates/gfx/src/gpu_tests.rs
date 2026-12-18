@@ -2168,6 +2168,62 @@ fn single_sample_depth_buffer_is_sampleable() {
     );
 }
 
+/// A scene effect that notes whether it was given the depth, and reads it or not.
+struct DepthProbe {
+    reads: bool,
+    given: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl crate::PostEffect for DepthProbe {
+    fn apply(&mut self, pass: &mut crate::PostPass<'_>) {
+        let given = pass.depth.is_some();
+        self.given
+            .store(given, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn uses_depth(&self) -> bool {
+        self.reads
+    }
+}
+
+/// A multisampled depth buffer is copied for the scene effects only when one of them reads it.
+#[test]
+fn multisampled_depth_is_copied_only_for_an_effect_that_reads_it() {
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        msaa_samples: 4,
+        hdr: true,
+        ..Default::default()
+    };
+    for reads in [true, false] {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let mut gfx = crate::Graphics::offscreen(gpu, [16, 16], &config);
+        // GL gives the scene effects no depth at all.
+        if gfx.adapter_info().backend == wgpu::Backend::Gl {
+            return;
+        }
+        let given = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(!reads));
+        let probe = DepthProbe {
+            reads,
+            given: given.clone(),
+        };
+        gfx.add_post_effect(crate::PostStage::Scene, probe);
+        let quad = lit_quad(&mut gfx);
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let mut painter = frame.painter(&mut gfx);
+        painter.mesh(quad, crate::transform::identity(), [0.0, 1.0, 0.0, 1.0]);
+        drop(painter);
+        gfx.present(frame);
+        let given = given.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            given, reads,
+            "depth given to an effect that reads it: {reads}"
+        );
+    }
+}
+
 /// The scene effects read a multisampled depth buffer through a copy of its first sample, in
 /// the same convention as the buffer itself; with stencil, through its depth only.
 #[test]

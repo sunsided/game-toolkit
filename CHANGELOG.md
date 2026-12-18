@@ -89,6 +89,11 @@ All notable changes to this project are documented here. The format is based on
   0.34 ms instead of 2.57 ms. A material with its own `vs_main` and no `vertex_reach` is drawn
   into every face as before.
 - `MaterialDesc` has the new public fields `cull_mode` and `sort_instances`.
+- With MSAA, the depth of the HDR scene is copied for the scene effects only when an enabled one
+  reads it: `PostEffect::uses_depth` (new, `true` by default) says so, and `ShaderEffect` and
+  `CrtEffect` return `false`. `PostPass::depth` is `None` otherwise. A scene with one
+  `ShaderEffect` saves that pass: 5.04 ms instead of 5.44 ms of GPU time in the bench's
+  `3d-hdr/graded`.
 - Multisampled without HDR, the passes of a painter (meshes, each run of 2D layers, custom passes
   on a layer) no longer each resolve the MSAA texture into the target: one `resolve.pass` does
   it after the last of them, which takes 6 to 19 % off the GPU time of the bench's 3D scenes

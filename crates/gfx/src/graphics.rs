@@ -1873,7 +1873,8 @@ impl Graphics {
             // so GL gets none; find out why before offering it there.
             _ if !self.msaa_depth_bindable => None,
             Some(depth) if self.sample_count == 1 => Some(crate::scene_depth::depth_only(depth)),
-            Some(depth) => Some(
+            // Copying costs a pass over the scene: only for an effect that reads the copy.
+            Some(depth) if self.post.wants_depth(PostStage::Scene) => Some(
                 self.depth_resolve
                     .get_or_insert_with(|| crate::scene_depth::DepthResolve::new(&self.device))
                     .run(&self.device, encoder, depth, size, &self.pass_timer)
