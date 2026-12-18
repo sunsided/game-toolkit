@@ -30,7 +30,7 @@ use crate::shapes::ShapeBatcher;
 use crate::sprite::SpriteBatcher;
 use crate::target::Targets;
 use crate::text::TextSystem;
-use crate::texture::{TextureId, TextureRegistry, TextureWrap};
+use crate::texture::{TextureFilter, TextureId, TextureRegistry, TextureWrap};
 use crate::transform::Mat4;
 #[cfg(feature = "vector")]
 use crate::vector::VectorPass;
@@ -1262,15 +1262,19 @@ impl Graphics {
     /// `width * height * 4` bytes for the texture's size; create the texture once with
     /// [`Self::create_texture_rgba`]. Unknown ids and size mismatches are logged and ignored.
     pub fn update_texture_rgba(&mut self, id: TextureId, rgba: &[u8]) {
-        if !self.textures.write_rgba(&self.queue, id, rgba) {
+        if !self
+            .textures
+            .write_rgba((&self.device, &self.queue), id, rgba)
+        {
             log::warn!("update_texture_rgba: unknown or unwritable {id:?}, or wrong data size");
         }
     }
 
     /// Make a texture the game created itself drawable like any other [`TextureId`]: the
     /// output of a compute shader, a render target, a video frame decoded on the GPU. The
-    /// registry takes ownership of `texture` and samples it through `view` (nearest filtering,
-    /// [`TextureWrap::Clamp`] until changed with [`Self::set_texture_wrap`]).
+    /// registry takes ownership of `texture` and samples it through `view` (nearest filtering
+    /// and [`TextureWrap::Clamp`], until changed with [`Self::set_texture_filter`] and
+    /// [`Self::set_texture_wrap`]).
     ///
     /// `texture` needs [`wgpu::TextureUsages::TEXTURE_BINDING`] and `view` a filterable float
     /// format with a 2D dimension. The sprite shader reads `view` as linear color, so use an
@@ -1313,6 +1317,24 @@ impl Graphics {
         if !self.textures.set_wrap(&self.device, id, wrap) {
             log::warn!("set_texture_wrap: unknown {id:?}");
         }
+    }
+
+    /// Choose how `id` is sampled: [`TextureFilter::Nearest`] (the default for every texture)
+    /// for pixel art, [`TextureFilter::Linear`] for smooth pictures, and
+    /// [`TextureFilter::Smooth`] for the surfaces of a 3D scene, with mipmaps (made here, for
+    /// textures loaded or made from RGBA pixels) and anisotropic filtering. It holds for
+    /// sprites and for textured mesh materials alike, and survives hot-reloads and
+    /// [`Self::update_texture_rgba`]. Unknown ids are ignored.
+    pub fn set_texture_filter(&mut self, id: TextureId, filter: TextureFilter) {
+        let gpu = (&self.device, &self.queue);
+        if !self.textures.set_filter(gpu.0, gpu.1, id, filter) {
+            log::warn!("set_texture_filter: unknown {id:?}");
+        }
+    }
+
+    /// The [`TextureFilter`] of `id`, or `None` for an unknown id.
+    pub fn texture_filter(&self, id: TextureId) -> Option<TextureFilter> {
+        self.textures.get(id).map(|t| t.filter)
     }
 
     /// The [`TextureWrap`] mode of `id`, or `None` for an unknown id.

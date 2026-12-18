@@ -557,7 +557,7 @@ fn shader_effect_reads_its_source_texture() {
     assert_eq!(run(&mut effect, &textures), [255, 0, 0]);
     // Updated in place, the way a game uploads a new frame each frame.
     let green = [0u8, 255, 0, 255].repeat(4);
-    assert!(textures.write_rgba(&queue, source, &green));
+    assert!(textures.write_rgba((&device, &queue), source, &green));
     assert_eq!(run(&mut effect, &textures), [0, 255, 0]);
     effect.set_source(None);
     assert_eq!(run(&mut effect, &textures), [0, 0, 255]);
@@ -2897,4 +2897,99 @@ fn instance_set_casts_shadows() {
         alone > shaded + 50 && alone < shaded + 200,
         "{alone} lit pixels without the set, {shaded} with it"
     );
+}
+
+/// A texture's filter decides what shows between and across its texels: the nearest one, a
+/// blend of those around, or with smaller levels the mean of all that a pixel covers.
+#[test]
+fn texture_filter_blends_texels_and_levels() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [64, 64], &crate::GraphicsConfig::default());
+    // One black and one white texel side by side, and a checkerboard of single texels.
+    let pair = gfx.create_texture_rgba(2, 1, &[0, 0, 0, 255, 255, 255, 255, 255], None);
+    let checks: Vec<u8> = (0..64 * 64)
+        .flat_map(|i| [[0, 0, 0, 255], [255, 255, 255, 255]][(i % 64 + i / 64) % 2])
+        .collect();
+    let board = gfx.create_texture_rgba(64, 64, &checks, None);
+    assert_eq!(
+        gfx.texture_filter(board),
+        Some(crate::TextureFilter::Nearest)
+    );
+
+    // The pair over the whole picture, then the board on 8 x 8 pixels in a corner.
+    let draw = |gfx: &mut crate::Graphics| {
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let mut painter = frame.painter(gfx);
+        painter.sprite(pair, [0.0, 0.0], [64.0, 64.0]);
+        painter.sprite(board, [0.0, 0.0], [8.0, 8.0]);
+        drop(painter);
+        gfx.present(frame);
+        // In the middle of the pair, where its texels meet, and the pixels of the board.
+        let small: Vec<u8> = (0..64).map(|i| presented(gfx, [i % 8, i / 8])[0]).collect();
+        (presented(gfx, [32, 40])[0], small)
+    };
+    let (between, small) = draw(&mut gfx);
+    assert!(
+        between == 0 || between == 255,
+        "one texel or the other: {between}"
+    );
+    assert!(
+        small.iter().all(|v| *v == 0 || *v == 255),
+        "single texels: {small:?}"
+    );
+
+    gfx.set_texture_filter(pair, crate::TextureFilter::Linear);
+    gfx.set_texture_filter(board, crate::TextureFilter::Smooth);
+    assert_eq!(
+        gfx.texture_filter(board),
+        Some(crate::TextureFilter::Smooth)
+    );
+    let (between, small) = draw(&mut gfx);
+    assert!((100..230).contains(&between), "a blend of both: {between}");
+    // Half black and half white light is 188 in sRGB.
+    assert!(
+        small.iter().all(|v| v.abs_diff(188) < 8),
+        "the mean of the texels: {small:?}"
+    );
+
+    // Back at the nearest texel the board shows single texels again, not the smaller levels
+    // it keeps.
+    gfx.set_texture_filter(board, crate::TextureFilter::Nearest);
+    let (_, small) = draw(&mut gfx);
+    assert!(
+        small.iter().all(|v| *v == 0 || *v == 255),
+        "single texels again: {small:?}"
+    );
+    gfx.set_texture_filter(board, crate::TextureFilter::Smooth);
+
+    // New pixels reach the smaller levels too.
+    let red: Vec<u8> = (0..64 * 64).flat_map(|_| [255, 0, 0, 255]).collect();
+    gfx.update_texture_rgba(board, &red);
+    draw(&mut gfx);
+    assert_pixel(presented(&gfx, [4, 4]), [255, 0, 0, 255]);
+}
+
+/// The smaller levels weight colour by alpha: the colour of see-through texels does not show.
+#[test]
+fn texture_filter_keeps_the_colour_of_see_through_texels_out() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [16, 16], &crate::GraphicsConfig::default());
+    // Opaque green and wholly see-through magenta, in a checkerboard.
+    let checks: Vec<u8> = (0..16 * 16)
+        .flat_map(|i| [[0, 255, 0, 255], [255, 0, 255, 0]][(i % 16 + i / 16) % 2])
+        .collect();
+    let board = gfx.create_texture_rgba(16, 16, &checks, None);
+    gfx.set_texture_filter(board, crate::TextureFilter::Smooth);
+    let mut frame = gfx.begin_frame().expect("a headless frame");
+    frame
+        .painter(&mut gfx)
+        .sprite(board, [0.0, 0.0], [2.0, 2.0]);
+    gfx.present(frame);
+    // Half covered by green over black: no red or blue from the magenta.
+    let [r, g, b, _] = presented(&gfx, [0, 0]);
+    assert!(r < 4 && b < 4 && (100..230).contains(&g), "{:?}", [r, g, b]);
 }

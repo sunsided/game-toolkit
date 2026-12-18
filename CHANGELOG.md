@@ -33,6 +33,11 @@ All notable changes to this project are documented here. The format is based on
   or sprite shows. `resize_scene_view`, `scene_view_size` and `remove_scene_view` manage it. A
   view uses the frame's lights and shadow maps, casts no shadows, and takes no custom passes
   yet.
+- `Graphics::set_texture_filter(id, TextureFilter)`: a texture is sampled `Nearest` (as before,
+  and by default), `Linear`, or `Smooth`: linear with mipmaps and anisotropic filtering, for the
+  surfaces of a 3D scene. The mipmaps are made on the GPU when `Smooth` is set (colour weighted
+  by alpha) and again after `update_texture_rgba` and a hot-reload. It holds for textured mesh
+  materials and sprites alike; `texture_filter` reads it back.
 - Picking and labels in 3D: `Camera3D::screen_ray(at, size)` gives the `Ray` into the scene under
   a pixel, with `Ray::hits_plane` (the place on the ground under the mouse), `hits_sphere` and
   `at`; `Camera3D::world_to_screen(world, size)` gives the pixel a place shows at. `Graphics`

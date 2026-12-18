@@ -432,8 +432,12 @@ mesh_vertex(in);` (wind: time is `scene.eye_time.w`). `scene_light`, `scene_fog`
 and `Transparent` (drawn after the rest, farthest first, without depth writes). Only opaque
 materials cast shadows by default (`.with_casts_shadows(..)`), through their own `vs_main`.
 `MaterialDesc::new(..).with_texture()` adds `mesh_texture` and `mesh_sampler` to the scope;
-`p.mesh_textured(mesh, instance, material, texture)` picks the texture per draw (nearest
-filtering, no mipmaps), and `ctx.gfx.remove_texture(id)` frees one.
+`p.mesh_textured(mesh, instance, material, texture)` picks the texture per draw, and
+`ctx.gfx.remove_texture(id)` frees one. Textures sample the nearest texel (pixel art) until
+`ctx.gfx.set_texture_filter(tex, TextureFilter::Smooth)`: blended texels, mipmaps (made then) and
+anisotropic filtering, which is what the surfaces of a 3D scene want, as they flicker in the
+distance without. `TextureFilter::Linear` blends without mipmaps, for pictures drawn about as
+large as they are and for scene views. Sprites of that texture follow the filter too.
 `.with_cull_mode(Some(wgpu::Face::Back))` skips triangles seen from behind (the front is the side
 whose corners run counter-clockwise): cheaper for closed meshes and for ground seen from above.
 With a depth buffer, the meshes of a material draw nearest first by themselves;

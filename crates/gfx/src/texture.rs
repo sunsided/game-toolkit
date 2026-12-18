@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
 
@@ -41,12 +42,74 @@ impl TextureWrap {
     }
 }
 
+/// How a texture is sampled where its texels and the pixels of the picture differ in size. Set
+/// per texture with [`crate::Graphics::set_texture_filter`].
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextureFilter {
+    /// The nearest texel (default): crisp squares, right for pixel art.
+    #[default]
+    Nearest,
+    /// A blend of the four texels around: smooth when drawn larger, for pictures, gradients
+    /// and textures that are drawn about as large as they are (a scene view, a UI image).
+    Linear,
+    /// [`Self::Linear`], and smaller copies of the texture (mipmaps) where it is drawn
+    /// smaller, also at a slant (anisotropic): for the surfaces of a 3D scene, which else
+    /// flicker in the distance. The copies take a third more memory and are made when this
+    /// is set, for textures the toolkit made itself (loaded, or from RGBA pixels); one
+    /// registered from outside uses the levels it comes with.
+    Smooth,
+}
+
+impl TextureFilter {
+    const ALL: [Self; 3] = [Self::Nearest, Self::Linear, Self::Smooth];
+
+    /// Position in [`TextureFilter::ALL`] and the registry's sampler array.
+    fn index(self) -> usize {
+        match self {
+            Self::Nearest => 0,
+            Self::Linear => 1,
+            Self::Smooth => 2,
+        }
+    }
+}
+
+/// Halves a level of a texture into the next: each texel the mean of the four it covers,
+/// weighted by their alpha so that see-through texels do not tint the edges of what is not.
+const MIP_WGSL: &str = "
+@group(0) @binding(0) var source: texture_2d<f32>;
+
+@vertex fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment fn fs_main(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let last = vec2<i32>(textureDimensions(source)) - 1;
+    var sum = vec4<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        let texel = min(vec2<i32>(at.xy) * 2 + vec2<i32>(i & 1, i >> 1), last);
+        let c = textureLoad(source, texel, 0);
+        sum += vec4<f32>(c.rgb * c.a, c.a);
+    }
+    return vec4<f32>(sum.rgb / max(sum.a, 1e-6), sum.a * 0.25);
+}
+";
+
+/// What the textures the registry makes are used for: drawn, written, and copied into one with
+/// smaller levels.
+const OWN_USAGES: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING
+    .union(wgpu::TextureUsages::COPY_DST)
+    .union(wgpu::TextureUsages::COPY_SRC);
+
+/// The format of the textures the registry makes from RGBA pixels.
+const RGBA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
 pub struct Texture {
     pub size: [u32; 2],
     pub(crate) bind_group: wgpu::BindGroup,
     pub(crate) texture: wgpu::Texture,
     pub(crate) view: wgpu::TextureView,
     pub(crate) wrap: TextureWrap,
+    pub(crate) filter: TextureFilter,
     /// Debug label, reapplied when the bind group is rebuilt for a new wrap mode.
     pub(crate) label: Option<String>,
 }
@@ -55,8 +118,10 @@ pub(crate) struct TextureRegistry {
     map: HashMap<TextureId, Texture>,
     next: u32,
     pub(crate) layout: wgpu::BindGroupLayout,
-    /// One sampler per [`TextureWrap`], indexed by [`TextureWrap::index`].
-    samplers: [wgpu::Sampler; 3],
+    /// A sampler for each [`TextureFilter`] and [`TextureWrap`], indexed by their `index`.
+    samplers: [[wgpu::Sampler; 3]; 3],
+    /// Draws a level of a texture into the next, made when the first texture asks for them.
+    mip_pipeline: OnceLock<wgpu::RenderPipeline>,
     white: TextureId,
 }
 
@@ -84,17 +149,42 @@ impl TextureRegistry {
             ],
         });
 
-        let samplers = TextureWrap::ALL.map(|wrap| {
-            let mode = wrap.address_mode();
-            device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("sprite.sampler"),
-                address_mode_u: mode,
-                address_mode_v: mode,
-                address_mode_w: mode,
-                mag_filter: wgpu::FilterMode::Nearest,
-                min_filter: wgpu::FilterMode::Nearest,
-                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-                ..Default::default()
+        let samplers = TextureFilter::ALL.map(|filter| {
+            let (texels, levels, anisotropy) = match filter {
+                TextureFilter::Nearest => (
+                    wgpu::FilterMode::Nearest,
+                    wgpu::MipmapFilterMode::Nearest,
+                    1,
+                ),
+                TextureFilter::Linear => {
+                    (wgpu::FilterMode::Linear, wgpu::MipmapFilterMode::Nearest, 1)
+                }
+                // wgpu lowers the anisotropy to what the device can do.
+                TextureFilter::Smooth => {
+                    (wgpu::FilterMode::Linear, wgpu::MipmapFilterMode::Linear, 16)
+                }
+            };
+            // A texture keeps the smaller levels it got for `Smooth`: the other filters must
+            // not read them.
+            let smallest = if filter == TextureFilter::Smooth {
+                32.0
+            } else {
+                0.0
+            };
+            TextureWrap::ALL.map(|wrap| {
+                let mode = wrap.address_mode();
+                device.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("sprite.sampler"),
+                    address_mode_u: mode,
+                    address_mode_v: mode,
+                    address_mode_w: mode,
+                    mag_filter: texels,
+                    min_filter: texels,
+                    mipmap_filter: levels,
+                    lod_max_clamp: smallest,
+                    anisotropy_clamp: anisotropy,
+                    ..Default::default()
+                })
             })
         });
 
@@ -103,6 +193,7 @@ impl TextureRegistry {
             next: 1,
             layout,
             samplers,
+            mip_pipeline: OnceLock::new(),
             white: TextureId(0),
         };
         me.white = me.create_from_rgba(device, queue, 1, 1, &[255, 255, 255, 255], Some("white"));
@@ -137,7 +228,9 @@ impl TextureRegistry {
             return false;
         };
         if tex.wrap != wrap {
-            let bind_group = self.create_bind_group(device, &tex.view, wrap, tex.label.as_deref());
+            let sampling = (wrap, tex.filter);
+            let bind_group =
+                self.create_bind_group(device, &tex.view, sampling, tex.label.as_deref());
             let tex = self.map.get_mut(&id).expect("checked above");
             tex.bind_group = bind_group;
             tex.wrap = wrap;
@@ -145,11 +238,145 @@ impl TextureRegistry {
         true
     }
 
+    /// Switch `id` to `filter`, with the smaller levels [`TextureFilter::Smooth`] reads if
+    /// the texture can have them. Returns `false` for an unknown id.
+    pub fn set_filter(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        id: TextureId,
+        filter: TextureFilter,
+    ) -> bool {
+        let Some(tex) = self.map.get(&id) else {
+            return false;
+        };
+        if tex.filter == filter {
+            return true;
+        }
+        let with_levels = (filter == TextureFilter::Smooth)
+            .then(|| self.with_levels(device, queue, &tex.texture, tex.label.as_deref()))
+            .flatten();
+        let view = with_levels.as_ref().map_or(&tex.view, |(_, view)| view);
+        let sampling = (tex.wrap, filter);
+        let bind_group = self.create_bind_group(device, view, sampling, tex.label.as_deref());
+        let tex = self.map.get_mut(&id).expect("checked above");
+        if let Some((texture, view)) = with_levels {
+            (tex.texture, tex.view) = (texture, view);
+        }
+        tex.bind_group = bind_group;
+        tex.filter = filter;
+        true
+    }
+
+    /// A copy of `texture` with all its smaller levels, if it is one of the registry's own
+    /// that has none yet.
+    fn with_levels(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture: &wgpu::Texture,
+        label: Option<&str>,
+    ) -> Option<(wgpu::Texture, wgpu::TextureView)> {
+        let (width, height) = (texture.width(), texture.height());
+        let is_own = texture.format() == RGBA_FORMAT
+            && texture.usage().contains(wgpu::TextureUsages::COPY_SRC);
+        if !is_own || texture.mip_level_count() > 1 || width.max(height) < 2 {
+            return None;
+        }
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let leveled = device.create_texture(&wgpu::TextureDescriptor {
+            label,
+            size,
+            mip_level_count: size.max_mips(wgpu::TextureDimension::D2),
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: RGBA_FORMAT,
+            usage: OWN_USAGES | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_texture_to_texture(texture.as_image_copy(), leveled.as_image_copy(), size);
+        queue.submit([encoder.finish()]);
+        self.fill_levels(device, queue, &leveled);
+        let view = leveled.create_view(&wgpu::TextureViewDescriptor::default());
+        Some((leveled, view))
+    }
+
+    /// Draw each level of `texture` after the first from the one before it.
+    fn fill_levels(&self, device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) {
+        let pipeline = self.mip_pipeline.get_or_init(|| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("texture.mips"),
+                source: wgpu::ShaderSource::Wgsl(MIP_WGSL.into()),
+            });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("texture.mips"),
+                bind_group_layouts: &[Some(&self.layout)],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("texture.mips"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(RGBA_FORMAT.into())],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+        let level = |i: u32| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: i,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        };
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        for i in 1..texture.mip_level_count() {
+            let sampling = (TextureWrap::Clamp, TextureFilter::Nearest);
+            let source = self.create_bind_group(device, &level(i - 1), sampling, None);
+            let target = level(i);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("texture.mips"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &source, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        queue.submit([encoder.finish()]);
+    }
+
     fn create_bind_group(
         &self,
         device: &wgpu::Device,
         view: &wgpu::TextureView,
-        wrap: TextureWrap,
+        (wrap, filter): (TextureWrap, TextureFilter),
         label: Option<&str>,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -162,7 +389,9 @@ impl TextureRegistry {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.samplers[wrap.index()]),
+                    resource: wgpu::BindingResource::Sampler(
+                        &self.samplers[filter.index()][wrap.index()],
+                    ),
                 },
             ],
         })
@@ -258,10 +487,12 @@ impl TextureRegistry {
             return;
         }
 
-        let wrap = self.map.get(&id).map(|t| t.wrap).unwrap_or_default();
+        let old = self.map.get(&id);
+        let (wrap, filter) = old.map(|t| (t.wrap, t.filter)).unwrap_or_default();
         let new_id = self.create_from_rgba(device, queue, width, height, rgba, label);
-        // Keep the wrap mode across hot-reloads.
+        // Keep the wrap mode and the filter across hot-reloads.
         self.set_wrap(device, new_id, wrap);
+        self.set_filter(device, queue, new_id, filter);
         if let Some(new_tex) = self.map.remove(&new_id) {
             self.map.insert(id, new_tex);
         }
@@ -270,7 +501,12 @@ impl TextureRegistry {
     /// Overwrite the pixels of `id` in place. `rgba` must hold exactly `width * height * 4`
     /// bytes for the texture's current size. Returns `false` (and writes nothing) for an
     /// unknown id or a size mismatch.
-    pub fn write_rgba(&self, queue: &wgpu::Queue, id: TextureId, rgba: &[u8]) -> bool {
+    pub fn write_rgba(
+        &self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        id: TextureId,
+        rgba: &[u8],
+    ) -> bool {
         let Some(tex) = self.map.get(&id) else {
             return false;
         };
@@ -304,6 +540,12 @@ impl TextureRegistry {
                 depth_or_array_layers: 1,
             },
         );
+        // The smaller levels are copies of the pixels just replaced.
+        let draws = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let has_levels = tex.texture.mip_level_count() > 1 && tex.texture.usage().contains(draws);
+        if has_levels && tex.texture.format() == RGBA_FORMAT {
+            self.fill_levels(device, queue, &tex.texture);
+        }
         true
     }
 
@@ -315,7 +557,8 @@ impl TextureRegistry {
         view: wgpu::TextureView,
         label: Option<&str>,
     ) -> TextureId {
-        let bind_group = self.create_bind_group(device, &view, TextureWrap::Clamp, label);
+        let sampling = (TextureWrap::Clamp, TextureFilter::Nearest);
+        let bind_group = self.create_bind_group(device, &view, sampling, label);
         let id = TextureId(self.next);
         self.next += 1;
         self.map.insert(
@@ -326,13 +569,14 @@ impl TextureRegistry {
                 texture,
                 view,
                 wrap: TextureWrap::Clamp,
+                filter: TextureFilter::Nearest,
                 label: label.map(str::to_owned),
             },
         );
         id
     }
 
-    /// Put `texture` in the place of the one under `id`, which keeps its wrap mode; draws of
+    /// Put `texture` in the place of the one under `id`, which keeps its wrap and filter; draws of
     /// `id` show the new one from then on. Nothing for an unknown id.
     pub fn exchange(
         &mut self,
@@ -344,8 +588,8 @@ impl TextureRegistry {
         let Some(old) = self.map.get(&id) else {
             return;
         };
-        let (wrap, label) = (old.wrap, old.label.clone());
-        let bind_group = self.create_bind_group(device, &view, wrap, label.as_deref());
+        let (wrap, filter, label) = (old.wrap, old.filter, old.label.clone());
+        let bind_group = self.create_bind_group(device, &view, (wrap, filter), label.as_deref());
         let size = [texture.width(), texture.height()];
         let new = Texture {
             size,
@@ -353,6 +597,7 @@ impl TextureRegistry {
             texture,
             view,
             wrap,
+            filter,
             label,
         };
         self.map.insert(id, new);
@@ -388,8 +633,8 @@ impl TextureRegistry {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            format: RGBA_FORMAT,
+            usage: OWN_USAGES,
             view_formats: &[],
         });
         queue.write_texture(
@@ -468,6 +713,9 @@ mod tests {
     fn index_matches_position_in_all() {
         for (i, wrap) in TextureWrap::ALL.into_iter().enumerate() {
             assert_eq!(wrap.index(), i);
+        }
+        for (i, filter) in TextureFilter::ALL.into_iter().enumerate() {
+            assert_eq!(filter.index(), i);
         }
     }
 }

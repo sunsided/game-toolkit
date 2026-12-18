@@ -22,7 +22,9 @@ impl SceneView {
     /// [`Painter::mesh_textured`](crate::Painter::mesh_textured) and sprites. It holds linear
     /// colour in [`Graphics::scene_format`](crate::Graphics::scene_format): with HDR on, the
     /// light before the tonemap, so a material that shows it in the scene returns the sample
-    /// as it is. It is sampled like every texture: nearest.
+    /// as it is. It is sampled like every texture: nearest, until
+    /// [`Graphics::set_texture_filter`](crate::Graphics::set_texture_filter) says
+    /// [`TextureFilter::Linear`](crate::TextureFilter::Linear).
     pub fn texture(self) -> TextureId {
         self.0
     }
