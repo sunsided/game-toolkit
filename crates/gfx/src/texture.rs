@@ -100,8 +100,16 @@ const OWN_USAGES: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING
     .union(wgpu::TextureUsages::COPY_DST)
     .union(wgpu::TextureUsages::COPY_SRC);
 
-/// The format of the textures the registry makes from RGBA pixels.
+/// The format of the textures the registry makes from RGBA pixels that are colours.
 const RGBA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// The format of those it makes from RGBA pixels that are values (a normal map): they are
+/// sampled, blended and scaled down as stored.
+const LINEAR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// Whether the registry makes textures of `format` itself.
+fn is_own_format(format: wgpu::TextureFormat) -> bool {
+    format == RGBA_FORMAT || format == LINEAR_FORMAT
+}
 
 pub struct Texture {
     pub size: [u32; 2],
@@ -120,9 +128,14 @@ pub(crate) struct TextureRegistry {
     pub(crate) layout: wgpu::BindGroupLayout,
     /// A sampler for each [`TextureFilter`] and [`TextureWrap`], indexed by their `index`.
     samplers: [[wgpu::Sampler; 3]; 3],
-    /// Draws a level of a texture into the next, made when the first texture asks for them.
-    mip_pipeline: OnceLock<wgpu::RenderPipeline>,
+    /// Draws a level of a texture into the next, made when the first texture asks for them:
+    /// one for [`RGBA_FORMAT`], one for [`LINEAR_FORMAT`].
+    mip_pipelines: [OnceLock<wgpu::RenderPipeline>; 2],
     white: TextureId,
+    /// The normal map that tilts nothing, made for the first material with a normal map.
+    flat: Option<TextureId>,
+    /// The normal map of a texture; see [`Self::set_normal_map`].
+    normal_maps: HashMap<TextureId, TextureId>,
 }
 
 impl TextureRegistry {
@@ -193,8 +206,10 @@ impl TextureRegistry {
             next: 1,
             layout,
             samplers,
-            mip_pipeline: OnceLock::new(),
+            mip_pipelines: [OnceLock::new(), OnceLock::new()],
             white: TextureId(0),
+            flat: None,
+            normal_maps: HashMap::new(),
         };
         me.white = me.create_from_rgba(device, queue, 1, 1, &[255, 255, 255, 255], Some("white"));
         me
@@ -216,9 +231,51 @@ impl TextureRegistry {
         self.map.get(&id)
     }
 
-    /// Drop a texture; `false` if there is none under `id` or it is the shared white one.
+    /// Make the flat normal map, if there is none yet.
+    pub fn ensure_flat_normal_map(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.flat.is_none() {
+            let flat = self.create_from_rgba_as(
+                (device, queue),
+                [1, 1],
+                &[128, 128, 255, 255],
+                Some("flat"),
+                true,
+            );
+            self.flat = Some(flat);
+        }
+    }
+
+    /// Pair `texture` with `normal_map`, for materials that read one; `None` unpairs it.
+    pub fn set_normal_map(&mut self, texture: TextureId, normal_map: Option<TextureId>) {
+        let map = normal_map.and_then(|map| self.map.get(&map));
+        if map.is_some_and(|map| map.texture.format().is_srgb()) {
+            log::warn!(
+                "the normal map of texture {} is a colour texture: its values are decoded as \
+                 sRGB and tilt the normals wrongly; load it with one of the `_linear` functions",
+                texture.0
+            );
+        }
+        match normal_map {
+            Some(map) => self.normal_maps.insert(texture, map),
+            None => self.normal_maps.remove(&texture),
+        };
+    }
+
+    /// The normal map drawn with `texture`: its own, else the flat one.
+    pub fn normal_map_of(&self, texture: TextureId) -> TextureId {
+        let own = self.normal_maps.get(&texture).copied();
+        own.or(self.flat).unwrap_or(self.white)
+    }
+
+    /// Drop a texture; `false` if there is none under `id` or it is one of the shared ones.
+    /// What it was paired with as or with a normal map falls back to the flat one.
     pub fn remove(&mut self, id: TextureId) -> bool {
-        id != self.white && self.map.remove(&id).is_some()
+        if id == self.white || Some(id) == self.flat {
+            return false;
+        }
+        self.normal_maps
+            .retain(|texture, map| *texture != id && *map != id);
+        self.map.remove(&id).is_some()
     }
 
     /// Switch `id` to `wrap` by rebuilding its bind group with the matching sampler. Returns
@@ -278,7 +335,7 @@ impl TextureRegistry {
         label: Option<&str>,
     ) -> Option<(wgpu::Texture, wgpu::TextureView)> {
         let (width, height) = (texture.width(), texture.height());
-        let is_own = texture.format() == RGBA_FORMAT
+        let is_own = is_own_format(texture.format())
             && texture.usage().contains(wgpu::TextureUsages::COPY_SRC);
         if !is_own || texture.mip_level_count() > 1 || width.max(height) < 2 {
             return None;
@@ -294,7 +351,7 @@ impl TextureRegistry {
             mip_level_count: size.max_mips(wgpu::TextureDimension::D2),
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: RGBA_FORMAT,
+            format: texture.format(),
             usage: OWN_USAGES | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
@@ -308,7 +365,8 @@ impl TextureRegistry {
 
     /// Draw each level of `texture` after the first from the one before it.
     fn fill_levels(&self, device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) {
-        let pipeline = self.mip_pipeline.get_or_init(|| {
+        let format = texture.format();
+        let pipeline = self.mip_pipelines[usize::from(format == LINEAR_FORMAT)].get_or_init(|| {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("texture.mips"),
                 source: wgpu::ShaderSource::Wgsl(MIP_WGSL.into()),
@@ -330,7 +388,7 @@ impl TextureRegistry {
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some("fs_main"),
-                    targets: &[Some(RGBA_FORMAT.into())],
+                    targets: &[Some(format.into())],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 }),
                 primitive: wgpu::PrimitiveState::default(),
@@ -403,6 +461,7 @@ impl TextureRegistry {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         path: impl AsRef<Path>,
+        linear: bool,
     ) -> Result<TextureId> {
         let path = path.as_ref();
         let img = image::open(path).with_context(|| format!("loading {}", path.display()))?;
@@ -411,23 +470,24 @@ impl TextureRegistry {
         check_rgba_upload(device, w, h, rgba.len())
             .map_err(anyhow::Error::msg)
             .with_context(|| format!("loading {}", path.display()))?;
-        Ok(self.create_from_rgba(
-            device,
-            queue,
-            w,
-            h,
+        Ok(self.create_from_rgba_as(
+            (device, queue),
+            [w, h],
             rgba.as_raw(),
             path.file_name().and_then(|s| s.to_str()),
+            linear,
         ))
     }
 
-    /// Decode an encoded image (PNG) held in memory and upload it.
+    /// Decode an encoded image (PNG) held in memory and upload it, as colours or, with
+    /// `linear`, as values.
     pub fn load_bytes(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         bytes: &[u8],
         label: Option<&str>,
+        linear: bool,
     ) -> Result<TextureId> {
         let img = image::load_from_memory(bytes)
             .with_context(|| format!("decoding {}", label.unwrap_or("image")))?;
@@ -436,7 +496,7 @@ impl TextureRegistry {
         check_rgba_upload(device, w, h, rgba.len())
             .map_err(anyhow::Error::msg)
             .with_context(|| format!("decoding {}", label.unwrap_or("image")))?;
-        Ok(self.create_from_rgba(device, queue, w, h, rgba.as_raw(), label))
+        Ok(self.create_from_rgba_as((device, queue), [w, h], rgba.as_raw(), label, linear))
     }
 
     /// Replace the contents of `id` with a freshly decoded copy of `path`. Keeps the same
@@ -489,8 +549,10 @@ impl TextureRegistry {
 
         let old = self.map.get(&id);
         let (wrap, filter) = old.map(|t| (t.wrap, t.filter)).unwrap_or_default();
-        let new_id = self.create_from_rgba(device, queue, width, height, rgba, label);
-        // Keep the wrap mode and the filter across hot-reloads.
+        let linear = old.is_some_and(|t| t.texture.format() == LINEAR_FORMAT);
+        let new_id =
+            self.create_from_rgba_as((device, queue), [width, height], rgba, label, linear);
+        // Keep the wrap mode, the filter and the kind of pixels across hot-reloads.
         self.set_wrap(device, new_id, wrap);
         self.set_filter(device, queue, new_id, filter);
         if let Some(new_tex) = self.map.remove(&new_id) {
@@ -543,7 +605,7 @@ impl TextureRegistry {
         // The smaller levels are copies of the pixels just replaced.
         let draws = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let has_levels = tex.texture.mip_level_count() > 1 && tex.texture.usage().contains(draws);
-        if has_levels && tex.texture.format() == RGBA_FORMAT {
+        if has_levels && is_own_format(tex.texture.format()) {
             self.fill_levels(device, queue, &tex.texture);
         }
         true
@@ -617,6 +679,19 @@ impl TextureRegistry {
         rgba: &[u8],
         label: Option<&str>,
     ) -> TextureId {
+        self.create_from_rgba_as((device, queue), [width, height], rgba, label, false)
+    }
+
+    /// [`Self::create_from_rgba`], with `linear` for pixels that are values, not colours:
+    /// they are then sampled as stored.
+    pub fn create_from_rgba_as(
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        [width, height]: [u32; 2],
+        rgba: &[u8],
+        label: Option<&str>,
+        linear: bool,
+    ) -> TextureId {
         if let Err(e) = check_rgba_upload(device, width, height, rgba.len()) {
             log::error!("create texture {}: {e}; using white", label.unwrap_or("?"));
             return self.white;
@@ -633,7 +708,7 @@ impl TextureRegistry {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: RGBA_FORMAT,
+            format: if linear { LINEAR_FORMAT } else { RGBA_FORMAT },
             usage: OWN_USAGES,
             view_formats: &[],
         });

@@ -200,16 +200,35 @@ impl Context {
     /// registers it for hot-reload ([`game_toolkit_gfx::Graphics::refresh_textures`]); on the
     /// web it decodes the preloaded bytes.
     pub fn load_texture(&mut self, rel: impl AsRef<Path>) -> Result<TextureId> {
-        let rel = rel.as_ref();
+        self.load_texture_as(rel.as_ref(), false)
+    }
+
+    /// [`Self::load_texture`] for an image whose pixels are values, not colours: a normal
+    /// map above all. See [`game_toolkit_gfx::Graphics::load_texture_linear`].
+    pub fn load_texture_linear(&mut self, rel: impl AsRef<Path>) -> Result<TextureId> {
+        self.load_texture_as(rel.as_ref(), true)
+    }
+
+    /// Load the image at `rel` as colours or, with `linear`, as values.
+    fn load_texture_as(&mut self, rel: &Path, linear: bool) -> Result<TextureId> {
         #[cfg(not(target_arch = "wasm32"))]
         if !self.assets.is_loaded(rel) {
-            let id = self.gfx.load_texture(self.assets.resolve(rel))?;
+            let path = self.assets.resolve(rel);
+            let id = if linear {
+                self.gfx.load_texture_linear(path)?
+            } else {
+                self.gfx.load_texture(path)?
+            };
             self.assets.check_web_listed(rel);
             return Ok(id);
         }
         let bytes = self.assets.read(rel)?;
-        self.gfx
-            .load_texture_bytes(&bytes, Some(&rel.to_string_lossy()))
+        let label = rel.to_string_lossy();
+        if linear {
+            self.gfx.load_texture_bytes_linear(&bytes, Some(&label))
+        } else {
+            self.gfx.load_texture_bytes(&bytes, Some(&label))
+        }
     }
 
     /// Load a pixel font from a glyph sheet PNG in the asset root, laid out as `layout`

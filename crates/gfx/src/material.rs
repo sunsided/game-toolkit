@@ -31,6 +31,11 @@ pub const MATERIAL_WGSL: &str = concat!(
 /// `mesh_texture` and `mesh_sampler` at group 2. Here for reference, like [`MATERIAL_WGSL`].
 pub const MATERIAL_TEXTURE_WGSL: &str = include_str!("mesh_texture.wgsl");
 
+/// WGSL added after [`MATERIAL_TEXTURE_WGSL`] for a material with a normal map
+/// ([`MaterialDesc::with_normal_map`]): `mesh_mapped_normal(in)`, and the map at group 3. Here
+/// for reference, like [`MATERIAL_WGSL`].
+pub const MATERIAL_NORMAL_MAP_WGSL: &str = include_str!("mesh_normal_map.wgsl");
+
 /// A mesh material from [`crate::Graphics::create_material`], for
 /// [`crate::Painter::mesh_ex`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -84,6 +89,12 @@ pub struct MaterialDesc<'a> {
     /// [`crate::Painter::mesh_textured`]: `mesh_texture` and `mesh_sampler` are then in scope
     /// ([`MATERIAL_TEXTURE_WGSL`]). `mesh_ex` draws it with a white texture.
     pub textured: bool,
+    /// Whether the fragment stage reads a normal map: `mesh_mapped_normal(in)` is then in
+    /// scope ([`MATERIAL_NORMAL_MAP_WGSL`]) and gives the normal to light with. The map is the
+    /// one paired with the draw's texture by
+    /// [`Graphics::set_normal_map`](crate::Graphics::set_normal_map), flat where there is
+    /// none. Such a material is textured too.
+    pub normal_mapped: bool,
     /// How far its own `vs_main` moves a vertex at most from where `mesh_vertex` puts it, in
     /// world units and in any direction. (What it moves along the light only while it draws
     /// shadow maps does not count.) With it, the scene pass skips the instances the camera
@@ -114,6 +125,7 @@ impl<'a> MaterialDesc<'a> {
             blend: MaterialBlend::Opaque,
             casts_shadows: true,
             textured: false,
+            normal_mapped: false,
             vertex_reach: None,
             cull_mode: None,
             sort_instances: false,
@@ -137,6 +149,14 @@ impl<'a> MaterialDesc<'a> {
     /// Sample a texture in the fragment stage; see [`Self::textured`].
     pub fn with_texture(mut self) -> Self {
         self.textured = true;
+        self
+    }
+
+    /// Sample a texture and read its normal map in the fragment stage; see
+    /// [`Self::normal_mapped`].
+    pub fn with_normal_map(mut self) -> Self {
+        self.textured = true;
+        self.normal_mapped = true;
         self
     }
 
@@ -218,6 +238,8 @@ struct Material {
     textured: bool,
     /// Its shadow pipeline does too: it is textured and cuts its shadow out in `fs_shadow`.
     shadow_textured: bool,
+    /// Its colour pipelines bind the texture's normal map at group 3.
+    normal_mapped: bool,
     /// How far its vertex stage moves a vertex at most; `None` if that is unknown.
     vertex_reach: Option<f32>,
     /// Whether its instances draw nearest first within a mesh.
@@ -231,8 +253,12 @@ struct Material {
 impl Material {
     fn new(device: &wgpu::Device, setup: &PipelineSetup<'_>, desc: &MaterialDesc<'_>) -> Self {
         let mut source = String::from(MATERIAL_WGSL);
-        if desc.textured {
+        let textured = desc.textured || desc.normal_mapped;
+        if textured {
             source.push_str(MATERIAL_TEXTURE_WGSL);
+        }
+        if desc.normal_mapped {
+            source.push_str(MATERIAL_NORMAL_MAP_WGSL);
         }
         source.push_str(desc.wgsl);
         // shortcut: a text search, so a `vs_main` in a comment counts; parse with naga if
@@ -246,7 +272,10 @@ impl Material {
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let mut groups = vec![Some(setup.camera_bgl), Some(setup.scene_bgl)];
-        if desc.textured {
+        if textured {
+            groups.push(Some(setup.texture_bgl));
+        }
+        if desc.normal_mapped {
             groups.push(Some(setup.texture_bgl));
         }
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -300,7 +329,7 @@ impl Material {
         };
         // Depth only: a fragment stage is there just to discard, with the texture it may read.
         let shadow_fragment = has_shadow_fragment(desc.wgsl);
-        let shadow_textured = shadow_fragment && desc.textured;
+        let shadow_textured = shadow_fragment && textured;
         let shadow = desc.casts_shadows.then(|| {
             let mut groups = vec![Some(setup.camera_bgl), Some(setup.scene_uniform_bgl)];
             if shadow_textured {
@@ -330,8 +359,9 @@ impl Material {
         });
         Self {
             blend: desc.blend,
-            textured: desc.textured,
+            textured,
             shadow_textured,
+            normal_mapped: desc.normal_mapped,
             vertex_reach: if has_own_vertices {
                 desc.vertex_reach
             } else {
@@ -938,6 +968,7 @@ impl MeshBatcher {
         let mut bound_set = None;
         let mut bound = None;
         let mut bound_texture = None;
+        let mut bound_normal_map = None;
         for run in runs {
             let (material, _, id) = run.key;
             let m = &self.materials[material.0 as usize];
@@ -949,11 +980,18 @@ impl MeshBatcher {
                 bound = Some(material);
             }
             // A shadow pipeline has a texture group only where its `fs_shadow` may read it.
-            if m.textured && (matches!(stage, Stage::Colour(_)) || m.shadow_textured) {
+            let is_colour = matches!(stage, Stage::Colour(_));
+            if m.textured && (is_colour || m.shadow_textured) {
                 let texture = run.texture.unwrap_or(registries.textures.white());
                 if bound_texture != Some(texture) {
                     pass.set_bind_group(2, registries.textures.bind_group(texture), &[]);
                     bound_texture = Some(texture);
+                }
+                let map = (m.normal_mapped && is_colour)
+                    .then(|| registries.textures.normal_map_of(texture));
+                if let Some(map) = map.filter(|map| bound_normal_map != Some(*map)) {
+                    pass.set_bind_group(3, registries.textures.bind_group(map), &[]);
+                    bound_normal_map = Some(map);
                 }
             }
             let Some(mesh) = registries.meshes.map.get(&id) else {
