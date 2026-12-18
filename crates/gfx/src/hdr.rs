@@ -97,6 +97,9 @@ struct Views {
     /// `up[i]` reads level `i + 1` (adds onto level `i`).
     up: Vec<wgpu::BindGroup>,
     tonemap: wgpu::BindGroup,
+    /// Without MSAA, where `scene` is what the passes draw into: the copy of it that a custom
+    /// pass reads, made when the first one asks.
+    copy: std::sync::OnceLock<wgpu::TextureView>,
 }
 
 /// The HDR scene target, its bloom chain and the tonemap pass.
@@ -280,6 +283,55 @@ impl Hdr {
         self.size
     }
 
+    /// The scene as drawn so far, in a texture that a pass onto [`Self::targets`] can read:
+    /// the samples resolved into the scene texture with MSAA (they stay, for the passes that
+    /// follow), else a copy of the scene texture.
+    pub fn scene_so_far(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        timer: &PassTimer,
+    ) -> wgpu::TextureView {
+        if let Some(msaa) = &self.views.msaa {
+            drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hdr.resolve"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: msaa,
+                    depth_slice: None,
+                    resolve_target: Some(&self.views.scene),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                timestamp_writes: timer.writes("hdr.resolve"),
+                ..Default::default()
+            }));
+            return self.views.scene.clone();
+        }
+        let scene = self.views.scene.texture();
+        let copy = self.views.copy.get_or_init(|| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("hdr.scene.copy"),
+                    size: scene.size(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: HDR_FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        });
+        encoder.copy_texture_to_texture(
+            scene.as_image_copy(),
+            copy.texture().as_image_copy(),
+            scene.size(),
+        );
+        copy.clone()
+    }
+
     /// Resolve the samples of the complete scene into the texture the scene effects, bloom and
     /// the tonemap read. Nothing without MSAA. The samples are not kept: the next frame clears
     /// them.
@@ -406,7 +458,7 @@ impl Views {
                 wgpu::TextureUsages::RENDER_ATTACHMENT,
             )
         });
-        // COPY_DST lets tests upload a known scene.
+        // COPY_DST lets tests upload a known scene; COPY_SRC is for `Hdr::scene_so_far`.
         let scene_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("hdr.scene"),
             size: wgpu::Extent3d {
@@ -418,7 +470,7 @@ impl Views {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: HDR_FORMAT,
-            usage: sampled | wgpu::TextureUsages::COPY_DST,
+            usage: sampled | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let scene = scene_tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -443,6 +495,7 @@ impl Views {
             down,
             up,
             tonemap,
+            copy: std::sync::OnceLock::new(),
         }
     }
 }

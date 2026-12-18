@@ -801,6 +801,9 @@ impl Graphics {
         );
         self.msaa_view = msaa_view;
         self.depth_view = depth_view;
+        if let Some(copies) = self.depth_resolve.as_mut() {
+            copies.forget();
+        }
         let scene = self.scaled([width, height]);
         if let Some(hdr) = self.hdr.as_mut() {
             hdr.resize(&self.device, scene);
@@ -2271,8 +2274,11 @@ impl Graphics {
         let Some(mut encoder) = frame.encoder.take() else {
             return;
         };
+        // Taken out: the targets borrow the rest of `self`.
+        let mut depth_copy = self.depth_resolve.take();
         let (targets, format) = self.scene_targets(frame);
-        let size = match self.hdr.as_ref().filter(|_| frame.scene_open) {
+        let hdr = self.hdr.as_ref().filter(|_| frame.scene_open);
+        let size = match hdr {
             Some(hdr) => hdr.size(),
             None => frame.canvas.as_ref().map_or(
                 [self.surface_config.width, self.surface_config.height],
@@ -2295,7 +2301,10 @@ impl Graphics {
             camera3d: &self.camera3d_bg,
             scene: &self.scene_bg,
             timer: &self.pass_timer,
+            depth_copy: self.msaa_depth_bindable.then_some(&mut depth_copy),
+            hdr,
         });
+        self.depth_resolve = depth_copy;
         frame.encoder = Some(encoder);
     }
 
@@ -2558,6 +2567,8 @@ impl Graphics {
                     camera3d: &self.camera3d_bg,
                     scene: &self.scene_bg,
                     timer: &self.pass_timer,
+                    depth_copy: self.msaa_depth_bindable.then_some(&mut self.depth_resolve),
+                    hdr: None,
                 });
             }
 

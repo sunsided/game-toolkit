@@ -2,6 +2,8 @@
 //!
 //! [`Painter::custom`]: crate::Painter::custom
 
+use crate::hdr::Hdr;
+use crate::scene_depth::{DepthResolve, depth_only};
 use crate::target::{self, Targets};
 use crate::timing::PassTimer;
 
@@ -123,7 +125,7 @@ pub struct CustomPass<'a> {
     /// `texture_2d<f32>` (`TextureSampleType::Float { filterable: false }`) and read the depth
     /// from `textureLoad(..).x`. This also works on WebGL2, where naga cannot translate
     /// `textureLoad` on a `texture_depth_2d`. With MSAA the texture is multisampled and not
-    /// bindable; there is no resolved copy.
+    /// bindable: [`Self::sampled_depth`] gives a copy that is.
     ///
     /// Do not sample it in a pass that also attaches it, as [`Self::begin_render_pass`]
     /// does: wgpu rejects that. Use a compute pass, or a render pass on
@@ -144,6 +146,11 @@ pub struct CustomPass<'a> {
     pub(crate) camera3d: &'a wgpu::BindGroup,
     pub(crate) scene: &'a wgpu::BindGroup,
     pub(crate) timer: &'a PassTimer,
+    /// What copies a multisampled depth buffer for [`Self::sampled_depth`], made when first
+    /// asked for; `None` where such a buffer cannot be read (GL).
+    pub(crate) depth_copy: Option<&'a mut Option<DepthResolve>>,
+    /// The HDR scene, while this pass draws into it.
+    pub(crate) hdr: Option<&'a Hdr>,
 }
 
 impl<'a> CustomPass<'a> {
@@ -192,6 +199,49 @@ impl<'a> CustomPass<'a> {
     /// scene, else sRGB (see `Graphics::surface_format`).
     pub fn format(&self) -> wgpu::TextureFormat {
         self.format
+    }
+
+    /// The depth buffer of this pass's target as a texture the pass can read, with any sample
+    /// count: for soft particles, water that fades at the shore, decals. It holds what
+    /// [`depth_view`](field@Self::depth_view) holds: the meshes drawn so far. (A pass on a
+    /// painter's layer comes after the HDR scene; with `Graphics::set_scene_scale` that scene
+    /// has a depth buffer of its own size, and the painter's holds only the meshes drawn after
+    /// it. Read the scene's depth in a `Frame::custom` pass into the scene.) `None` without
+    /// `AppConfig::depth_format`, and with MSAA on the GL backend (WebGL2).
+    ///
+    /// Bind it as `texture_2d<f32>` (`TextureSampleType::Float { filterable: false }`) and
+    /// read `textureLoad(..).x`, in the depth convention of
+    /// [`depth_view`](field@Self::depth_view); it is as large as the target.
+    ///
+    /// With MSAA it is a copy of the first sample of each pixel, made by a pass over the
+    /// target at each call: ask once per pass and keep the view. The pass may attach the
+    /// depth buffer too. Without MSAA it is the depth buffer itself, at no cost, and the
+    /// pass that reads it must not attach it (see [`depth_view`](field@Self::depth_view)).
+    pub fn sampled_depth(&mut self) -> Option<wgpu::TextureView> {
+        let depth = self.depth_view?;
+        if self.sample_count == 1 {
+            return Some(depth_only(depth));
+        }
+        let size = depth.texture().size();
+        let copy = self.depth_copy.as_mut()?;
+        let copy = copy.get_or_insert_with(|| DepthResolve::new(self.device));
+        let size = [size.width, size.height];
+        Some(
+            copy.run(self.device, self.encoder, depth, size, self.timer)
+                .clone(),
+        )
+    }
+
+    /// The colours of the HDR scene as drawn so far, as a texture this pass can read while
+    /// it draws into the scene: for refraction (water, glass, heat haze). `Some` only for a
+    /// `Frame::custom` pass into the open HDR scene ([`Self::format`] is `HDR_FORMAT`).
+    ///
+    /// It is as large as the target ([`Self::size`]), in linear light, filterable. Each call
+    /// costs a resolve of the samples (with MSAA) or a copy of the scene, and shows what was
+    /// drawn before it: ask once per pass and keep the view.
+    pub fn sampled_scene(&mut self) -> Option<wgpu::TextureView> {
+        let hdr = self.hdr?;
+        Some(hdr.scene_so_far(self.device, self.encoder, self.timer))
     }
 
     /// Multisample state matching the target, for the pipeline.

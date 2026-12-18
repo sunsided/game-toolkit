@@ -26,6 +26,11 @@ All notable changes to this project are documented here. The format is based on
   into a texture, `Graphics::output_texture`; `resize` and `request_screenshot` work on it, and
   `Graphics::read_output` returns its pixels (not on the web).
   `Graphics::window` panics on a headless one.
+- `CustomPass::sampled_depth()` and `sampled_scene()`: a custom pass reads what was drawn before
+  it, for soft particles, water, glass and decals. `sampled_depth` is the depth as a
+  `texture_2d<f32>` with any sample count (with MSAA a copy of the first sample of each pixel,
+  not on WebGL2; without MSAA the depth buffer itself). `sampled_scene` is the colour of the open
+  HDR scene, resolved or copied, for a `Frame::custom` pass that draws into that scene.
 - Scene views: `Graphics::create_scene_view(width, height)` makes a texture that meshes are drawn
   into from a camera of their own, for portals, mirrors and monitors in the scene.
   `Frame::scene_view(&mut gfx, view, &camera)` returns a `ScenePainter` (`clear`, `mesh`, `mesh_ex`,
