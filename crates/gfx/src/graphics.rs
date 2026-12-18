@@ -535,28 +535,28 @@ impl Graphics {
             contents: bytemuck::bytes_of(&SceneUniform::new(&lights, camera3d.eye, 0.0)),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let [d, c0, c1, sampler] = ShadowMaps::layout_entries();
+        let shadow_maps = ShadowMaps::layout_entries();
         let [cluster_lights, cluster_lists] = Clusters::layout_entries();
         let scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene.bgl"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                vec![
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-                d,
-                c0,
-                c1,
-                sampler,
-                cluster_lights,
-                cluster_lists,
-            ],
+                    cluster_lights,
+                    cluster_lists,
+                ],
+                shadow_maps.to_vec(),
+            ]
+            .concat(),
         });
         let shadows = ShadowMaps::new(&device);
         let clusters = Clusters::new(&device);

@@ -373,7 +373,7 @@ Mesh vertices carry a position, normal, UV, sRGB tint and four free floats, with
 indices; instances are tinted and carry four free floats. The built-in shader lights them from
 `ctx.gfx.lights`: ambient, one directional light and hundreds of point lights (Lambert diffuse; all
 but the first eight are sorted into clusters of the view), with optional distance and height fog and shadows from the directional light (cascaded, if you give
-it several areas) and up to two point lights. Materials (`create_material`) plug your own WGSL
+it several areas) and up to four point lights. Materials (`create_material`) plug your own WGSL
 fragment and vertex stages into the same pass, with cut-out (alpha-to-coverage) and sorted
 transparent blending; `MESH_WGSL`, `SCENE_WGSL` and the exposed vertex layouts and bind groups
 let fully custom pipelines draw the same meshes with the same lighting. Mesh textures, glTF loading and a follow

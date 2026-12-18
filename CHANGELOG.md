@@ -98,6 +98,9 @@ All notable changes to this project are documented here. The format is based on
   0.34 ms instead of 2.57 ms. A material with its own `vs_main` and no `vertex_reach` is drawn
   into every face as before.
 - `MaterialDesc` has the new public fields `cull_mode` and `sort_instances`.
+- `MAX_POINT_SHADOWS` is 4 instead of 2: four point lights can cast shadows. The cubes of the
+  third and fourth are `scene_cube_shadow_2` and `_3` at bindings 7 and 8 of the scene group in
+  `SCENE_WGSL`; no other binding moved. A cube takes memory only once a light uses it.
 - Transparent mesh instances are ordered farthest first by the middle of their mesh (the box
   around its vertices, placed with the instance's transform) instead of by the instance's origin.
   Meshes modelled away from their origin, such as the panes of one house drawn with one
