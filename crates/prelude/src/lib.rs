@@ -43,8 +43,8 @@ pub mod prelude {
         MAX_POINT_SHADOWS, MESH_WGSL, Mat4, MaterialBlend, MaterialDesc, MaterialId, MeshBuffers,
         MeshId, MeshIndex, MeshInstance, MeshVertex, Painter, PassTiming, PointLight, PointShadow,
         PostEffect, PostEffectId, PostPass, PostStage, SCENE_WGSL, ScaleFilter, ScaleMode,
-        SceneCamera, ShaderEffect, ShadowCast, SpriteInstance, TextureId, TextureWrap, Tilemap,
-        Tonemap, transform, wgpu,
+        SceneCamera, ScenePainter, SceneView, ShaderEffect, ShadowCast, SpriteInstance, TextureId,
+        TextureWrap, Tilemap, Tonemap, transform, wgpu,
     };
     #[cfg(feature = "gamepad")]
     pub use game_toolkit_input::{Axis, Button, Gamepad, GamepadId};

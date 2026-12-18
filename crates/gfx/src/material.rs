@@ -681,6 +681,15 @@ impl MeshBatcher {
         self.record(&mut pass, registries, &self.runs, stage);
     }
 
+    /// Take the queued draws that sample `texture` out of the queue. Returns how many.
+    pub fn remove_draws_of(&mut self, texture: TextureId) -> usize {
+        let before = self.solid.len() + self.transparent.len();
+        self.solid.retain(|d| d.texture != Some(texture));
+        self.transparent.retain(|d| d.texture != Some(texture));
+        self.uploaded = false;
+        before - self.solid.len() - self.transparent.len()
+    }
+
     pub fn clear(&mut self) {
         self.solid.clear();
         self.transparent.clear();

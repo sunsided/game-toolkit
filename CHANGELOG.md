@@ -26,6 +26,13 @@ All notable changes to this project are documented here. The format is based on
   into a texture, `Graphics::output_texture`; `resize` and `request_screenshot` work on it, and
   `Graphics::read_output` returns its pixels (not on the web).
   `Graphics::window` panics on a headless one.
+- Scene views: `Graphics::create_scene_view(width, height)` makes a texture that meshes are drawn
+  into from a camera of their own, for portals, mirrors and monitors in the scene.
+  `Frame::scene_view(&mut gfx, view, &camera)` returns a `ScenePainter` (`clear`, `mesh`, `mesh_ex`,
+  `mesh_textured`) that draws into it when dropped, and `SceneView::texture` is what a later mesh
+  or sprite shows. `resize_scene_view`, `scene_view_size` and `remove_scene_view` manage it. A
+  view uses the frame's lights and shadow maps, casts no shadows, and takes no custom passes
+  yet.
 - `tools/bench` (`task bench`): draws fixed 2D and 3D scenes and reports the CPU time of their
   draw calls and the GPU time of each pass, with `--save` and `--compare` against an earlier run
   on the same machine.

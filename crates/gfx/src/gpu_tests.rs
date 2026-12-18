@@ -2410,6 +2410,14 @@ fn headless_graphics_draws_frames_into_its_output_texture() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// A mesh quad of 2 x 2 units facing the default camera (at z = 5, looking down -z) and the
+/// default light, which leaves its tint as it is.
+fn lit_quad(gfx: &mut crate::Graphics) -> crate::MeshId {
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    let vertices = corners.map(|[x, y]| crate::MeshVertex::new([x, y, 0.0], [0.4, 0.8, 0.6]));
+    gfx.create_mesh(&vertices, &[0_u16, 1, 2, 0, 2, 3])
+}
+
 /// The 3D path of a frame, headless: a mesh into the multisampled HDR scene with depth, the
 /// tonemap, then 2D content on top of it.
 #[test]
@@ -2425,10 +2433,7 @@ fn headless_graphics_draws_the_hdr_scene_under_the_painter() {
     };
     let mut gfx = crate::Graphics::offscreen(gpu, [32, 32], &config);
     assert_eq!(gfx.scene_format(), crate::hdr::HDR_FORMAT, "HDR is on");
-    // A quad facing the camera (at z = 5, looking down -z) and the default light.
-    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
-    let vertices = corners.map(|[x, y]| crate::MeshVertex::new([x, y, 0.0], [0.4, 0.8, 0.6]));
-    let quad = gfx.create_mesh(&vertices, &[0_u16, 1, 2, 0, 2, 3]);
+    let quad = lit_quad(&mut gfx);
 
     let mut frame = gfx.begin_frame().expect("a headless frame");
     let mut painter = frame.painter(&mut gfx);
@@ -2478,4 +2483,123 @@ fn headless_graphics_scales_the_canvas_onto_its_output_texture() {
     assert_pixel(presented(&gfx, [2, 8]), [0, 255, 0, 255]);
     assert_pixel(presented(&gfx, [10, 2]), [255, 0, 0, 255]);
     assert_pixel(presented(&gfx, [22, 14]), [0, 0, 255, 255]);
+}
+
+/// Shows the texel of its texture that lies under each pixel: a window into a scene view.
+const PORTAL_WGSL: &str = "
+@fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return textureLoad(mesh_texture, vec2<i32>(in.clip.xy), 0);
+}
+";
+
+/// One frame with a scene view: a red quad left of the centre, then a view of a green wall
+/// 100 units away, then a quad in the centre that shows the view. Returns the pixels at the
+/// red quad, the centre and a corner.
+///
+/// The red quad is recorded before the view is drawn and the portal after it, so each fails
+/// to show where it should if the view's camera or instances leak into the frame's.
+fn draw_through_scene_view(config: &crate::GraphicsConfig) -> Option<[[u8; 4]; 3]> {
+    let mut gfx = crate::Graphics::offscreen(gpu()?, [32, 32], config);
+    let quad = lit_quad(&mut gfx);
+    let portal = crate::MaterialDesc::new("test.portal", PORTAL_WGSL).with_texture();
+    let portal = gfx.create_material(&portal);
+    let view = gfx.create_scene_view(8, 8);
+    assert!(gfx.resize_scene_view(view, 32, 32), "the view exists");
+    assert_eq!(gfx.scene_view_size(view), Some((32, 32)));
+    let place = |at: [f32; 3], scale: f32| {
+        let scale = crate::transform::scale([scale; 3]);
+        crate::transform::mul(&crate::transform::translation(at), &scale)
+    };
+    let (red, green) = ([1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]);
+
+    let mut frame = gfx.begin_frame().expect("a headless frame");
+    frame
+        .painter(&mut gfx)
+        .mesh(quad, place([-2.0, 0.0, 0.0], 0.5), red);
+    let mut there = gfx.camera3d;
+    there.eye[0] += 100.0;
+    there.target[0] += 100.0;
+    let mut scene = frame.scene_view(&mut gfx, view, &there);
+    scene.mesh(quad, place([100.0, 0.0, 0.0], 4.0), green);
+    // Skipped, with an error in the log: a view cannot show itself.
+    let behind = crate::MeshInstance::new(place([100.0, 0.0, -1.0], 4.0), [1.0; 4]);
+    scene.mesh_textured(quad, behind, portal, view.texture());
+    drop(scene);
+    let instance = crate::MeshInstance::new(crate::transform::identity(), [1.0; 4]);
+    frame
+        .painter(&mut gfx)
+        .mesh_textured(quad, instance, portal, view.texture());
+    gfx.present(frame);
+
+    let pixels = [[5, 16], [16, 16], [30, 1]].map(|at| presented(&gfx, at));
+    assert!(gfx.remove_scene_view(view));
+    assert!(!gfx.remove_scene_view(view), "removed once");
+    assert!(!gfx.resize_scene_view(view, 8, 8), "no view to resize");
+    Some(pixels)
+}
+
+/// A scene view shows what its own camera sees, where a mesh of the scene samples it, and
+/// leaves the rest of the frame as it was.
+#[test]
+fn scene_view_shows_another_camera_in_the_scene() {
+    let Some([left, centre, corner]) = draw_through_scene_view(&crate::GraphicsConfig::default())
+    else {
+        return;
+    };
+    assert_pixel(left, [255, 0, 0, 255]);
+    assert_pixel(centre, [0, 255, 0, 255]);
+    assert_pixel(corner, [0, 0, 0, 255]);
+}
+
+/// The same with depth, MSAA and HDR: the view holds the light before the tonemap, and the
+/// scene tonemaps it with everything else.
+#[test]
+fn scene_view_shows_another_camera_in_the_hdr_scene() {
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        msaa_samples: 4,
+        hdr: true,
+        ..Default::default()
+    };
+    let Some([left, centre, corner]) = draw_through_scene_view(&config) else {
+        return;
+    };
+    let [r, g, b, _] = left;
+    assert!(r > 150 && g < 60 && b < 60, "red quad {left:?}");
+    let [r, g, b, _] = centre;
+    assert!(g > 150 && r < 60 && b < 60, "portal {centre:?}");
+    let [r, g, b, _] = corner;
+    assert!(r < 30 && g < 30 && b < 30, "clear colour {corner:?}");
+}
+
+/// A view without meshes is cleared to the colour its painter names, and its samples are
+/// resolved all the same.
+#[test]
+fn scene_view_clears_to_its_own_colour() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        msaa_samples: 4,
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [32, 32], &config);
+    let quad = lit_quad(&mut gfx);
+    let portal = crate::MaterialDesc::new("test.portal", PORTAL_WGSL).with_texture();
+    let portal = gfx.create_material(&portal);
+    let view = gfx.create_scene_view(32, 32);
+
+    let mut frame = gfx.begin_frame().expect("a headless frame");
+    let camera = gfx.camera3d;
+    frame
+        .scene_view(&mut gfx, view, &camera)
+        .clear([0.0, 0.0, 1.0, 1.0]);
+    let instance = crate::MeshInstance::new(crate::transform::identity(), [1.0; 4]);
+    frame
+        .painter(&mut gfx)
+        .mesh_textured(quad, instance, portal, view.texture());
+    gfx.present(frame);
+    assert_pixel(presented(&gfx, [16, 16]), [0, 0, 255, 255]);
+    assert_pixel(presented(&gfx, [30, 1]), [0, 0, 0, 255]);
 }

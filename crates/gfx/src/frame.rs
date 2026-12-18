@@ -45,6 +45,37 @@ impl Frame {
         gfx.custom_now(self, f);
     }
 
+    /// Draw meshes into `view` as `camera` sees them: the returned painter queues them, and
+    /// dropping it clears the view ([`ScenePainter::clear`](crate::ScenePainter::clear) sets
+    /// the colour) and draws them, right away. The
+    /// camera's aspect ratio is that of the view. Whatever is drawn later this frame, in the
+    /// scene or in another view, can show [`SceneView::texture`](crate::SceneView::texture):
+    ///
+    /// ```ignore
+    /// let mut behind = ctx.gfx.camera3d;                 // what the portal looks at
+    /// behind.eye = add(behind.eye, self.offset);
+    /// behind.target = add(behind.target, self.offset);
+    /// let mut view = frame.scene_view(&mut ctx.gfx, self.view, &behind);
+    /// view.mesh(self.far_room, transform::identity(), Color::WHITE);
+    /// drop(view);
+    /// let mut p = frame.painter(&mut ctx.gfx);
+    /// p.mesh(self.near_room, transform::identity(), Color::WHITE);
+    /// p.mesh_textured(self.doorway, instance, self.portal, self.view.texture());
+    /// ```
+    ///
+    /// The lights, the fog and the shadow maps are the frame's. A view casts no shadows of its
+    /// own; one drawn before the frame's first painter with meshes reads the maps of the frame
+    /// before. Point lights beyond the first eight are sorted for the main camera, so a view
+    /// that looks elsewhere may miss some. Nothing happens for a removed view.
+    pub fn scene_view<'a>(
+        &'a mut self,
+        gfx: &'a mut Graphics,
+        view: crate::SceneView,
+        camera: &crate::Camera3D,
+    ) -> crate::ScenePainter<'a> {
+        crate::ScenePainter::new(self, gfx, view, *camera)
+    }
+
     /// Draw your own shadow casters: `f` runs right away, once for each shadow map of
     /// [`Graphics::lights`] (one per area of the directional light, six per point light with a
     /// shadow; never without any). Meshes drawn later this frame join them in the maps, and
