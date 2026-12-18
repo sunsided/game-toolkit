@@ -206,7 +206,7 @@ under everything on `Layer::BOTTOM`. Build the pipeline for `ctx.gfx.surface_for
 ```rust
 let (pipeline, bind_group) = (self.pipeline.clone(), self.bind_group.clone());
 p.custom(Layer::BOTTOM, move |pass| {
-    let mut rp = pass.begin_render_pass("background"); // loads, resolves MSAA, attaches depth
+    let mut rp = pass.begin_render_pass("background"); // loads, attaches depth
     rp.set_pipeline(&pipeline);
     rp.set_bind_group(0, &bind_group, &[]);
     rp.draw(0..3, 0..1);
@@ -214,7 +214,9 @@ p.custom(Layer::BOTTOM, move |pass| {
 ```
 
 For passes set up by hand, `pass.view`, `pass.resolve_target` and `pass.depth_view` are fields
-next to `pass.encoder`, so `record(pass.encoder, pass.view)` borrow-checks.
+next to `pass.encoder`, so `record(pass.encoder, pass.view)` borrow-checks. Draw into
+`pass.view` and attach `pass.resolve_target` as it is: with MSAA it is `None` on a layer, where
+the painter resolves once after all its passes.
 
 Draw order: lower layers draw under higher ones. Within one layer, call order holds only for
 draws with the same blend mode and texture, and untextured shapes (`rect`, `line`) sort under
@@ -501,8 +503,8 @@ Where the frame time goes: with `preferred_features: wgpu::Features::TIMESTAMP_Q
 render pass on the GPU, and `ctx.gfx.take_pass_timings()` gives the latest measured frame as
 `Vec<PassTiming { label, start_ms, duration_ms }>` (`None` until a new one is back; not every
 frame is measured). Labels are the toolkit's (`shadow.pass`, `mesh.pass`, `painter.pass`,
-`hdr.resolve`, `hdr.bloom`, `hdr.tonemap`, `post.pass`, `blit.pass`) and those you give
-`pass.begin_render_pass(label)`. A pass set up by hand joins in with
+`resolve.pass`, `hdr.resolve`, `hdr.bloom`, `hdr.tonemap`, `post.pass`, `blit.pass`) and those
+you give `pass.begin_render_pass(label)`. A pass set up by hand joins in with
 `timestamp_writes: pass.pass_timestamps("name")`. Measure before optimising: a slow `mesh.pass`
 with few triangles is overdraw or a costly fragment shader, not the draw calls. If the pixels of
 the 3D scene are what costs, `ctx.gfx.set_scene_scale(0.75)` (HDR only) draws the scene on 56 % of

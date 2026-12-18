@@ -2461,6 +2461,70 @@ fn headless_graphics_draws_the_hdr_scene_under_the_painter() {
     assert_pixel(presented(&gfx, [1, 1]), [255, 0, 0, 255]);
 }
 
+/// Multisampled without HDR, the passes of a flush draw into the MSAA texture and its samples
+/// are resolved once after the last of them: a mesh, a custom pass on a layer and 2D content
+/// all reach the picture, in their order.
+#[test]
+fn multisampled_passes_of_a_flush_are_resolved_together() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        msaa_samples: 4,
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [32, 32], &config);
+    let quad = lit_quad(&mut gfx);
+
+    let mut frame = gfx.begin_frame().expect("a headless frame");
+    let mut painter = frame.painter(&mut gfx);
+    painter.mesh(quad, crate::transform::identity(), [0.0, 1.0, 0.0, 1.0]);
+    painter.rect([0.0, 0.0], [4.0, 4.0], [1.0, 0.0, 0.0, 1.0]);
+    drop(painter);
+    gfx.present(frame);
+    let [r, g, b, a] = presented(&gfx, [16, 16]);
+    assert!(
+        g > 100 && r < 60 && b < 60 && a == 255,
+        "mesh pixel {:?}",
+        [r, g, b, a]
+    );
+    assert_pixel(presented(&gfx, [1, 1]), [255, 0, 0, 255]);
+
+    // A custom pass under the 2D content paints over the mesh; the painter resolves for it.
+    let resolved_by_the_pass = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let seen = resolved_by_the_pass.clone();
+    let mut frame = gfx.begin_frame().expect("a headless frame");
+    let mut painter = frame.painter(&mut gfx);
+    painter.mesh(quad, crate::transform::identity(), [0.0, 1.0, 0.0, 1.0]);
+    painter.custom(-1, move |pass| {
+        let resolves = pass.resolve_target.is_some();
+        seen.store(resolves, std::sync::atomic::Ordering::Relaxed);
+        drop(pass.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("test.custom"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: pass.view,
+                depth_slice: None,
+                resolve_target: pass.resolve_target,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLUE),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+    });
+    painter.rect([0.0, 0.0], [4.0, 4.0], [1.0, 0.0, 0.0, 1.0]);
+    drop(painter);
+    gfx.present(frame);
+    assert!(
+        !resolved_by_the_pass.load(std::sync::atomic::Ordering::Relaxed),
+        "a pass on a layer leaves the resolve to the painter"
+    );
+    assert_pixel(presented(&gfx, [16, 16]), [0, 0, 255, 255]);
+    assert_pixel(presented(&gfx, [1, 1]), [255, 0, 0, 255]);
+}
+
 /// With a virtual resolution the canvas is scaled onto the output texture, with the border
 /// colour around it.
 #[test]
