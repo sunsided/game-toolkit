@@ -439,6 +439,9 @@ materials cast shadows by default (`.with_casts_shadows(..)`), through their own
 filtering, no mipmaps), and `ctx.gfx.remove_texture(id)` frees one.
 `.with_cull_mode(Some(wgpu::Face::Back))` skips triangles seen from behind (the front is the side
 whose corners run counter-clockwise): cheaper for closed meshes and for ground seen from above.
+With a depth buffer, the meshes of a material draw nearest first by themselves;
+`.with_sorted_instances()` also sorts the instances of each mesh, which costs CPU time per
+instance and pays for dense foliage or crowds under a costly fragment stage.
 
 Shadows: `shadow: Some(DirectionalShadow { center, radius })` on the directional light
 shadows meshes inside that ball (smaller is sharper; follow the player with `center`, and keep
