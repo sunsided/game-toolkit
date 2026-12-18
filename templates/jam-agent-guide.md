@@ -469,6 +469,11 @@ nothing and `discard`s like its `fs_main` does, casts the shadow of its shape in
 card; it may read `mesh_texture`, but not the lights.
 `MaterialDesc::new(..).with_texture()` adds `mesh_texture` and `mesh_sampler` to the scope;
 `p.mesh_textured(mesh, instance, material, texture)` picks the texture per draw, and
+`.with_normal_map()` adds `mesh_mapped_normal(in)`, the normal to hand to `scene_light`/`scene_lit`
+in place of `in.normal`: it reads the map given to that texture with
+`ctx.gfx.set_normal_map(texture, Some(normal_map))` (flat without one; green up, as glTF; the mesh
+needs UVs, no tangents). Load the map with `ctx.load_texture_linear(..)`: its pixels are values,
+not colours;
 a material whose `vs_main` is `return mesh_billboard(in);` turns its meshes to face the camera
 (`p.billboard(..)` is that with a quad, unlit and blended; no particle emitter comes with it);
 `ctx.gfx.remove_texture(id)` frees one. Textures sample the nearest texel (pixel art) until

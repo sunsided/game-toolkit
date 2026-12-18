@@ -1199,8 +1199,23 @@ impl Graphics {
     /// which picks the right one per platform).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn load_texture(&mut self, path: impl AsRef<Path>) -> Result<TextureId> {
-        let path = path.as_ref();
-        let id = self.textures.load_file(&self.device, &self.queue, path)?;
+        self.load_texture_as(path.as_ref(), false)
+    }
+
+    /// [`Self::load_texture`] for an image whose pixels are values, not colours: a normal
+    /// map above all. They are sampled as stored, where a colour texture is decoded from
+    /// sRGB. Hot-reload keeps it that way.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_texture_linear(&mut self, path: impl AsRef<Path>) -> Result<TextureId> {
+        self.load_texture_as(path.as_ref(), true)
+    }
+
+    /// Load the image at `path` as colours or, with `linear`, as values, and remember the
+    /// path for [`Self::refresh_textures`].
+    #[cfg(not(target_arch = "wasm32"))]
+    fn load_texture_as(&mut self, path: &Path, linear: bool) -> Result<TextureId> {
+        let gpu = (&self.device, &self.queue);
+        let id = self.textures.load_file(gpu.0, gpu.1, path, linear)?;
         let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         self.texture_paths.insert(canon, id);
         Ok(id)
@@ -1233,7 +1248,18 @@ impl Graphics {
     /// and error messages.
     pub fn load_texture_bytes(&mut self, bytes: &[u8], label: Option<&str>) -> Result<TextureId> {
         self.textures
-            .load_bytes(&self.device, &self.queue, bytes, label)
+            .load_bytes(&self.device, &self.queue, bytes, label, false)
+    }
+
+    /// [`Self::load_texture_bytes`] for an image whose pixels are values, not colours; see
+    /// [`Self::load_texture_linear`].
+    pub fn load_texture_bytes_linear(
+        &mut self,
+        bytes: &[u8],
+        label: Option<&str>,
+    ) -> Result<TextureId> {
+        self.textures
+            .load_bytes(&self.device, &self.queue, bytes, label, true)
     }
 
     /// Re-decode any texture whose backing file is in `changed_paths` and update its bind
@@ -1268,6 +1294,20 @@ impl Graphics {
     ) -> TextureId {
         self.textures
             .create_from_rgba(&self.device, &self.queue, width, height, rgba, label)
+    }
+
+    /// [`Self::create_texture_rgba`] for pixels that are values, not colours; see
+    /// [`Self::load_texture_linear`].
+    pub fn create_texture_rgba_linear(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        label: Option<&str>,
+    ) -> TextureId {
+        let gpu = (&self.device, &self.queue);
+        self.textures
+            .create_from_rgba_as(gpu, [width, height], rgba, label, true)
     }
 
     /// Overwrite the pixels of an existing texture without reallocating it, for content that
@@ -1648,12 +1688,31 @@ impl Graphics {
         self.mesh_batcher.push_set(set);
     }
 
+    /// Give `texture` a normal map: a material with one
+    /// ([`MaterialDesc::with_normal_map`]) reads `normal_map` wherever it draws `texture`, so
+    /// mesh draws and instance sets need nothing more than the texture they already name.
+    /// `None` takes it away again; textures without one are drawn with a flat map.
+    ///
+    /// Load the map with [`Self::load_texture_linear`] (or the other `_linear` functions): its
+    /// pixels are directions, not colours, and a map loaded as colours is warned about. Give
+    /// it the filter and wrap of the texture it belongs to (usually
+    /// [`TextureFilter::Smooth`](crate::TextureFilter::Smooth)). Green points up the image, as
+    /// glTF and Blender write it; a map with green pointing down needs its green channel
+    /// inverted first.
+    pub fn set_normal_map(&mut self, texture: TextureId, normal_map: Option<TextureId>) {
+        self.textures.set_normal_map(texture, normal_map);
+    }
+
     /// Compile a mesh material from your own WGSL (see [`MaterialDesc`]) for
     /// [`Painter::mesh_ex`](crate::Painter::mesh_ex). It gets a pipeline for every target
     /// meshes draw into (and the HDR scene) and, if it casts shadows, one for the shadow
     /// maps. Invalid WGSL panics natively with the compiler's message and is reported as a
     /// device error on the web, like any wgpu validation error.
     pub fn create_material(&mut self, desc: &MaterialDesc<'_>) -> MaterialId {
+        if desc.normal_mapped {
+            self.textures
+                .ensure_flat_normal_map(&self.device, &self.queue);
+        }
         let setup = PipelineSetup {
             formats: &self.mesh_formats,
             camera_bgl: &self.camera_bgl,

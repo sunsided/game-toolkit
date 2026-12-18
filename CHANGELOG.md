@@ -26,6 +26,15 @@ All notable changes to this project are documented here. The format is based on
   into a texture, `Graphics::output_texture`; `resize` and `request_screenshot` work on it, and
   `Graphics::read_output` returns its pixels (not on the web).
   `Graphics::window` panics on a headless one.
+- Normal maps: a material made `.with_normal_map()` gets `mesh_mapped_normal(in)`, the normal
+  of the fragment tilted by the map of the texture it draws, and
+  `Graphics::set_normal_map(texture, Some(normal_map))` gives a texture its map (a flat one
+  without). Meshes need UVs and no tangents: the axes of the map come from screen-space
+  derivatives. `MATERIAL_NORMAL_MAP_WGSL` is the source, for reference.
+- Textures of values: `Context::load_texture_linear`, `Graphics::load_texture_linear`,
+  `load_texture_bytes_linear` and `create_texture_rgba_linear` make a texture that is sampled,
+  blended and scaled down as stored, where the others decode it from sRGB. For normal maps
+  and other data; hot-reload keeps the kind.
 - Billboards: `Painter::billboard(texture, center, size, color)` draws a texture in the 3D
   scene on a quad that faces the camera, unlit, blended and sorted with the transparent
   meshes: particles, glows, markers. Also on a scene view's painter, where it faces the view's
@@ -121,6 +130,8 @@ All notable changes to this project are documented here. The format is based on
   0.34 ms instead of 2.57 ms. A material with its own `vs_main` and no `vertex_reach` is drawn
   into every face as before.
 - `MaterialDesc` has the new public fields `cull_mode` and `sort_instances`.
+- `MaterialDesc` has the new public field `normal_mapped`: a struct literal needs
+  `normal_mapped: false` (or build it with `MaterialDesc::new`).
 - `Lights` has the new public field `sky`: add `sky: None` or `..Lights::default()` to a struct
   literal. The `Scene` uniform of `SCENE_WGSL` ends with four new fields for it.
 - `PointLight` has the new public field `cone`: add `cone: None` or `..Default::default()` to a

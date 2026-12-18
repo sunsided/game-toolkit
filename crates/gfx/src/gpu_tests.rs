@@ -3182,6 +3182,148 @@ fn line_3d_is_drawn_through_the_camera_and_hidden_by_nearer_meshes() {
     }
 }
 
+/// Replacing the pixels of a texture, as a hot-reload does, keeps what they are: values stay
+/// values and colours stay colours.
+#[test]
+fn replaced_texture_keeps_its_kind_of_pixels() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut textures = TextureRegistry::new(&device, &queue);
+    let pixel = [128, 128, 255, 255];
+    let format = |textures: &TextureRegistry, id| {
+        let texture = textures.get(id).expect("the texture exists");
+        texture.texture.format()
+    };
+    for (linear, expected) in [
+        (true, wgpu::TextureFormat::Rgba8Unorm),
+        (false, wgpu::TextureFormat::Rgba8UnormSrgb),
+    ] {
+        let id = textures.create_from_rgba_as((&device, &queue), [1, 1], &pixel, None, linear);
+        assert_eq!(format(&textures, id), expected);
+        textures.replace(&device, &queue, id, 2, 2, &pixel.repeat(4), None);
+        assert_eq!(format(&textures, id), expected);
+        assert_eq!(textures.get(id).map(|t| t.size), Some([2, 2]));
+    }
+}
+
+/// A material with a normal map lights a fragment along the normal its texture's map gives:
+/// red tilts it along the texture's `u`, green up the image, wherever the mesh is turned; a
+/// texture without a map is lit along the mesh's own normal.
+#[test]
+fn normal_map_tilts_the_normal_along_the_axes_of_the_texture() {
+    const MAPPED: &str = "@fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+        return vec4<f32>(scene_light(in.world, mesh_mapped_normal(in)), 1.0);
+    }";
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [32, 32], &config);
+    // Facing the camera, `u` to the right and `v` down, as an image is.
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    let vertices = corners.map(|[x, y]: [f32; 2]| {
+        crate::MeshVertex::new([x, y, 0.0], [0.0, 0.0, 1.0]).with_uv([x * 0.5 + 0.5, 0.5 - y * 0.5])
+    });
+    let quad = gfx.create_mesh(&vertices, &[0_u16, 1, 2, 0, 2, 3]);
+    let material = crate::MaterialDesc::new("test.mapped", MAPPED).with_normal_map();
+    let material = gfx.create_material(&material);
+    let texture_with = |gfx: &mut crate::Graphics, map: Option<[u8; 4]>| {
+        let texture = gfx.create_texture_rgba(1, 1, &[255; 4], None);
+        let map = map.map(|texel| gfx.create_texture_rgba_linear(1, 1, &texel, None));
+        gfx.set_normal_map(texture, map);
+        (texture, map)
+    };
+    let (plain, _) = texture_with(&mut gfx, None);
+    let (right, _) = texture_with(&mut gfx, Some([255, 128, 128, 255]));
+    let (up, up_map) = texture_with(&mut gfx, Some([128, 255, 128, 255]));
+
+    // How bright the quad is, drawn with `texture` and `model`, under a light from `towards`.
+    let lit = |gfx: &mut crate::Graphics, texture, model: crate::Mat4, towards: [f32; 3]| {
+        gfx.lights = crate::Lights {
+            ambient_intensity: 0.0,
+            directional: Some(crate::DirectionalLight {
+                direction: towards,
+                color: Color::WHITE,
+                intensity: 1.0,
+                shadow: None,
+            }),
+            ..Default::default()
+        };
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let instance = crate::MeshInstance::new(model, [1.0; 4]);
+        frame
+            .painter(gfx)
+            .mesh_textured(quad, instance, material, texture);
+        gfx.present(frame);
+        presented(gfx, [16, 16])[0]
+    };
+    let upright = crate::transform::identity();
+    let quarter_turn = crate::transform::rotation_z(std::f32::consts::FRAC_PI_2);
+    const X: [f32; 3] = [1.0, 0.0, 0.0];
+    const Y: [f32; 3] = [0.0, 1.0, 0.0];
+    const Z: [f32; 3] = [0.0, 0.0, 1.0];
+    let neg = |[x, y, z]: [f32; 3]| [-x, -y, -z];
+
+    for (texture, model, towards, bright, what) in [
+        (plain, upright, Z, true, "no map: the normal of the mesh"),
+        (plain, upright, Y, false, "no map: nothing from above"),
+        (right, upright, X, true, "red tilts along u"),
+        (
+            right,
+            upright,
+            neg(X),
+            false,
+            "red tilts along u, not against it",
+        ),
+        (right, upright, Z, false, "tilted all the way"),
+        (up, upright, Y, true, "green tilts up the image"),
+        (
+            up,
+            upright,
+            neg(Y),
+            false,
+            "green tilts up the image, not down",
+        ),
+        (right, quarter_turn, Y, true, "u turns with the mesh"),
+        (up, quarter_turn, neg(X), true, "and so does v"),
+    ] {
+        let seen = lit(&mut gfx, texture, model, towards);
+        assert_eq!(seen > 235, bright, "{what}: {seen}");
+        assert!(!(20..=235).contains(&seen), "{what}: {seen}");
+    }
+
+    // Without its map, the texture is lit like one that never had any.
+    assert!(gfx.remove_texture(up_map.expect("it has a map")));
+    assert!(lit(&mut gfx, up, upright, Y) < 20);
+    assert!(lit(&mut gfx, up, upright, Z) > 235);
+    gfx.set_normal_map(right, None);
+    assert!(lit(&mut gfx, right, upright, Z) > 235);
+
+    // A texel that tilts left beside one that tilts right, and the same mirrored: beside the
+    // seam the two are blended as the values they are, so the one leans right as far as the
+    // other leans left.
+    let seam = |gfx: &mut crate::Graphics, reds: [u8; 2]| {
+        let [left, right] = reds.map(|red| [red, 128, 255, 255]);
+        let map = gfx.create_texture_rgba_linear(2, 1, &[left, right].concat(), None);
+        // With the smaller level a texture of values gets, made as stored too.
+        gfx.set_texture_filter(map, crate::TextureFilter::Smooth);
+        gfx.set_normal_map(plain, Some(map));
+    };
+    seam(&mut gfx, [64, 192]);
+    let leans_right = lit(&mut gfx, plain, upright, X);
+    seam(&mut gfx, [192, 64]);
+    let leans_left = lit(&mut gfx, plain, upright, neg(X));
+    assert!((60..120).contains(&leans_right), "{leans_right}");
+    assert!(
+        leans_right.abs_diff(leans_left) < 12,
+        "{leans_right} {leans_left}"
+    );
+}
+
 /// A billboard faces a camera that looks at it from the side, where a quad in the xy plane is
 /// seen edge-on; and one that reaches into the view from beside it is not left out.
 #[test]
