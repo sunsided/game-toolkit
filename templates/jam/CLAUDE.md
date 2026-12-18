@@ -94,7 +94,9 @@ resolution, before the upscale: palette tricks, dithering) and `PostStage::Windo
 window resolution: scanlines, masks, bloom). Without a virtual resolution both run at window size.
 With `hdr: true` a third stage, `PostStage::Scene`, runs on the HDR 3D scene before bloom and the
 tonemap; its `PostPass` also has `depth` and `camera` (a `SceneCamera`), for fog or ambient
-occlusion. Implement `PostEffect` for it; `ShaderEffect` doesn't bind the depth.
+occlusion. Implement `PostEffect` for it; `ShaderEffect` doesn't bind the depth. With MSAA the
+depth is a copy that costs a pass over the scene: an effect of yours that doesn't read it says so
+with `fn uses_depth(&self) -> bool { false }`.
 
 ```rust
 let fx = ShaderEffect::new(&ctx.gfx, "invert", r#"

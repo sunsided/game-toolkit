@@ -58,6 +58,14 @@ pub trait PostEffect: 'static {
     fn uses_history(&self) -> bool {
         false
     }
+
+    /// Return `false` when the effect does not read [`PostPass::depth`]. A multisampled
+    /// depth buffer has to be copied to be read, a pass over every pixel of the scene, and
+    /// is only where an enabled effect of the scene stage reads it. [`ShaderEffect`] returns
+    /// `false`: its shader gets no depth.
+    fn uses_depth(&self) -> bool {
+        true
+    }
 }
 
 /// Everything a [`PostEffect`] gets for one run.
@@ -87,8 +95,9 @@ pub struct PostPass<'a> {
     /// `AppConfig::depth_format` is set; else `None`. Bind it as `texture_2d<f32>`
     /// (`TextureSampleType::Float { filterable: false }`) and read `textureLoad(..).x`, in the
     /// depth convention of [`CustomPass::depth_view`](crate::CustomPass::depth_view). With MSAA
-    /// it is the first sample of each pixel, in an `R32Float` texture. `None` on the GL backend
-    /// (WebGL2), where reading it back gave only the clear value.
+    /// it is the first sample of each pixel, in an `R32Float` texture, and `None` when no
+    /// enabled effect of the stage reads it ([`PostEffect::uses_depth`]). `None` on the GL
+    /// backend (WebGL2), where reading it back gave only the clear value.
     pub depth: Option<&'a wgpu::TextureView>,
     /// In the [`Scene`](PostStage::Scene) stage, the 3D camera the scene was drawn with; else
     /// `None`.
@@ -233,6 +242,12 @@ impl Stage {
             .any(|e| e.enabled && e.effect.uses_history())
     }
 
+    fn wants_depth(&self) -> bool {
+        self.effects
+            .iter()
+            .any(|e| e.enabled && e.effect.uses_depth())
+    }
+
     fn ensure_targets(
         &mut self,
         device: &wgpu::Device,
@@ -292,6 +307,11 @@ impl PostChain {
 
     pub fn active(&self, stage: PostStage) -> bool {
         self.stages[stage.index()].active()
+    }
+
+    /// Whether an enabled effect of `stage` reads the scene's depth.
+    pub fn wants_depth(&self, stage: PostStage) -> bool {
+        self.stages[stage.index()].wants_depth()
     }
 
     pub fn add(&mut self, stage: PostStage, effect: Box<dyn AnyPostEffect>) -> PostEffectId {
@@ -881,6 +901,10 @@ impl PostEffect for ShaderEffect {
 
     fn uses_history(&self) -> bool {
         self.history
+    }
+
+    fn uses_depth(&self) -> bool {
+        false
     }
 }
 
