@@ -43,7 +43,7 @@ struct Args {
     #[arg(long)]
     suite: Option<String>,
     /// Frames measured per scene, after the warm-up.
-    #[arg(long, default_value_t = 240, value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(long, default_value_t = 240, value_parser = clap::value_parser!(u32).range(1..=1_000_000))]
     frames: u32,
     /// Write the results to this file, for a later `--compare`: another file than that one.
     /// A run that saves is not measured a second time.

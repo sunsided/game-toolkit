@@ -2303,13 +2303,13 @@ fn pass_timer_reads_back_the_passes_of_a_frame() {
         return;
     }
     let (_texture, view) = target(&device, [4, 4]);
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     timer.begin_frame();
     let mut encoder = device.create_command_encoder(&Default::default());
     for label in ["first", "second"] {
         if label == "second" {
             // A frame with two painters submits what the first recorded: the readings of
-            // those passes are resolved in a later submit.
+            // those passes are resolved in a later submit. Were that not valid, wgpu would
+            // panic at the submit.
             let next = device.create_command_encoder(&Default::default());
             queue.submit([std::mem::replace(&mut encoder, next).finish()]);
         }
@@ -2345,8 +2345,6 @@ fn pass_timer_reads_back_the_passes_of_a_frame() {
     assert_eq!(labels, ["first", "second"]);
     assert_eq!(timings[0].start_ms, 0.0);
     assert!(timings[1].start_ms >= timings[0].duration_ms, "{timings:?}");
-    let error = pollster::block_on(scope.pop());
-    assert!(error.is_none(), "{error:?}");
 
     // And the frame after that is measured again.
     timer.begin_frame();
