@@ -123,6 +123,18 @@ impl<'a> ScenePainter<'a> {
         self.gfx
             .draw_mesh_textured(mesh, instance, material, texture);
     }
+
+    /// Like [`Painter::billboard`](crate::Painter::billboard), into the view: it faces the
+    /// view's camera.
+    pub fn billboard(
+        &mut self,
+        texture: TextureId,
+        center: [f32; 3],
+        size: [f32; 2],
+        color: impl Into<Color>,
+    ) {
+        self.gfx.draw_billboard(texture, center, size, color.into());
+    }
 }
 
 impl Drop for ScenePainter<'_> {

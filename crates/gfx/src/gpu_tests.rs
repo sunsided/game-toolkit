@@ -3182,6 +3182,83 @@ fn line_3d_is_drawn_through_the_camera_and_hidden_by_nearer_meshes() {
     }
 }
 
+/// A billboard faces a camera that looks at it from the side, where a quad in the xy plane is
+/// seen edge-on; and one that reaches into the view from beside it is not left out.
+#[test]
+fn billboard_faces_the_camera_from_wherever_it_looks() {
+    for (msaa_samples, hdr, ortho_height, shift) in [
+        (1, false, None, [0.0, 0.0]),
+        (4, true, None, [0.0, 0.0]),
+        (1, false, Some(5.8), [0.0, 0.0]),
+        (1, false, None, [0.0, 0.5]),
+    ] {
+        let setup = (msaa_samples, hdr, ortho_height, shift);
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let config = crate::GraphicsConfig {
+            depth_format: Some(wgpu::TextureFormat::Depth32Float),
+            msaa_samples,
+            hdr,
+            ..Default::default()
+        };
+        let mut gfx = crate::Graphics::offscreen(gpu, [32, 32], &config);
+        let quad = lit_quad(&mut gfx);
+        let white = gfx.white_texture();
+        // From the side: 5.8 units of the yz plane fill the 32 pixels, +z to the left. A lens
+        // shift looks up, at `middle`, and leaves what is there as large as it was.
+        let middle = [0.0, 5.0 * shift[1], 0.0];
+        gfx.camera3d.eye = [5.0, 0.0, 0.0];
+        gfx.camera3d.ortho_height = ortho_height;
+        gfx.camera3d.shift = shift;
+        let greens = |gfx: &crate::Graphics, columns: std::ops::Range<usize>| {
+            let pixels = gfx.read_output().expect("a headless Graphics");
+            let all = columns.flat_map(|x| (0..32).map(move |y| (y * 32 + x) * 4));
+            let green =
+                all.filter(|&i| pixels[i + 1] > pixels[i].max(pixels[i + 2]).saturating_add(80));
+            green.count()
+        };
+
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let mut painter = frame.painter(&mut gfx);
+        painter.mesh(quad, crate::transform::identity(), [0.0, 1.0, 0.0, 1.0]);
+        drop(painter);
+        gfx.present(frame);
+        assert_eq!(greens(&gfx, 0..32), 0, "{setup:?}: the quad is edge-on");
+
+        // 2 x 2 units are 11 pixels wide and high, and cover 12 x 12 pixel centres: a square,
+        // also off the lens axis, where one that faced the eye would be a trapezoid.
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let mut painter = frame.painter(&mut gfx);
+        painter.billboard(white, middle, [2.0, 2.0], [0.0, 1.0, 0.0, 1.0]);
+        drop(painter);
+        gfx.present(frame);
+        let pixels = gfx.read_output().expect("a headless Graphics");
+        let is_green = |x: usize, y: usize| {
+            let i = (y * 32 + x) * 4;
+            pixels[i + 1] > pixels[i].max(pixels[i + 2]).saturating_add(80)
+        };
+        let rows = (0..32).map(|y| (0..32).filter(|&x| is_green(x, y)).count());
+        let rows: Vec<_> = rows.filter(|&width| width > 0).collect();
+        assert_eq!(rows, [12; 12], "{setup:?}");
+
+        if shift != [0.0, 0.0] {
+            continue;
+        }
+        // Its middle is 1.5 units left of the view, its right edge half a unit inside.
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let mut painter = frame.painter(&mut gfx);
+        painter.billboard(white, [0.0, 0.0, 4.4], [4.0, 4.0], [0.0, 1.0, 0.0, 1.0]);
+        drop(painter);
+        gfx.present(frame);
+        let (edge, rest) = (greens(&gfx, 0..2), greens(&gfx, 6..32));
+        assert!(
+            edge >= 30 && rest == 0,
+            "{setup:?}: {edge} at the edge, {rest} beyond"
+        );
+    }
+}
+
 /// A sky that is blue above, black at eye level and red below, without a sun.
 fn test_sky() -> crate::Sky {
     crate::Sky {

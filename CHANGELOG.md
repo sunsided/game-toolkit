@@ -26,6 +26,11 @@ All notable changes to this project are documented here. The format is based on
   into a texture, `Graphics::output_texture`; `resize` and `request_screenshot` work on it, and
   `Graphics::read_output` returns its pixels (not on the web).
   `Graphics::window` panics on a headless one.
+- Billboards: `Painter::billboard(texture, center, size, color)` draws a texture in the 3D
+  scene on a quad that faces the camera, unlit, blended and sorted with the transparent
+  meshes: particles, glows, markers. Also on a scene view's painter, where it faces the view's
+  camera. `mesh_billboard(in)` in the material WGSL is the vertex stage behind it, for
+  billboard materials of your own (lit, cut out, in instance sets).
 - `Painter::line_3d(from, to, color)`: a line in the 3D scene, one pixel wide, hidden by nearer
   meshes: for rays, paths, bounding boxes and other things to see while making a game. All
   lines of a flush draw in one `lines.pass`.
