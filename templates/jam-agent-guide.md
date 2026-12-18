@@ -449,6 +449,15 @@ With a depth buffer, the meshes of a material draw nearest first by themselves;
 `.with_sorted_instances()` also sorts the instances of each mesh, which costs CPU time per
 instance and pays for dense foliage or crowds under a costly fragment stage.
 
+A second camera (a portal, a mirror, a monitor): `let view = ctx.gfx.create_scene_view(w, h)`
+once, then each frame `let mut v = frame.scene_view(&mut ctx.gfx, view, &camera)`, `v.clear(..)`
+and `v.mesh(..)` like a painter, and drop it: the meshes are drawn into `view.texture()` as `camera` sees them.
+Show that texture with `p.mesh_textured(..)` on a mesh of the scene (or as a sprite). For a
+portal the material reads the texel under each pixel,
+`textureLoad(mesh_texture, vec2<i32>(in.clip.xy), 0)`, with a view as large as the scene
+(`ctx.gfx.resize_scene_view(view, w, h)` does nothing when the size is unchanged). Draw only what
+lies beyond the portal into its view. Views cast no shadows and can't show themselves.
+
 Shadows: `shadow: Some(DirectionalShadow { center, radius })` on the directional light
 shadows meshes inside that ball (smaller is sharper; follow the player with `center`, and keep
 `radius` constant while it moves, so edges stay still), and

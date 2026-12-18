@@ -23,12 +23,14 @@ use crate::material::{
 use crate::mesh::{MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshRegistry, MeshVertex};
 use crate::post::{self, PostChain, PostEffect, PostEffectId, PostStage, SceneCamera, StageRun};
 use crate::primitives::PrimitiveBatcher;
+use crate::scene_view::{SceneView, ViewTargets};
 use crate::shadow::{self, ShadowCast, ShadowMaps, ShadowState};
 use crate::shapes::ShapeBatcher;
 use crate::sprite::SpriteBatcher;
 use crate::target::Targets;
 use crate::text::TextSystem;
 use crate::texture::{TextureId, TextureRegistry, TextureWrap};
+use crate::transform::Mat4;
 #[cfg(feature = "vector")]
 use crate::vector::VectorPass;
 
@@ -216,6 +218,11 @@ pub struct Graphics {
     /// the instances it needs; see [`MaterialDesc::vertex_reach`].
     pub outer_shadows: Vec<DirectionalShadow>,
     scene_buf: wgpu::Buffer,
+    /// What `scene_buf` holds for this frame's camera: a scene view writes its own eye over
+    /// it, then this again.
+    scene_uniform: SceneUniform,
+    /// The targets of the scene views, by their texture.
+    scene_views: HashMap<TextureId, ViewTargets>,
     scene_bgl: wgpu::BindGroupLayout,
     scene_bg: wgpu::BindGroup,
     /// Shadow maps of the lights, read through `scene_bg`.
@@ -675,6 +682,8 @@ impl Graphics {
             msaa_depth_bindable,
             depth_resolve: None,
             scene_camera: SceneCamera::new(&camera3d, reversed_z, None),
+            scene_uniform: bytemuck::Zeroable::zeroed(),
+            scene_views: HashMap::new(),
             camera3d,
             camera3d_buf,
             camera3d_bg,
@@ -1514,16 +1523,14 @@ impl Graphics {
         let have_clusters_grown =
             self.clusters
                 .prepare(&self.device, &self.queue, points, &self.camera3d);
-        self.queue.write_buffer(
-            &self.scene_buf,
-            0,
-            bytemuck::bytes_of(&SceneUniform::with_shadows(
-                &self.lights,
-                (&views, &self.clusters.view),
-                self.camera3d.eye,
-                self.start.elapsed().as_secs_f32(),
-            )),
+        self.scene_uniform = SceneUniform::with_shadows(
+            &self.lights,
+            (&views, &self.clusters.view),
+            self.camera3d.eye,
+            self.start.elapsed().as_secs_f32(),
         );
+        self.queue
+            .write_buffer(&self.scene_buf, 0, bytemuck::bytes_of(&self.scene_uniform));
         let have_maps_grown =
             self.shadows
                 .prepare(&self.device, &self.queue, &self.camera_bgl, &views);
@@ -1894,6 +1901,194 @@ impl Graphics {
                 &self.pass_timer,
             );
         }
+    }
+
+    /// A texture of `width` x `height` pixels that meshes can be drawn into from a camera of
+    /// their own, with [`Frame::scene_view`]: for a portal, a mirror, a monitor in the scene.
+    /// Drawn like the scene itself, with the same MSAA and depth, in [`Self::scene_format`].
+    /// It keeps its size when the window changes; see [`Self::resize_scene_view`]. Each view
+    /// holds a full set of targets: at 1280 x 720 with HDR and 4x MSAA about 50 MB.
+    pub fn create_scene_view(&mut self, width: u32, height: u32) -> SceneView {
+        let (targets, texture) = self.view_targets([width, height]);
+        let view = targets.resolved.clone();
+        let id = self
+            .textures
+            .register(&self.device, texture, view, Some("scene_view"));
+        self.scene_views.insert(id, targets);
+        SceneView(id)
+    }
+
+    /// Change the size of `view`; its texture id stays. What it showed is gone until it is
+    /// drawn again. Nothing when the size is the same, so this can run every frame with
+    /// [`Self::size`] to keep a view as large as the scene. `false` for a removed view.
+    pub fn resize_scene_view(&mut self, view: SceneView, width: u32, height: u32) -> bool {
+        let max_side = self.device.limits().max_texture_dimension_2d;
+        let size = [width.clamp(1, max_side), height.clamp(1, max_side)];
+        match self.scene_views.get(&view.0) {
+            Some(targets) if targets.size == size => return true,
+            Some(_) => {}
+            None => return false,
+        }
+        let (targets, texture) = self.view_targets(size);
+        let resolved = targets.resolved.clone();
+        self.textures
+            .exchange(&self.device, view.0, texture, resolved);
+        self.scene_views.insert(view.0, targets);
+        true
+    }
+
+    /// The size of `view` in pixels; `None` for a removed one.
+    pub fn scene_view_size(&self, view: SceneView) -> Option<(u32, u32)> {
+        let [width, height] = self.scene_views.get(&view.0)?.size;
+        Some((width, height))
+    }
+
+    /// Free `view` and its texture: later draws of the texture show white. `false` if it was
+    /// removed before.
+    pub fn remove_scene_view(&mut self, view: SceneView) -> bool {
+        self.textures.remove(view.0);
+        self.scene_views.remove(&view.0).is_some()
+    }
+
+    /// The targets of a scene view of `size` pixels (at least one, at most what the device
+    /// allows), and the texture its colour ends up in.
+    fn view_targets(&self, size: [u32; 2]) -> (ViewTargets, wgpu::Texture) {
+        let max_side = self.device.limits().max_texture_dimension_2d;
+        let size = size.map(|side| side.clamp(1, max_side));
+        let format = self.scene_format();
+        let (msaa, depth) = make_attachments(
+            &self.device,
+            size,
+            format,
+            self.sample_count,
+            self.depth_format,
+            false,
+        );
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scene_view"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let targets = ViewTargets {
+            size,
+            resolved: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            msaa,
+            depth,
+        };
+        (targets, texture)
+    }
+
+    /// Write the 3D camera and the eye of the scene uniform; they reach the GPU with the next
+    /// submit.
+    fn write_scene_camera(&self, view_proj: Mat4, eye: [f32; 3]) {
+        self.queue.write_buffer(
+            &self.camera3d_buf,
+            0,
+            bytemuck::bytes_of(&CameraUniform { view_proj }),
+        );
+        self.queue.write_buffer(
+            &self.scene_buf,
+            0,
+            bytemuck::bytes_of(&self.scene_uniform.seen_from(eye)),
+        );
+    }
+
+    /// Clear `view` and draw the queued meshes into it as `camera` sees them; see
+    /// [`Frame::scene_view`].
+    pub(crate) fn flush_view(
+        &mut self,
+        frame: &mut Frame,
+        view: SceneView,
+        camera: &Camera3D,
+        clear: [f32; 4],
+    ) {
+        let Some(targets) = self.scene_views.get(&view.0) else {
+            log::warn!(
+                "scene view {:?} was removed; its meshes are skipped",
+                view.0
+            );
+            self.mesh_batcher.clear();
+            return;
+        };
+        let Some(recorded) = frame.encoder.take() else {
+            self.mesh_batcher.clear();
+            return;
+        };
+        if self.mesh_batcher.remove_draws_of(view.0) > 0 {
+            log::error!("a scene view cannot show its own texture; those meshes are skipped");
+        }
+        // The camera, the scene and the instances reach the GPU through `queue.write_buffer`,
+        // which lands before the next submit: what is recorded so far has to be submitted
+        // first to keep its own, and the view's passes before the frame's values come back.
+        self.queue.submit([recorded.finish()]);
+        let mut camera = *camera;
+        let [width, height] = targets.size;
+        camera.resize(width as f32, height as f32);
+        let seen = SceneCamera::new(&camera, self.reversed_z, None);
+        self.write_scene_camera(seen.view_proj, seen.eye);
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("scene_view.encoder"),
+            });
+        // The last pass resolves the samples: the mesh pass, or this one without meshes.
+        let cleared = targets.targets(self.mesh_batcher.is_empty());
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("view.clear"),
+            timestamp_writes: self.pass_timer.writes("view.clear"),
+            color_attachments: &[Some(cleared.color_attachment(wgpu::LoadOp::Clear(
+                wgpu::Color {
+                    r: srgb_to_linear(clear[0]),
+                    g: srgb_to_linear(clear[1]),
+                    b: srgb_to_linear(clear[2]),
+                    a: f64::from(clear[3]),
+                },
+            )))],
+            depth_stencil_attachment: cleared.depth_attachment(wgpu::LoadOp::Clear(
+                crate::target::depth_clear(self.reversed_z),
+            )),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }));
+        let format = self.scene_format();
+        self.mesh_batcher.draw(
+            &self.device,
+            &self.queue,
+            Registries {
+                meshes: &self.meshes,
+                textures: &self.textures,
+            },
+            &mut encoder,
+            &targets.targets(true),
+            MeshBinds {
+                format,
+                camera: &self.camera3d_bg,
+                scene: &self.scene_bg,
+                eye: seen.eye,
+                timer: &self.pass_timer,
+            },
+        );
+        self.mesh_batcher.clear();
+        self.queue.submit([encoder.finish()]);
+        self.write_scene_camera(self.scene_camera.view_proj, self.scene_camera.eye);
+        frame.encoder = Some(
+            self.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("frame.encoder"),
+                }),
+        );
     }
 
     /// Flush what the painter has queued, then run `f` on the painter's target right away;

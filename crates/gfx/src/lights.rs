@@ -336,6 +336,12 @@ pub(crate) fn linear(color: Color, intensity: f32) -> [f32; 4] {
 }
 
 impl SceneUniform {
+    /// The same scene seen from `eye`.
+    pub(crate) fn seen_from(mut self, [x, y, z]: [f32; 3]) -> Self {
+        self.eye_time = [x, y, z, self.eye_time[3]];
+        self
+    }
+
     /// The uniform for `lights` seen from `eye`, computing the shadow views itself. Use
     /// [`Self::with_shadows`] when the caller already has them.
     pub(crate) fn new(lights: &Lights, eye: [f32; 3], time: f32) -> Self {

@@ -30,6 +30,7 @@ mod painter;
 mod post;
 mod primitives;
 mod scene_depth;
+mod scene_view;
 mod shadow;
 mod shapes;
 mod sprite;
@@ -83,6 +84,7 @@ pub use post::{
     SceneCamera, ShaderEffect,
 };
 pub use primitives::CircleInstance;
+pub use scene_view::{ScenePainter, SceneView};
 pub use shadow::ShadowCast;
 pub use sprite::{BlendMode, SpriteInstance};
 pub use text::Align;

@@ -332,6 +332,32 @@ impl TextureRegistry {
         id
     }
 
+    /// Put `texture` in the place of the one under `id`, which keeps its wrap mode; draws of
+    /// `id` show the new one from then on. Nothing for an unknown id.
+    pub fn exchange(
+        &mut self,
+        device: &wgpu::Device,
+        id: TextureId,
+        texture: wgpu::Texture,
+        view: wgpu::TextureView,
+    ) {
+        let Some(old) = self.map.get(&id) else {
+            return;
+        };
+        let (wrap, label) = (old.wrap, old.label.clone());
+        let bind_group = self.create_bind_group(device, &view, wrap, label.as_deref());
+        let size = [texture.width(), texture.height()];
+        let new = Texture {
+            size,
+            bind_group,
+            texture,
+            view,
+            wrap,
+            label,
+        };
+        self.map.insert(id, new);
+    }
+
     /// Upload `width` x `height` tightly packed RGBA8 (sRGB) pixels as a new texture.
     ///
     /// Invalid input (a zero side, a side above the device's `max_texture_dimension_2d`, or
