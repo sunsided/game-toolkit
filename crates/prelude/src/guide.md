@@ -462,6 +462,15 @@ view), so queue the whole level if that is simpler. A material with its own `vs_
 sorted out with `.with_vertex_reach(metres)`: without it every instance is drawn, as the toolkit
 cannot know where the vertices end up.
 
+Scenery that stays where it is (trees, rocks, the props of a level) need not be queued every
+frame: `let set = ctx.gfx.create_instance_set(mesh, MaterialId::DEFAULT, &instances)` (a
+`Vec<MeshInstance>`; `create_instance_set_textured` for a textured material) keeps the instances
+on the GPU, and `p.instances(set)` draws them, at the cost of one draw however many there are. A
+set is in view, and in a shadow map, as a whole or not at all, so make one for each part of the
+world (a cell of a grid) and not one for everything. `update_instance_set(set, &instances)`
+replaces them, `remove_instance_set(set)` frees them. Things that move every frame stay with
+`p.mesh`.
+
 HDR: `AppConfig::hdr: true` draws meshes into a floating-point target, so lights may be
 brighter than white (`intensity` above 1), then blooms the bright parts and tonemaps it (ACES)
 before the 2D layers draw on top. The clear colour goes through the tonemap too, so fog of the

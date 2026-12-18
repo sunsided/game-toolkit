@@ -34,6 +34,8 @@ pub enum Scene {
     Graded,
     /// [`Self::Cubes`] seen from the middle of the grid: three of four cubes are out of view.
     Inside,
+    /// [`Self::Cubes`] kept on the GPU, in 100 instance sets of 100 cubes.
+    Retained,
 }
 
 impl Scene {
@@ -91,6 +93,8 @@ pub struct World {
     sorted: MaterialId,
     /// Heights of the cubes, by grid cell.
     heights: Vec<f32>,
+    /// The cubes of [`Scene::Retained`], a set for each 10 x 10 of them.
+    cube_sets: Vec<InstanceSetId>,
     /// The effect of [`Scene::Graded`].
     grade: Option<PostEffectId>,
 }
@@ -151,8 +155,18 @@ impl World {
         let glass = ctx.gfx.create_material(&glass);
         let sorted = MaterialDesc::new("bench.sorted", LIT_WGSL).with_sorted_instances();
         let sorted = ctx.gfx.create_material(&sorted);
-        let heights = (0..GRID * GRID)
+        let heights: Vec<f32> = (0..GRID * GRID)
             .map(|_| 0.5 + 2.5 * ctx.rng.next_f32())
+            .collect();
+        let cube_sets = (0..GRID * GRID / 100)
+            .map(|set| {
+                let (column, row) = (set % (GRID / 10) * 10, set / (GRID / 10) * 10);
+                let cubes: Vec<_> = (0..100)
+                    .map(|i| cube_at(&heights, column + i % 10 + (row + i / 10) * GRID, GRID))
+                    .collect();
+                ctx.gfx
+                    .create_instance_set(cube, MaterialId::DEFAULT, &cubes)
+            })
             .collect();
 
         let tint = |ctx: &Context| ShaderEffect::new(&ctx.gfx, "bench.tint", TINT_WGSL);
@@ -175,6 +189,7 @@ impl World {
             glass,
             sorted,
             heights,
+            cube_sets,
             grade,
         })
     }
@@ -276,6 +291,16 @@ impl World {
                 }
             }
             Scene::Cubes | Scene::Graded | Scene::Inside => self.cubes(&mut p, GRID, None),
+            Scene::Retained => {
+                p.mesh(
+                    self.ground,
+                    transform::scale([120.0, 1.0, 120.0]),
+                    Color::hex(0x40_48_50),
+                );
+                for set in &self.cube_sets {
+                    p.instances(*set);
+                }
+            }
             Scene::Sorted => self.cubes(&mut p, GRID, Some(self.sorted)),
             Scene::Lights => self.cubes(&mut p, GRID / 2, None),
             Scene::Glass => self.cubes(&mut p, 45, Some(self.glass)),
@@ -335,26 +360,25 @@ impl World {
     fn cubes(&self, p: &mut Painter<'_>, side: usize, material: Option<MaterialId>) {
         let ground = transform::scale([120.0, 1.0, 120.0]);
         p.mesh(self.ground, ground, Color::hex(0x40_48_50));
-        let spacing = 200.0 / side as f32;
         for i in 0..side * side {
-            let height = self.heights[i];
-            let x = ((i % side) as f32 + 0.5) * spacing - 100.0;
-            let z = ((i / side) as f32 + 0.5) * spacing - 100.0;
-            let model = transform::mul(
-                &transform::translation([x, height / 2.0, z]),
-                &transform::scale([1.0, height, 1.0]),
-            );
-            let color = Color::hex([0xc8_78_50, 0x70_a0_c8, 0xb0_b0_70][i % 3]);
-            match material {
-                Some(material) => p.mesh_ex(
-                    self.cube,
-                    MeshInstance::new(model, color.to_array()),
-                    material,
-                ),
-                None => p.mesh(self.cube, model, color),
-            }
+            let cube = cube_at(&self.heights, i, side);
+            p.mesh_ex(self.cube, cube, material.unwrap_or(MaterialId::DEFAULT));
         }
     }
+}
+
+/// Cube `i` of a grid of `side` x `side` cubes over the ground, as high as `heights` says.
+fn cube_at(heights: &[f32], i: usize, side: usize) -> MeshInstance {
+    let spacing = 200.0 / side as f32;
+    let height = heights[i];
+    let x = ((i % side) as f32 + 0.5) * spacing - 100.0;
+    let z = ((i / side) as f32 + 0.5) * spacing - 100.0;
+    let model = transform::mul(
+        &transform::translation([x, height / 2.0, z]),
+        &transform::scale([1.0, height, 1.0]),
+    );
+    let color = Color::hex([0xc8_78_50, 0x70_a0_c8, 0xb0_b0_70][i % 3]);
+    MeshInstance::new(model, color.to_array())
 }
 
 /// A unit cube around the origin, with a normal per face.
