@@ -80,8 +80,9 @@ pub struct MaterialDesc<'a> {
     /// How far its own `vs_main` moves a vertex at most from where `mesh_vertex` puts it, in
     /// world units and in any direction. (What it moves along the light only while it draws
     /// shadow maps does not count.) With it, the scene pass skips the instances the camera
-    /// cannot see and a shadow area of the directional light those it doesn't need; `None`, the
-    /// default, draws every instance in both. Not needed without an own `vs_main`: those
+    /// cannot see, a shadow area of the directional light those it doesn't need and a face of
+    /// a point light's shadow cube those out of its sight; `None`, the default, draws every
+    /// instance in all of them. Not needed without an own `vs_main`: those
     /// instances are always sorted out by the box around their mesh.
     pub vertex_reach: Option<f32>,
     /// Which side of its triangles is not drawn: `None`, the default, draws both.
@@ -396,6 +397,8 @@ struct SetRun {
     areas: u8,
     /// Whether the camera may see any of it.
     in_view: bool,
+    /// The faces of the point lights' shadow cubes that may see any of it: a bit for each.
+    faces: u16,
 }
 
 /// Instances in a buffer of their own, which stays as it is from frame to frame.
@@ -473,17 +476,18 @@ fn runs_of_area(runs: &[Run], areas: &[u8], bit: u8, flat: &mut Vec<MeshInstance
 /// The `runs` that `view` may see any of, each with the instances it may see: the run as it
 /// is if that is all of them, else those appended to `flat` once more. `reach` gives the box
 /// around a run's mesh and how far its material's vertex stage moves a vertex; a run without
-/// them is kept whole. An instance set is in view as a whole or not at all.
+/// them is kept whole. An instance set is in view as a whole or not at all, as `sees_set`
+/// says.
 fn runs_in_view(
     runs: &[Run],
     reach: impl Fn(MaterialId, MeshId) -> Option<(Bounds, f32)>,
-    view: &Frustum,
+    (view, sees_set): (&Frustum, impl Fn(&SetRun) -> bool),
     flat: &mut Vec<MeshInstance>,
 ) -> Vec<Run> {
     let mut picked = Vec::with_capacity(runs.len());
     for run in runs {
         if let Some(set) = run.set {
-            if set.in_view {
+            if sees_set(&set) {
                 picked.push(run.clone());
             }
             continue;
@@ -557,6 +561,9 @@ pub(crate) struct MeshBatcher {
     /// What the camera may see of them, which is what the scene pass draws; in `instance_vb`
     /// as well.
     view_runs: Vec<Run>,
+    /// What each face of the point lights' shadow cubes may see of them, in `instance_vb` as
+    /// well.
+    face_runs: Vec<Vec<Run>>,
     /// Whether the colour passes test depth, so that the order of opaque instances is free.
     depth_tested: bool,
     /// Instances that stay on the GPU, by the number of their [`InstanceSetId`].
@@ -588,6 +595,7 @@ impl MeshBatcher {
             runs: Vec::new(),
             area_runs: Vec::new(),
             view_runs: Vec::new(),
+            face_runs: Vec::new(),
             depth_tested: setup.depth_format.is_some(),
             sets: HashMap::new(),
             next_set: 0,
@@ -692,13 +700,14 @@ impl MeshBatcher {
     }
 
     /// The runs of the queued instance sets whose material blends like `transparent` says,
-    /// in the order they were queued, as the camera at `eye` with `view` and the shadow
-    /// `areas` have to draw them. Each comes with how near it is, see `upload`.
+    /// in the order they were queued, as the camera at `eye` with `view`, the shadow `areas`
+    /// and the `faces` of the shadow cubes have to draw them. Each comes with how near it is,
+    /// see `upload`.
     fn set_runs(
         &self,
         transparent: bool,
         (eye, view): ([f32; 3], &Frustum),
-        areas: &[ShadowArea],
+        (areas, faces): (&[ShadowArea], &[Frustum]),
     ) -> Vec<(Run, u32)> {
         let whole = crate::transform::identity();
         let run = |id: &InstanceSetId| {
@@ -717,6 +726,10 @@ impl MeshBatcher {
                 }
                 (true, None) => u8::MAX,
             };
+            let sees =
+                |view: &Frustum| bounds.is_none_or(|(b, reach)| view.sees(&whole, &b, reach));
+            let faces = faces.iter().enumerate().filter(|(_, face)| sees(face));
+            let faces = faces.fold(0, |bits, (i, _)| bits | 1 << i);
             let near = set.bounds.filter(|_| self.depth_tested);
             let near = near.map_or(0, |b| b.distance_squared(&whole, eye).to_bits());
             let run = Run {
@@ -726,7 +739,8 @@ impl MeshBatcher {
                 set: Some(SetRun {
                     id: *id,
                     areas,
-                    in_view: bounds.is_none_or(|(b, reach)| view.sees(&whole, &b, reach)),
+                    in_view: sees(view),
+                    faces,
                 }),
             };
             Some((run, near))
@@ -741,10 +755,9 @@ impl MeshBatcher {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        eye: [f32; 3],
-        view_proj: &Mat4,
+        (eye, view_proj): ([f32; 3], &Mat4),
         meshes: &MeshRegistry,
-        areas: &[ShadowArea],
+        (areas, faces): (&[ShadowArea], &[Mat4]),
     ) {
         if self.uploaded {
             return;
@@ -782,14 +795,15 @@ impl MeshBatcher {
                 (run, near)
             });
         let mut solid: Vec<_> = batched.collect();
-        solid.extend(self.set_runs(false, (eye, &view), areas));
+        let faces: Vec<_> = faces.iter().map(Frustum::new).collect();
+        solid.extend(self.set_runs(false, (eye, &view), (areas, &faces)));
         solid.sort_by_key(|(run, near)| (run.key.0, *near));
         self.runs = solid.into_iter().map(|(run, _)| run).collect();
         let transparent = collect_runs(self.transparent.iter(), &mut self.flat);
         self.runs.extend(transparent);
         // Sets are not sorted with the instances behind them: they draw after those, in the
         // order they were queued.
-        let sets = self.set_runs(true, (eye, &view), areas);
+        let sets = self.set_runs(true, (eye, &view), (areas, &faces));
         self.runs.extend(sets.into_iter().map(|(run, _)| run));
         let needed = self.areas_to_draw(meshes, areas);
         self.area_runs = (0..areas.len())
@@ -808,11 +822,34 @@ impl MeshBatcher {
             let reach = materials[material.0 as usize].vertex_reach?;
             Some((meshes.map.get(&mesh)?.bounds, reach))
         };
-        self.view_runs = runs_in_view(&self.runs, reach, &view, &mut self.flat);
+        let camera = (&view, |set: &SetRun| set.in_view);
+        self.view_runs = runs_in_view(&self.runs, reach, camera, &mut self.flat);
         log::trace!(
             "in view: {} of {} runs, {} instances copied",
             self.view_runs.len(),
             self.runs.len(),
+            self.flat.len() - before
+        );
+        // Each face of a point light's shadow cube is a view of its own, a quarter turn wide
+        // and as deep as the light reaches. Most of a scene is out of a light's reach: that
+        // is sorted out once for the six faces.
+        let before = self.flat.len();
+        self.face_runs.clear();
+        for (cube, faces) in faces.chunks(6).enumerate() {
+            let first = cube * 6;
+            let reached = (&Frustum::within_reach(faces), |set: &SetRun| {
+                set.faces >> first & 0x3f != 0
+            });
+            let reached = runs_in_view(&self.runs, reach, reached, &mut self.flat);
+            for (i, face) in faces.iter().enumerate() {
+                let face = (face, |set: &SetRun| set.faces & (1 << (first + i)) != 0);
+                self.face_runs
+                    .push(runs_in_view(&reached, reach, face, &mut self.flat));
+            }
+        }
+        log::trace!(
+            "shadow cube faces: {}, {} instances copied",
+            faces.len(),
             self.flat.len() - before
         );
         if self.flat.len() > self.capacity {
@@ -927,15 +964,23 @@ impl MeshBatcher {
         if self.is_empty() || passes.is_empty() {
             return;
         }
-        self.upload(device, queue, eye, &view_proj, registries.meshes, areas);
+        // The passes after those of the areas are the faces of the shadow cubes.
+        let faces = passes.iter().skip(areas.len()).map(|pass| pass.view_proj);
+        let faces: Vec<Mat4> = faces.collect();
+        let meshes = registries.meshes;
+        self.upload(device, queue, (eye, &view_proj), meshes, (areas, &faces));
         for (i, target) in passes.iter().enumerate() {
             let load = state.load();
             let mut pass =
                 crate::shadow::begin_pass(encoder, "shadow.pass", &target.view, load, timer);
             pass.set_bind_group(0, &target.camera, &[]);
             pass.set_bind_group(1, scene, &[]);
-            // A point light's cube draws everything, whatever its materials say.
-            let runs = self.area_runs.get(i).unwrap_or(&self.runs);
+            // All of them, should the instances have been sorted out for other maps.
+            let picked = match i.checked_sub(areas.len()) {
+                None => self.area_runs.get(i),
+                Some(face) => self.face_runs.get(face),
+            };
+            let runs = picked.unwrap_or(&self.runs);
             self.record(&mut pass, registries, runs, Stage::Shadow);
         }
     }
@@ -953,7 +998,13 @@ impl MeshBatcher {
             return;
         }
         let meshes = registries.meshes;
-        self.upload(device, queue, binds.eye, &binds.view_proj, meshes, &[]);
+        self.upload(
+            device,
+            queue,
+            (binds.eye, &binds.view_proj),
+            meshes,
+            (&[], &[]),
+        );
         let stage = Stage::Colour(binds.format);
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1062,7 +1113,7 @@ mod tests {
         ];
         let mut flat = Vec::new();
         let runs = collect_runs(draws.iter(), &mut flat);
-        let seen = runs_in_view(&runs, reach, &view, &mut flat);
+        let seen = runs_in_view(&runs, reach, (&view, |_: &SetRun| true), &mut flat);
 
         let ranges: Vec<_> = seen
             .iter()

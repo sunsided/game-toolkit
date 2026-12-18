@@ -40,6 +40,15 @@ impl Frustum {
         }
     }
 
+    /// What lies before the far planes of all of `faces`: for the six faces of a shadow cube,
+    /// the box around everything the light reaches, which sorts out in one test what none of
+    /// the faces sees. The far plane is where depth is `w`.
+    pub fn within_reach(faces: &[Self]) -> Self {
+        Self {
+            planes: std::array::from_fn(|i| faces.get(i).map_or([0.0; 4], |f| f.planes[5])),
+        }
+    }
+
     /// Whether any of the instance at `model` may be in view, if its vertex stage moves no
     /// vertex by more than `margin`. Never `false` for one that is: the box is tested against
     /// each plane by itself, so one outside near a corner may count as seen, and with a matrix
