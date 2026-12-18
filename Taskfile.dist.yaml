@@ -320,6 +320,11 @@ tasks:
     cmds:
       - cargo run {{.PROFILE_FLAG}} -p atlas-packer -- {{.CLI_ARGS}}
 
+  bench:
+    desc: 'Time fixed scenes per render pass (e.g. task bench -- --compare target/bench.tsv); needs a window and an idle GPU'
+    cmds:
+      - cargo run --release -p toolkit-bench -- {{.CLI_ARGS}}
+
   docs:
     desc: Build rustdoc for the workspace
     sources:
