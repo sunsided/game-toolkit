@@ -12,8 +12,8 @@ All notable changes to this project are documented here. The format is based on
   triangles in the colour passes. `None`, the default, draws both sides as before. The front is
   the side whose corners run counter-clockwise.
 - `MaterialDesc::sort_instances` and `with_sorted_instances`: also draw the instances of each
-  mesh nearest first. Off by default, as it costs CPU time for every instance (about 0.8 ms for
-  10 000); it pays where instances cover each other under a costly fragment stage.
+  mesh nearest first. Off by default, as it costs CPU time for every instance (0.6 to 0.8 ms for
+  10 000 in the benchmark); it pays where instances cover each other under a costly fragment stage.
 - GPU time per render pass: `Graphics::set_pass_timing(true)` times the toolkit's passes
   (`shadow.pass`, `mesh.pass`, `painter.pass`, `hdr.tonemap`, `post.pass`, `blit.pass`, ...) and
   those of `CustomPass::begin_render_pass` and `ShadowCast::begin_render_pass` on the GPU's clock,
@@ -104,11 +104,11 @@ All notable changes to this project are documented here. The format is based on
   every frame, for scenery that stays where it is. A set is drawn or left out as a whole, by the
   box around its instances, in the camera's view and in each shadow area; `update_instance_set`
   replaces its instances and `remove_instance_set` frees it. In the benchmark, 10 000 cubes in
-  100 sets take 0.05 ms of CPU time a frame instead of 1.5 ms (`3d/retained`).
+  100 sets take under a tenth of the CPU time of queueing them every frame (`3d/retained`).
 - `Graphics::set_scene_scale(scale)`: draw the HDR scene at a fraction of the painter's size and
   let the tonemap stretch it, with 2D content at full size on top. Meshes, scene passes and
-  scene effects then run on fewer pixels: at 0.75 the benchmark's mesh pass takes 19 to 27 % less
-  GPU time, the resolve 40 % and bloom about 40 %; shadow maps are not affected. `scene_size`
+  scene effects then run on fewer pixels: at 0.75 the benchmark's frames take 13 to 25 % less GPU
+  time (the mesh pass 21 to 37 %, the resolve about 40 %); shadow maps are not affected. `scene_size`
   gives the scene's size, which `CustomPass::size` reports while the scene is open. Only with
   HDR. `tools/bench` takes `--scene-scale`.
 - Example `21_noneuclidean`: a building that cannot be built, to walk through. A tunnel in a thin
@@ -139,12 +139,13 @@ All notable changes to this project are documented here. The format is based on
   each is tested against the camera's view, for the frame's camera and for the camera of each
   scene view. A material with its own `vs_main` takes part only if it gives `vertex_reach`,
   which must now bound what it moves a vertex by in every direction; without it all its
-  instances are drawn as before. Shadow passes draw what they did. `tools/bench` has the scene
-  `3d/inside` for it.
+  instances are drawn as before. Shadow passes draw what they did. The test takes about 0.03 ms
+  of CPU time for every 1 000 queued instances; instances in a set are tested as one.
+  `tools/bench` has the scene `3d/inside` for it.
 - A point light's shadow cube draws into each of its six faces only the casters that face may
   see, and none that the light does not reach, instead of every caster into all six. In the
   benchmark's scene with two shadowed point lights among 2 500 cubes the shadow passes take
-  0.34 ms instead of 2.57 ms. A material with its own `vs_main` and no `vertex_reach` is drawn
+  0.10 ms instead of 0.52 ms. A material with its own `vs_main` and no `vertex_reach` is drawn
   into every face as before.
 - `MaterialDesc` has the new public fields `cull_mode` and `sort_instances`.
 - `MaterialDesc` has the new public field `normal_mapped`: a struct literal needs
