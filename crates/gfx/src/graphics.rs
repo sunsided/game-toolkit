@@ -1431,29 +1431,36 @@ impl Graphics {
         if !std::mem::take(&mut frame.scene_open) {
             return;
         }
-        if let Some(encoder) = frame.encoder.as_mut() {
-            self.run_scene_effects(encoder);
+        if let (Some(encoder), Some(hdr)) = (frame.encoder.as_mut(), self.hdr.as_ref()) {
+            hdr.resolve_samples(encoder);
         }
+        let effects = frame
+            .encoder
+            .as_mut()
+            .and_then(|encoder| self.run_scene_effects(encoder));
         let (Some(hdr), Some(mut encoder)) = (self.hdr.as_ref(), frame.encoder.take()) else {
             return;
         };
         hdr.resolve(
-            &self.queue,
+            (&self.device, &self.queue),
             &mut encoder,
             &self.painter_targets(frame),
             &self.tonemap,
+            effects.as_ref(),
         );
         frame.encoder = Some(encoder);
     }
 
-    /// Run the effects of the [`PostStage::Scene`] stage on the HDR scene and put their result
-    /// back into it, for bloom and the tonemap.
-    fn run_scene_effects(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        let Some(hdr) = self.hdr.as_ref() else {
-            return;
-        };
+    /// Run the effects of the [`PostStage::Scene`] stage on the HDR scene. Returns what they
+    /// made of it, for bloom and the tonemap to read instead of the scene; `None` without
+    /// effects.
+    fn run_scene_effects(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Option<wgpu::TextureView> {
+        let hdr = self.hdr.as_ref()?;
         if !self.post.active(PostStage::Scene) {
-            return;
+            return None;
         }
         let size = hdr.size();
         let depth = match &self.depth_view {
@@ -1492,16 +1499,9 @@ impl Graphics {
             camera: Some(self.scene_camera),
         };
         let post = &mut self.post;
-        let Some(out) = post.run(PostStage::Scene, &run, encoder, hdr.scene_view(), size) else {
-            return;
-        };
-        if let Some(result) = post.output(PostStage::Scene, out) {
-            encoder.copy_texture_to_texture(
-                result.texture.as_image_copy(),
-                hdr.scene_texture().as_image_copy(),
-                hdr.scene_texture().size(),
-            );
-        }
+        let out = post.run(PostStage::Scene, &run, encoder, hdr.scene_view(), size)?;
+        let result = post.output(PostStage::Scene, out)?;
+        Some(result.view.clone())
     }
 
     /// Run the post effects and scale the canvas onto the window, once per frame; nothing

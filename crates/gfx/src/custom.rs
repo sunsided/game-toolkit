@@ -94,8 +94,9 @@ pub struct CustomPass<'a> {
     /// the window without one). A field, so it can be held while recording into
     /// [`Self::encoder`]; same as [`Self::view()`].
     pub view: &'a wgpu::TextureView,
-    /// `Some(view)` when multisampling: the MSAA colour resolves into it. Same as
-    /// [`Self::resolve_target()`].
+    /// `Some(view)` when multisampling: the MSAA colour resolves into it. `None` for a pass
+    /// into the open HDR scene, whose samples are resolved once, when the scene is complete.
+    /// Same as [`Self::resolve_target()`].
     pub resolve_target: Option<&'a wgpu::TextureView>,
     /// The depth view, when `AppConfig::depth_format` is set. Same as [`Self::depth_view()`].
     ///
@@ -145,6 +146,7 @@ impl<'a> CustomPass<'a> {
     /// A render pass onto the pass's target (the HDR scene while it is open, see
     /// [`Self::format`], else the painter's target) that keeps what is already there (the clear
     /// colour and lower layers), with the MSAA resolve and depth attachment the painter uses.
+    /// A pass into the HDR scene does not resolve: the scene does, once, when it is complete.
     pub fn begin_render_pass(&mut self, label: &str) -> wgpu::RenderPass<'_> {
         self.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),
@@ -162,7 +164,8 @@ impl<'a> CustomPass<'a> {
         self.view
     }
 
-    /// `Some(view)` when multisampling: the MSAA colour resolves into it.
+    /// `Some(view)` when multisampling: the MSAA colour resolves into it. `None` for a pass
+    /// into the open HDR scene; see the [`resolve_target`](field@Self::resolve_target) field.
     pub fn resolve_target(&self) -> Option<&wgpu::TextureView> {
         self.resolve_target
     }
