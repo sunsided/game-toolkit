@@ -3,6 +3,7 @@
 //! [`Painter::custom`]: crate::Painter::custom
 
 use crate::target::{self, Targets};
+use crate::timing::PassTimer;
 
 /// A pass queued with [`Painter::custom`](crate::Painter::custom), run when its layer draws.
 pub(crate) type CustomFn = Box<dyn FnOnce(&mut CustomPass<'_>)>;
@@ -140,6 +141,7 @@ pub struct CustomPass<'a> {
     pub(crate) indexed: bool,
     pub(crate) camera3d: &'a wgpu::BindGroup,
     pub(crate) scene: &'a wgpu::BindGroup,
+    pub(crate) timer: &'a PassTimer,
 }
 
 impl<'a> CustomPass<'a> {
@@ -153,9 +155,17 @@ impl<'a> CustomPass<'a> {
             color_attachments: &[Some(self.targets().color_attachment(wgpu::LoadOp::Load))],
             depth_stencil_attachment: self.targets().depth_attachment(wgpu::LoadOp::Load),
             occlusion_query_set: None,
-            timestamp_writes: None,
+            timestamp_writes: self.timer.writes(label),
             multiview_mask: None,
         })
+    }
+
+    /// The `timestamp_writes` for a render pass set up by hand, so it shows up under `label` in
+    /// `Graphics::take_pass_timings` like those of [`Self::begin_render_pass`]. `None` while
+    /// pass timing is off or this frame is not measured.
+    /// Ask only for a pass you then begin: every call takes one of the frame's slots.
+    pub fn pass_timestamps(&self, label: &str) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
+        self.timer.writes(label)
     }
 
     /// The colour view drawn into: the MSAA texture when multisampling, else the canvas (or

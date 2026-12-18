@@ -91,6 +91,7 @@ impl DepthResolve {
         encoder: &mut wgpu::CommandEncoder,
         depth: &wgpu::TextureView,
         size: [u32; 2],
+        timer: &crate::timing::PassTimer,
     ) -> &wgpu::TextureView {
         if self.target.as_ref().is_none_or(|(_, s)| *s != size) {
             let view = device
@@ -135,7 +136,7 @@ impl DepthResolve {
             })],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
-            timestamp_writes: None,
+            timestamp_writes: timer.writes("depth_resolve"),
             multiview_mask: None,
         });
         pass.set_pipeline(&self.pipeline);

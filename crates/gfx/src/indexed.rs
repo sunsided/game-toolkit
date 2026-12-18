@@ -490,7 +490,7 @@ impl IndexedState {
             })],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
-            timestamp_writes: None,
+            timestamp_writes: run.timer.writes("palette.resolve"),
             multiview_mask: None,
         });
         pass.set_pipeline(&self.pipeline);

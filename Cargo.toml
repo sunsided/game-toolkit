@@ -35,6 +35,7 @@ members = [
     "examples/19_palette",
     "examples/20_lit_scene",
     "tools/atlas-packer",
+    "tools/bench",
 ]
 # cargo-generate templates contain `{{placeholders}}` and depend on the toolkit via git, so
 # they are not workspace members.

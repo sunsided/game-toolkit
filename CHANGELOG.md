@@ -11,6 +11,16 @@ All notable changes to this project are documented here. The format is based on
 - `MaterialDesc::cull_mode` and `with_cull_mode`: a material can skip the back (or front) of its
   triangles in the colour passes. `None`, the default, draws both sides as before. The front is
   the side whose corners run counter-clockwise.
+- GPU time per render pass: `Graphics::set_pass_timing(true)` times the toolkit's passes
+  (`shadow.pass`, `mesh.pass`, `painter.pass`, `hdr.tonemap`, `post.pass`, `blit.pass`, ...) and
+  those of `CustomPass::begin_render_pass` and `ShadowCast::begin_render_pass` on the GPU's clock,
+  and `take_pass_timings` returns them as `PassTiming { label, start_ms, duration_ms }`. It needs
+  `wgpu::Features::TIMESTAMP_QUERY` (`AppConfig::preferred_features`) and returns `false`
+  without; nothing waits for the GPU, so not every frame is measured. Passes set up by hand join
+  in with `pass_timestamps(label)` on `Graphics`, `CustomPass` and `PostPass`; the egui pass does.
+- `tools/bench` (`task bench`): draws fixed 2D and 3D scenes and reports the CPU time of their
+  draw calls and the GPU time of each pass, with `--save` and `--compare` against an earlier run
+  on the same machine.
 
 ### Changed
 
@@ -30,6 +40,8 @@ All notable changes to this project are documented here. The format is based on
 - Emoji and icons in egui overlays (the `ui` feature) showed as boxes: egui ships the fonts for
   them behind a feature of its own, `monochrome_emoji_fonts`, which the toolkit now enables.
   This adds about 0.75 MB of font data to a game that uses `ui`.
+- A `ShaderEffect` in `PostStage::Scene` no longer fails wgpu's validation: it was built for the
+  frame's format only, and now follows the format of the stage it runs in.
 
 ## [0.18.0] - 2026-12-17
 

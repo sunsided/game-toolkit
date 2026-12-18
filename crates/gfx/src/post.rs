@@ -8,6 +8,7 @@ use wgpu::util::DeviceExt;
 
 use crate::canvas::{Blit, CanvasRect, RenderTexture};
 use crate::texture::{TextureId, TextureRegistry};
+use crate::timing::PassTimer;
 use crate::transform::Mat4;
 
 /// Where in the frame a post effect runs.
@@ -95,9 +96,18 @@ pub struct PostPass<'a> {
     pub globals: PostGlobals,
     /// The painter's textures, for [`Self::texture`].
     pub(crate) textures: &'a TextureRegistry,
+    pub(crate) timer: &'a PassTimer,
 }
 
 impl<'a> PostPass<'a> {
+    /// The `timestamp_writes` for a render pass of the effect, so it shows up under `label` in
+    /// `Graphics::take_pass_timings`. `None` while pass timing is off or this frame is not
+    /// measured.
+    /// Ask only for a pass you then begin: every call takes one of the frame's slots.
+    pub fn pass_timestamps(&self, label: &str) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
+        self.timer.writes(label)
+    }
+
     /// The view of a painter texture (from `create_texture_rgba`, `load_texture`,
     /// `register_texture`, ...), for effects that read a source of the game's own besides the
     /// scene: a video frame or emulated screen uploaded each frame with
@@ -268,6 +278,7 @@ pub(crate) struct StageRun<'a> {
     pub depth: Option<&'a wgpu::TextureView>,
     /// For the scene stage: see [`PostPass::camera`].
     pub camera: Option<SceneCamera>,
+    pub timer: &'a PassTimer,
 }
 
 impl PostChain {
@@ -377,6 +388,7 @@ impl PostChain {
                 depth: run.depth,
                 camera: run.camera,
                 globals,
+                timer: run.timer,
             };
             entry.effect.apply(&mut pass);
             current = Some(out);
@@ -455,6 +467,12 @@ pub const BAYER_WGSL: &str = include_str!("bayer.wgsl");
 /// ```
 pub struct ShaderEffect {
     pipeline: wgpu::RenderPipeline,
+    /// What `pipeline` was built from and for; it is rebuilt when a stage has another
+    /// format, as the HDR scene has.
+    module: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    label: String,
     layout: wgpu::BindGroupLayout,
     globals: wgpu::Buffer,
     samplers: [wgpu::Sampler; 2],
@@ -513,6 +531,40 @@ impl ShaderEffect {
             wgsl,
             Some((bytemuck::bytes_of(params), TypeId::of::<T>())),
         )
+    }
+
+    /// The pipeline called `label` drawing `module` into a `format` target.
+    fn pipeline(
+        device: &wgpu::Device,
+        label: &str,
+        (layout, module): (&wgpu::PipelineLayout, &wgpu::ShaderModule),
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("post_vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
     }
 
     pub(crate) fn build(
@@ -603,31 +655,7 @@ impl ShaderEffect {
             bind_group_layouts: &layouts,
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("post_vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = Self::pipeline(device, label, (&pipeline_layout, &module), format);
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post.globals"),
             size: size_of::<PostGlobals>() as u64,
@@ -644,6 +672,10 @@ impl ShaderEffect {
         };
         Self {
             pipeline,
+            module,
+            pipeline_layout,
+            format,
+            label: label.to_owned(),
             layout,
             globals,
             samplers: [
@@ -790,6 +822,12 @@ impl ShaderEffect {
 
 impl PostEffect for ShaderEffect {
     fn apply(&mut self, pass: &mut PostPass<'_>) {
+        if pass.format != self.format {
+            // Built for the frame's format; the scene stage draws into the HDR one.
+            let parts = (&self.pipeline_layout, &self.module);
+            self.pipeline = Self::pipeline(pass.device, &self.label, parts, pass.format);
+            self.format = pass.format;
+        }
         let source = self.source.and_then(|id| pass.texture(id));
         match (self.source, source) {
             (Some(id), None) if !self.source_warned => {
@@ -830,7 +868,7 @@ impl PostEffect for ShaderEffect {
             })],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
-            timestamp_writes: None,
+            timestamp_writes: pass.timer.writes("post.pass"),
             multiview_mask: None,
         });
         rp.set_pipeline(&self.pipeline);

@@ -59,13 +59,14 @@ task web                   # serve examples/13_web via trunk (WEB_DIR=... to swi
 task check:wasm            # clippy for wasm32, all features
 task assets:manifest       # regenerate <WEB_DIR>/assets/manifest.txt
 task atlas -- --input sprites/ --output a.png --metadata a.json   # atlas-packer CLI
+task bench                 # tools/bench: CPU + per-pass GPU times of fixed scenes (--save / --compare)
 task publish:dry           # trial publish in dependency order
 task labels                # sync GitHub PR labels with .github/labeler.yml
 ```
 
 PRs are path-labelled (`.github/labeler.yml`); a new crate or top-level area needs an entry there
 and in `task labels`. Examples: `examples/` (`ex_01_window` … `ex_20_lit_scene`, `bouncing_ball`);
-atlas-packer: `tools/atlas-packer`.
+atlas-packer: `tools/atlas-packer`; benchmark: `tools/bench`.
 
 ## Templates
 

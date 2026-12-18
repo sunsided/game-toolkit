@@ -5,6 +5,7 @@
 use bytemuck::{Pod, Zeroable};
 
 use crate::target::Targets;
+use crate::timing::PassTimer;
 
 /// Format of the HDR scene target: what [`crate::CustomPass::format`] reports for scene
 /// passes while HDR is on.
@@ -282,7 +283,7 @@ impl Hdr {
     /// Resolve the samples of the complete scene into the texture the scene effects, bloom and
     /// the tonemap read. Nothing without MSAA. The samples are not kept: the next frame clears
     /// them.
-    pub fn resolve_samples(&self, encoder: &mut wgpu::CommandEncoder) {
+    pub fn resolve_samples(&self, encoder: &mut wgpu::CommandEncoder, timer: &PassTimer) {
         let Some(msaa) = &self.views.msaa else {
             return;
         };
@@ -297,6 +298,7 @@ impl Hdr {
                     store: wgpu::StoreOp::Discard,
                 },
             })],
+            timestamp_writes: timer.writes("hdr.resolve"),
             ..Default::default()
         }));
     }
@@ -311,6 +313,7 @@ impl Hdr {
         out: &Targets<'_>,
         settings: &Tonemap,
         source: Option<&wgpu::TextureView>,
+        timer: &PassTimer,
     ) {
         let params = Params {
             exposure: settings.exposure,
@@ -334,20 +337,24 @@ impl Hdr {
         let tonemap = tonemap.as_ref().unwrap_or(&v.tonemap);
         if params.strength > 0.0 {
             let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
+            let bloom = || timer.writes("hdr.bloom");
+            let first = &v.levels[0];
             fullscreen(
                 encoder,
                 &self.prefilter,
                 prefilter,
-                &v.levels[0],
+                first,
                 None,
                 clear,
+                bloom(),
             );
             for (i, bg) in v.down.iter().enumerate() {
-                fullscreen(encoder, &self.down, bg, &v.levels[i + 1], None, clear);
+                let level = &v.levels[i + 1];
+                fullscreen(encoder, &self.down, bg, level, None, clear, bloom());
             }
             for (i, bg) in v.up.iter().enumerate().rev() {
                 let load = wgpu::LoadOp::Load;
-                fullscreen(encoder, &self.up, bg, &v.levels[i], None, load);
+                fullscreen(encoder, &self.up, bg, &v.levels[i], None, load, bloom());
             }
         }
         let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
@@ -358,6 +365,7 @@ impl Hdr {
             out.color,
             out.resolve,
             clear,
+            timer.writes("hdr.tonemap"),
         );
     }
 }
@@ -478,6 +486,7 @@ fn fullscreen(
     view: &wgpu::TextureView,
     resolve: Option<&wgpu::TextureView>,
     load: wgpu::LoadOp<wgpu::Color>,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("hdr.pass"),
@@ -490,6 +499,7 @@ fn fullscreen(
                 store: wgpu::StoreOp::Store,
             },
         })],
+        timestamp_writes,
         ..Default::default()
     });
     pass.set_pipeline(pipeline);

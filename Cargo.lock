@@ -4526,6 +4526,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "toolkit-bench"
+version = "0.18.0"
+dependencies = [
+ "clap",
+ "env_logger",
+ "game-toolkit",
+]
+
+[[package]]
 name = "tracing"
 version = "0.1.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"

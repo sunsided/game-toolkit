@@ -176,6 +176,7 @@ impl VectorPass {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         targets: &Targets<'_>,
+        timer: &crate::timing::PassTimer,
     ) {
         if !self.has_content {
             return;
@@ -200,7 +201,7 @@ impl VectorPass {
                     // The composite pipeline has no depth state.
                     depth_stencil_attachment: None,
                     occlusion_query_set: None,
-                    timestamp_writes: None,
+                    timestamp_writes: timer.writes("vector.composite.pass"),
                     multiview_mask: None,
                 });
                 pass.set_pipeline(&self.composite_pipeline);

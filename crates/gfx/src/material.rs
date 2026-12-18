@@ -10,6 +10,7 @@ use crate::casters::{self, ShadowArea};
 use crate::mesh::{MeshId, MeshInstance, MeshRegistry, MeshVertex};
 use crate::target::Targets;
 use crate::texture::{TextureId, TextureRegistry};
+use crate::timing::PassTimer;
 
 /// WGSL every material is compiled with, ahead of its own source: the vertex and instance
 /// attributes (`MeshVertexIn`, `mesh_model`), the camera (`camera.view_proj`, group 0), the
@@ -138,6 +139,7 @@ pub(crate) struct MeshBinds<'a> {
     pub scene: &'a wgpu::BindGroup,
     /// The camera position.
     pub eye: [f32; 3],
+    pub timer: &'a PassTimer,
 }
 
 /// What the shadow passes bind.
@@ -153,6 +155,7 @@ pub(crate) struct ShadowBinds<'a> {
     pub state: crate::shadow::ShadowState,
     /// The camera position, for sorting transparent instances.
     pub eye: [f32; 3],
+    pub timer: &'a PassTimer,
 }
 
 /// The layouts and target configuration every material pipeline is built for.
@@ -595,6 +598,7 @@ impl MeshBatcher {
             scene,
             state,
             eye,
+            timer,
         } = binds;
         if self.is_empty() || passes.is_empty() {
             return;
@@ -602,7 +606,8 @@ impl MeshBatcher {
         self.upload(device, queue, eye, registries.meshes, areas);
         for (i, target) in passes.iter().enumerate() {
             let load = state.load();
-            let mut pass = crate::shadow::begin_pass(encoder, "shadow.pass", &target.view, load);
+            let mut pass =
+                crate::shadow::begin_pass(encoder, "shadow.pass", &target.view, load, timer);
             pass.set_bind_group(0, &target.camera, &[]);
             pass.set_bind_group(1, scene, &[]);
             // A point light's cube draws everything, whatever its materials say.
@@ -631,7 +636,7 @@ impl MeshBatcher {
             color_attachments: &[Some(targets.color_attachment(wgpu::LoadOp::Load))],
             depth_stencil_attachment: targets.depth_attachment(wgpu::LoadOp::Load),
             occlusion_query_set: None,
-            timestamp_writes: None,
+            timestamp_writes: binds.timer.writes("mesh.pass"),
             multiview_mask: None,
         });
         pass.set_bind_group(0, binds.camera, &[]);

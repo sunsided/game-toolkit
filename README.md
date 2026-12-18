@@ -336,6 +336,18 @@ no extra code via `SpriteSheet::from_aseprite_json(&mut ctx.gfx, "atlas.png", "a
 `ctx.gfx.request_screenshot("shot.png")` saves a PNG of the next presented frame, read back
 from the surface with [miniscreenshot-wgpu](https://github.com/sunsided/miniscreenshot).
 
+`tools/bench` draws fixed 2D and 3D scenes and reports, per scene, the CPU time of the draw
+calls and the GPU time of each render pass (`ctx.gfx.set_pass_timing`):
+
+```sh
+task bench                                 # every suite: 2d, pixel, 3d, 3d-hdr
+task bench -- --save target/bench.tsv      # keep the numbers of a known-good build
+task bench -- --compare target/bench.tsv   # fails when a scene's GPU time grew by 15 % (CPU: 40 %)
+```
+
+The numbers belong to one machine and window size, so a saved run is not committed. It needs a
+window (`xvfb-run -a task bench` on a headless machine with a GPU) and nothing else on the GPU.
+
 ## 3D
 
 Static meshes are drawn instanced and depth-tested through a `Camera3D`, under

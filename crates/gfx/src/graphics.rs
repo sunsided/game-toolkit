@@ -108,6 +108,8 @@ pub struct Graphics {
     pub tonemap: Tonemap,
     meshes: MeshRegistry,
     mesh_batcher: MeshBatcher,
+    /// Times the render passes of a frame, while [`Self::set_pass_timing`] is on.
+    pass_timer: crate::timing::PassTimer,
     /// Vello vector backend; composites over the 2D layers each frame. `None` on adapters
     /// without compute shaders (WebGL2), where vector drawing is skipped.
     #[cfg(feature = "vector")]
@@ -550,6 +552,7 @@ impl Graphics {
             mesh_formats,
             meshes,
             mesh_batcher,
+            pass_timer: crate::timing::PassTimer::default(),
             hdr,
             tonemap: Tonemap::default(),
             #[cfg(feature = "vector")]
@@ -1275,7 +1278,39 @@ impl Graphics {
         self.pending_screenshot = Some(path.into());
     }
 
+    /// Turn the GPU timing of render passes on or off; off by default. Returns whether it is
+    /// on: it needs `wgpu::Features::TIMESTAMP_QUERY`, which a game asks for with
+    /// `AppConfig::required_features` (or leaves out, to run without where the adapter has
+    /// none, as browsers often do).
+    ///
+    /// While on, the toolkit's passes and those begun with
+    /// [`CustomPass::begin_render_pass`], [`ShadowCast::begin_render_pass`] and the built-in
+    /// post effects are timed on the GPU's clock, one frame at a time: the frames drawn while
+    /// the readings of one are on their way back are not measured, so nothing waits for the
+    /// GPU. Read them with [`Self::take_pass_timings`]. Other work (compute, copies, what
+    /// vello draws with the `vector` feature, passes of your own without
+    /// [`Self::pass_timestamps`]) shows as a gap between
+    /// two passes.
+    pub fn set_pass_timing(&mut self, on: bool) -> bool {
+        self.pass_timer.set_enabled(&self.device, on)
+    }
+
+    /// The render passes of the latest measured frame in the order they ran, once: `None`
+    /// until the next measured frame has come back. See [`Self::set_pass_timing`].
+    pub fn take_pass_timings(&mut self) -> Option<Vec<crate::PassTiming>> {
+        self.pass_timer.take()
+    }
+
+    /// The `timestamp_writes` for a render pass of your own on the frame's encoder, so it
+    /// shows up under `label` in [`Self::take_pass_timings`]. `None` while pass timing is off
+    /// or this frame is not measured.
+    /// Ask only for a pass you then begin: every call takes one of the frame's slots.
+    pub fn pass_timestamps(&self, label: &str) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        self.pass_timer.writes(label)
+    }
+
     pub fn begin_frame(&mut self) -> Result<Frame> {
+        self.pass_timer.begin_frame();
         self.frame_count = self.frame_count.wrapping_add(1);
         self.queue.write_buffer(
             &self.camera_buf,
@@ -1370,9 +1405,11 @@ impl Graphics {
         self.close_scene(&mut frame);
         self.composite(&mut frame);
 
-        if let Some(encoder) = frame.encoder.take() {
+        if let Some(mut encoder) = frame.encoder.take() {
+            self.pass_timer.end_frame(&mut encoder);
             self.queue.submit(std::iter::once(encoder.finish()));
         }
+        self.pass_timer.collect(&self.device, &self.queue);
 
         // Capture the just-submitted surface before presenting (the queue runs the read-back
         // copy after the render submit, so it sees the finished frame).
@@ -1432,7 +1469,7 @@ impl Graphics {
             return;
         }
         if let (Some(encoder), Some(hdr)) = (frame.encoder.as_mut(), self.hdr.as_ref()) {
-            hdr.resolve_samples(encoder);
+            hdr.resolve_samples(encoder, &self.pass_timer);
         }
         let effects = frame
             .encoder
@@ -1447,6 +1484,7 @@ impl Graphics {
             &self.painter_targets(frame),
             &self.tonemap,
             effects.as_ref(),
+            &self.pass_timer,
         );
         frame.encoder = Some(encoder);
     }
@@ -1471,7 +1509,7 @@ impl Graphics {
             Some(depth) => Some(
                 self.depth_resolve
                     .get_or_insert_with(|| crate::scene_depth::DepthResolve::new(&self.device))
-                    .run(&self.device, encoder, depth, size)
+                    .run(&self.device, encoder, depth, size, &self.pass_timer)
                     .clone(),
             ),
             _ => None,
@@ -1497,6 +1535,7 @@ impl Graphics {
             textures: &self.textures,
             depth: depth.as_ref(),
             camera: Some(self.scene_camera),
+            timer: &self.pass_timer,
         };
         let post = &mut self.post;
         let out = post.run(PostStage::Scene, &run, encoder, hdr.scene_view(), size)?;
@@ -1555,6 +1594,7 @@ impl Graphics {
                     &frame.view,
                     rect,
                     border,
+                    &self.pass_timer,
                 );
             }
             return;
@@ -1575,6 +1615,7 @@ impl Graphics {
             textures: &self.textures,
             depth: None,
             camera: None,
+            timer: &self.pass_timer,
         };
 
         // Indexed canvas: indices become colour before any effect sees the scene.
@@ -1617,6 +1658,7 @@ impl Graphics {
                 &frame.view,
                 rect,
                 border,
+                &self.pass_timer,
             );
             return;
         }
@@ -1643,6 +1685,7 @@ impl Graphics {
                 &scratch.view,
                 rect,
                 border,
+                &self.pass_timer,
             );
             scratch.view.clone()
         };
@@ -1659,6 +1702,7 @@ impl Graphics {
                 &frame.view,
                 full,
                 wgpu::Color::BLACK,
+                &self.pass_timer,
             );
         }
     }
@@ -1690,6 +1734,7 @@ impl Graphics {
             indexed: frame.indexed,
             camera3d: &self.camera3d_bg,
             scene: &self.scene_bg,
+            timer: &self.pass_timer,
         });
         frame.encoder = Some(encoder);
     }
@@ -1700,7 +1745,7 @@ impl Graphics {
             return;
         };
         let maps = (self.shadows.passes(), &self.scene_uniform_bg);
-        let gpu = (&self.device, &self.queue);
+        let gpu = (&self.device, &self.queue, &self.pass_timer);
         frame.shadows = shadow::cast(gpu, encoder, maps, frame.shadows, f);
     }
 
@@ -1780,6 +1825,7 @@ impl Graphics {
             let (scene, _) = self.scene_targets(frame);
             let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("clear.pass"),
+                timestamp_writes: self.pass_timer.writes("clear.pass"),
                 color_attachments: &[Some(scene.color_attachment(wgpu::LoadOp::Clear(
                     wgpu::Color {
                         // sRGB like every painter color; the clear value is linear.
@@ -1793,7 +1839,6 @@ impl Graphics {
                     crate::target::depth_clear(self.reversed_z),
                 )),
                 occlusion_query_set: None,
-                timestamp_writes: None,
                 multiview_mask: None,
             });
         }
@@ -1816,6 +1861,7 @@ impl Graphics {
                     scene: &self.scene_uniform_bg,
                     state,
                     eye: self.camera3d.eye,
+                    timer: &self.pass_timer,
                 },
             );
         }
@@ -1843,6 +1889,7 @@ impl Graphics {
                 camera: &self.camera3d_bg,
                 scene: &self.scene_bg,
                 eye: self.camera3d.eye,
+                timer: &self.pass_timer,
             },
         );
 
@@ -1860,7 +1907,8 @@ impl Graphics {
         #[cfg(feature = "vector")]
         if let Some(vector) = self.vector.as_mut() {
             let targets = painter_targets(frame, self.msaa_view.as_ref(), self.depth_view.as_ref());
-            vector.render_and_composite(&self.device, &self.queue, &mut encoder, &targets);
+            let timer = &self.pass_timer;
+            vector.render_and_composite(&self.device, &self.queue, &mut encoder, &targets, timer);
         }
 
         self.sprites.clear();
@@ -1915,10 +1963,13 @@ impl Graphics {
                     indexed: frame.indexed,
                     camera3d: &self.camera3d_bg,
                     scene: &self.scene_bg,
+                    timer: &self.pass_timer,
                 });
             }
 
-            let p = pass.get_or_insert_with(|| targets.begin_load_pass(encoder, "painter.pass"));
+            let p = pass.get_or_insert_with(|| {
+                targets.begin_load_pass(encoder, "painter.pass", &self.pass_timer)
+            });
             self.sprites
                 .draw_layer(layer, p, &self.camera_bg, &self.textures);
             self.shapes
@@ -1928,7 +1979,9 @@ impl Graphics {
         }
 
         if self.text.has_layer(None) {
-            let p = pass.get_or_insert_with(|| targets.begin_load_pass(encoder, "painter.pass"));
+            let p = pass.get_or_insert_with(|| {
+                targets.begin_load_pass(encoder, "painter.pass", &self.pass_timer)
+            });
             self.text.draw_layer(None, p);
         }
     }

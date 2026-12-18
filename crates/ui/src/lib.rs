@@ -148,7 +148,7 @@ impl Ui {
                     })],
                     depth_stencil_attachment: None,
                     occlusion_query_set: None,
-                    timestamp_writes: None,
+                    timestamp_writes: gfx.pass_timestamps("egui.pass"),
                     multiview_mask: None,
                 })
                 .forget_lifetime();
