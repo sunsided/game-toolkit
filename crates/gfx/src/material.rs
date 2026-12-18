@@ -427,7 +427,7 @@ struct SetRun {
     /// Whether the camera may see any of it.
     in_view: bool,
     /// The faces of the point lights' shadow cubes that may see any of it: a bit for each.
-    faces: u16,
+    faces: u32,
 }
 
 /// Instances in a buffer of their own, which stays as it is from frame to frame.

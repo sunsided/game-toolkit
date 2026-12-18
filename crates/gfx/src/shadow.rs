@@ -195,6 +195,10 @@ pub(crate) struct ShadowMaps {
     shape: (usize, usize),
 }
 
+/// Where the shadow cubes are in the scene bind group. The third and fourth came later and
+/// sit behind the cluster textures, so that no binding of `SCENE_WGSL` moved.
+const CUBE_BINDINGS: [u32; MAX_POINT_SHADOWS] = [2, 3, 7, 8];
+
 impl ShadowMaps {
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
@@ -213,7 +217,8 @@ impl ShadowMaps {
         }
     }
 
-    /// The scene bind group layout entries for the maps, from binding 1 on.
+    /// The scene bind group layout entries for the maps: binding 1, the cubes at
+    /// [`CUBE_BINDINGS`], the sampler at 4.
     pub fn layout_entries() -> [wgpu::BindGroupLayoutEntry; MAX_POINT_SHADOWS + 2] {
         let depth = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
             binding,
@@ -226,10 +231,13 @@ impl ShadowMaps {
             count: None,
         };
         let cube = wgpu::TextureViewDimension::Cube;
+        let [c0, c1, c2, c3] = CUBE_BINDINGS;
         [
             depth(1, wgpu::TextureViewDimension::D2Array),
-            depth(2, cube),
-            depth(3, cube),
+            depth(c0, cube),
+            depth(c1, cube),
+            depth(c2, cube),
+            depth(c3, cube),
             wgpu::BindGroupLayoutEntry {
                 binding: 4,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -257,41 +265,40 @@ impl ShadowMaps {
                 ..Default::default()
             })
         };
-        let [c0, c1] = [cube(&self.cubes[0]), cube(&self.cubes[1])];
+        let cubes = self.cubes.each_ref().map(cube);
         let [lights, lists] = clusters.texture_views();
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: scene.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&dir),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::Sampler(&self.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(&lights),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(&lists),
+            },
+        ];
+        entries.extend(CUBE_BINDINGS.iter().zip(&cubes).map(|(&binding, cube)| {
+            wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(cube),
+            }
+        }));
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene.bg"),
             layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: scene.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&dir),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&c0),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&c1),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&lights),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&lists),
-                },
-            ],
+            entries: &entries,
         })
     }
 

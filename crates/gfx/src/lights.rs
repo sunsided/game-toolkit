@@ -14,7 +14,7 @@ use crate::transform::{Mat4, identity, mul, scale};
 pub const MAX_POINT_LIGHTS: usize = 8;
 
 /// How many point lights cast shadows: the first ones with [`PointLight::shadow`] set.
-pub const MAX_POINT_SHADOWS: usize = 2;
+pub const MAX_POINT_SHADOWS: usize = 4;
 
 /// How many areas the [`DirectionalLight`] casts shadows in: [`DirectionalLight::shadow`] and
 /// the first ones of [`Graphics::outer_shadows`](crate::Graphics::outer_shadows).
@@ -150,7 +150,7 @@ struct PointGpu {
     pos_range: [f32; 4],
     /// rgb: linear colour times intensity.
     color: [f32; 4],
-    /// x: shadow cube (0 or 1) or -1 for none; y: near; z: far (the range).
+    /// x: shadow cube (0 to 3) or -1 for none; y: near; z: far (the range).
     shadow: [f32; 4],
 }
 
@@ -517,8 +517,8 @@ mod tests {
         let u = SceneUniform::new(&lights, [0.0; 3], 0.0);
         assert_eq!(u.counts[0] as usize, MAX_POINT_LIGHTS);
         // Only the first lights with a shadow get a cube.
-        assert_eq!(u.points[1].shadow[0], 1.0);
-        assert_eq!(u.points[2].shadow[0], -1.0);
+        assert_eq!(u.points[MAX_POINT_SHADOWS - 1].shadow[0], 3.0);
+        assert_eq!(u.points[MAX_POINT_SHADOWS].shadow[0], -1.0);
         assert_eq!(
             ShadowViews::new(&lights, &[]).cubes.len(),
             MAX_POINT_SHADOWS

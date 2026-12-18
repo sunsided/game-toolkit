@@ -4,7 +4,7 @@ struct ScenePoint {
     pos_range: vec4<f32>,
     // rgb: colour times intensity.
     color: vec4<f32>,
-    // x: shadow cube (0 or 1) or -1 for none; y: near; z: far.
+    // x: shadow cube (0 to 3) or -1 for none; y: near; z: far.
     shadow: vec4<f32>,
 };
 
@@ -53,6 +53,8 @@ const SCENE_CLUSTER_ROW: u32 = 1024u;
 // For each cluster the texel where its list begins, which is where that of the one before ends.
 // After the last end come the lists: numbers of lights.
 @group(1) @binding(6) var scene_cluster_lists: texture_2d<u32>;
+@group(1) @binding(7) var scene_cube_shadow_2: texture_depth_cube;
+@group(1) @binding(8) var scene_cube_shadow_3: texture_depth_cube;
 
 // World to the clip space of the directional shadow area `i`.
 fn scene_dir_shadow_view(i: i32) -> mat4x4<f32> {
@@ -113,7 +115,13 @@ fn scene_cube_tap(i: f32, d: vec3<f32>, depth: f32) -> f32 {
     if i < 0.5 {
         return textureSampleCompareLevel(scene_cube_shadow_0, scene_shadow_sampler, d, depth);
     }
-    return textureSampleCompareLevel(scene_cube_shadow_1, scene_shadow_sampler, d, depth);
+    if i < 1.5 {
+        return textureSampleCompareLevel(scene_cube_shadow_1, scene_shadow_sampler, d, depth);
+    }
+    if i < 2.5 {
+        return textureSampleCompareLevel(scene_cube_shadow_2, scene_shadow_sampler, d, depth);
+    }
+    return textureSampleCompareLevel(scene_cube_shadow_3, scene_shadow_sampler, d, depth);
 }
 
 // Share of point light `p` reaching `world` (normal `n`): 0 in shadow, 1 lit.

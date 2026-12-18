@@ -1816,6 +1816,17 @@ fn point_light_casts_mesh_shadows() {
         }],
         ..Lights::default()
     };
+    // The lamp after `others` shadowed lights far away, which take the first cubes.
+    let lamp_after = |others: usize| {
+        let mut lights = lamp(Some(PointShadow::default()));
+        let far = PointLight {
+            position: [100.0; 3],
+            range: 1.0,
+            ..lights.points[0]
+        };
+        lights.points.splice(0..0, vec![far; others]);
+        lights
+    };
     let n = [0.0, 0.0, -1.0];
     // The light at (x -1, z -0.3) is on the camera's side. Halfway to the ground (z 0.5)
     // the strip (z 0.1) blocks x -0.8..-0.5, so it shades the ground at x -0.6..0.0: column
@@ -1858,6 +1869,19 @@ fn point_light_casts_mesh_shadows() {
         column(&shaded, 7) > 30,
         "open ground lit: {}",
         column(&shaded, 7)
+    );
+    // Every cube shadows; a light beyond the last one is lit as if it cast none.
+    for others in 1..crate::MAX_POINT_SHADOWS {
+        let shaded = draw_quads(&device, &queue, &lamp_after(others), EYE, &quads);
+        let (dark, open) = (column(&shaded, 3), column(&shaded, 7));
+        assert!(dark < 10 && open > 30, "cube {others}: {dark} and {open}");
+    }
+    let beyond = lamp_after(crate::MAX_POINT_SHADOWS);
+    let unshaded = draw_quads(&device, &queue, &beyond, EYE, &quads);
+    assert!(
+        column(&unshaded, 3) > 60,
+        "no cube left: {}",
+        column(&unshaded, 3)
     );
 }
 

@@ -470,7 +470,7 @@ Shadows: `shadow: Some(DirectionalShadow { center, radius })` on the directional
 shadows meshes inside that ball (smaller is sharper; follow the player with `center`, and keep
 `radius` constant while it moves, so edges stay still), and
 `shadow: Some(PointShadow::default())` (or `PointShadow { near }`) on up to
-`MAX_POINT_SHADOWS` (2) point lights shadows within their `range`. Every mesh drawn with
+`MAX_POINT_SHADOWS` (4) point lights shadows within their `range`. Every mesh drawn with
 `p.mesh` casts and receives; meshes of the frame's first painter that draws any cast, later
 ones only receive. `scene_light` in your own shaders includes them. For crisp shadows nearby and
 complete ones far away, add larger areas around the first (cascades), smallest first, up to
