@@ -4541,6 +4541,7 @@ dependencies = [
  "clap",
  "env_logger",
  "game-toolkit",
+ "pollster",
 ]
 
 [[package]]

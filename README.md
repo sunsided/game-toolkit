@@ -348,9 +348,10 @@ task bench -- --save target/bench.tsv      # keep the numbers of a known-good bu
 task bench -- --compare target/bench.tsv   # fails when a scene's GPU time grew by 15 % (CPU: 40 %)
 ```
 
-The numbers belong to one machine and window size, so a saved run is not committed. It needs a
-window (`xvfb-run -a task bench` on a headless machine with a GPU; in a Wayland session
-`env -u WAYLAND_DISPLAY xvfb-run -a task bench`, to keep it off the desktop) and nothing else on the GPU.
+The numbers belong to one machine and picture size, so a saved run is not committed. It draws
+without a window, frame after frame, so it needs no display and none paces it (a GPU that waits
+for one clocks down, and every pass reads longer), but nothing else should be on the GPU.
+`--window` draws into a window instead and adds `2d/egui`.
 
 ## 3D
 

@@ -328,7 +328,7 @@ tasks:
       - cargo run {{.PROFILE_FLAG}} -p atlas-packer -- {{.CLI_ARGS}}
 
   bench:
-    desc: 'Time fixed scenes per render pass (e.g. task bench -- --compare target/bench.tsv); needs a window and an idle GPU'
+    desc: 'Time fixed scenes per render pass (e.g. task bench -- --compare target/bench.tsv); needs an idle GPU, no window'
     cmds:
       - cargo run --release -p toolkit-bench -- {{.CLI_ARGS}}
 
