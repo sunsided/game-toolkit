@@ -93,6 +93,7 @@ impl Game for Cubes {
                         density: 0.08,
                         height: None,
                     }),
+                    sky: None,
                 }
             } else {
                 Lights::default()

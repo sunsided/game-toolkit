@@ -3117,6 +3117,133 @@ fn scene_view_clears_to_its_own_colour() {
     assert_pixel(presented(&gfx, [30, 1]), [0, 0, 0, 255]);
 }
 
+/// A sky that is blue above, black at eye level and red below, without a sun.
+fn test_sky() -> crate::Sky {
+    crate::Sky {
+        zenith: Color::rgb(0.0, 0.0, 1.0),
+        horizon: Color::BLACK,
+        ground: Color::rgb(1.0, 0.0, 0.0),
+        sun_size: 0.0,
+        sun_intensity: 0.0,
+    }
+}
+
+/// The sky fills what no mesh covers, above and below the horizon, with any sample count, in
+/// the HDR scene and with reversed depth; and the depth buffer stays as it was cleared.
+#[test]
+fn sky_shows_behind_the_meshes_and_leaves_the_depth_alone() {
+    // Red where something was drawn (depth is cleared to 1), blue elsewhere.
+    const DEPTH: &str = "@fragment fn fs_main(@builtin(position) p: vec4<f32>)
+        -> @location(0) vec4<f32> {
+        let near = textureLoad(src, vec2<i32>(p.xy), 0).x < 1.0;
+        return select(vec4<f32>(0.0, 0.0, 1.0, 1.0), vec4<f32>(1.0, 0.0, 0.0, 1.0), near);
+    }";
+    for (msaa_samples, hdr, reversed_z) in [
+        (1, false, false),
+        (4, false, false),
+        (4, true, false),
+        (1, false, true),
+        (4, true, true),
+    ] {
+        let setup = (msaa_samples, hdr, reversed_z);
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let config = crate::GraphicsConfig {
+            depth_format: Some(wgpu::TextureFormat::Depth32Float),
+            msaa_samples,
+            hdr,
+            reversed_z,
+            ..Default::default()
+        };
+        let mut gfx = crate::Graphics::offscreen(gpu, [32, 32], &config);
+        gfx.lights.sky = Some(test_sky());
+        let quad = lit_quad(&mut gfx);
+
+        // The camera looks level: sky above the quad, ground below it.
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let mut painter = frame.painter(&mut gfx);
+        painter.mesh(quad, crate::transform::identity(), [0.0, 1.0, 0.0, 1.0]);
+        drop(painter);
+        gfx.present(frame);
+        let [r, g, b, _] = presented(&gfx, [16, 1]);
+        assert!(
+            b > r.max(g).saturating_add(80),
+            "{setup:?}: above {r} {g} {b}"
+        );
+        let [r, g, b, _] = presented(&gfx, [16, 30]);
+        assert!(
+            r > g.max(b).saturating_add(80),
+            "{setup:?}: below {r} {g} {b}"
+        );
+        let [r, g, b, _] = presented(&gfx, [16, 16]);
+        assert!(
+            g > r.max(b).saturating_add(80),
+            "{setup:?}: mesh {r} {g} {b}"
+        );
+
+        if reversed_z || gfx.adapter_info().backend == wgpu::Backend::Gl {
+            continue;
+        }
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        frame.custom(&mut gfx, |pass| {
+            let depth = pass.sampled_depth().expect("there is a depth buffer");
+            show_in_pass(pass, &depth, DEPTH);
+        });
+        gfx.present(frame);
+        for at in [[16, 1], [16, 16], [16, 30]] {
+            let [r, _, b, _] = presented(&gfx, at);
+            assert!(
+                b > r.saturating_add(80),
+                "{setup:?}: depth at {at:?}: {r} {b}"
+            );
+        }
+    }
+}
+
+/// A scene view shows the sky too, over its clear colour.
+#[test]
+fn scene_view_shows_the_sky() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        msaa_samples: 4,
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [32, 32], &config);
+    gfx.lights.sky = Some(test_sky());
+    let quad = lit_quad(&mut gfx);
+    let portal = crate::MaterialDesc::new("test.portal", PORTAL_WGSL).with_texture();
+    let portal = gfx.create_material(&portal);
+    let view = gfx.create_scene_view(32, 32);
+
+    let mut frame = gfx.begin_frame().expect("a headless frame");
+    // Looking up, so the whole view is sky.
+    let mut camera = gfx.camera3d;
+    camera.target = [0.0, 50.0, 0.0];
+    frame
+        .scene_view(&mut gfx, view, &camera)
+        .clear([0.0, 1.0, 0.0, 1.0]);
+    let instance = crate::MeshInstance::new(crate::transform::identity(), [1.0; 4]);
+    frame
+        .painter(&mut gfx)
+        .mesh_textured(quad, instance, portal, view.texture());
+    gfx.present(frame);
+    let [r, g, b, _] = presented(&gfx, [16, 16]);
+    assert!(
+        b > r.max(g).saturating_add(80),
+        "the view's sky: {r} {g} {b}"
+    );
+    // The frame's own sky is seen through the frame's camera again.
+    let [r, g, b, _] = presented(&gfx, [16, 30]);
+    assert!(
+        r > g.max(b).saturating_add(80),
+        "the frame's ground: {r} {g} {b}"
+    );
+}
+
 /// A scaled HDR scene is drawn on fewer pixels, with a depth of its own, and stretched onto
 /// the painter's target, where 2D content keeps its size.
 #[test]

@@ -26,6 +26,12 @@ All notable changes to this project are documented here. The format is based on
   into a texture, `Graphics::output_texture`; `resize` and `request_screenshot` work on it, and
   `Graphics::read_output` returns its pixels (not on the web).
   `Graphics::window` panics on a headless one.
+- Sky: `Lights::sky: Option<Sky { zenith, horizon, ground, sun_size, sun_intensity }>` draws a
+  gradient behind the 3D scene in place of the clear colour, with the sun's disc where the
+  directional light comes from (it blooms with HDR). It shows in scene views too and leaves the
+  depth buffer as cleared, so effects that find the sky by its depth still do.
+  `scene_sky(direction)` in `SCENE_WGSL` gives its colour to your own shaders. `Sky::default()`
+  is a clear day.
 - Spot lights: `PointLight::cone: Option<SpotCone { direction, inner, outer }>` narrows a point
   light to a cone, at full strength up to the angle `inner` from its axis and gone from `outer`
   on. Any point light can be one, the clustered ones too, and its shadow cube works as before.
@@ -107,6 +113,8 @@ All notable changes to this project are documented here. The format is based on
   0.34 ms instead of 2.57 ms. A material with its own `vs_main` and no `vertex_reach` is drawn
   into every face as before.
 - `MaterialDesc` has the new public fields `cull_mode` and `sort_instances`.
+- `Lights` has the new public field `sky`: add `sky: None` or `..Lights::default()` to a struct
+  literal. The `Scene` uniform of `SCENE_WGSL` ends with four new fields for it.
 - `PointLight` has the new public field `cone`: add `cone: None` or `..Default::default()` to a
   struct literal. In `SCENE_WGSL`, `ScenePoint` has a `cone` after `shadow`, and a light in
   `scene_cluster_lights` takes three texels instead of two.

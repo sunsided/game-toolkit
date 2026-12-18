@@ -38,6 +38,14 @@ struct Scene {
     // x: depth where the first slice of clusters ends; y: slices per e-fold of depth from there
     // on; z: 1 if there are more point lights than `points` holds, else 0.
     cluster_params: vec4<f32>,
+    // Clip space to the world.
+    sky_inverse: mat4x4<f32>,
+    // rgb: the sky straight up; a: 1 with a sky (`Lights::sky`), else 0.
+    sky_zenith: vec4<f32>,
+    // rgb: the sky at eye level; a: cosine of the sun's radius, 2 without a sun.
+    sky_horizon: vec4<f32>,
+    // rgb: the sky below the horizon; a: brightness of the sun's disc.
+    sky_ground: vec4<f32>,
 };
 
 // Clusters across, up and into the picture.
@@ -289,6 +297,19 @@ fn scene_lit(world: vec3<f32>, n: vec3<f32>, shininess: f32) -> SceneLit {
 // ambient, the directional light and the point lights, with their shadows.
 fn scene_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return scene_lit(world, n, 0.0).diffuse;
+}
+
+// The colour of the sky (`Lights::sky`) in the unit direction `d`, with the disc of the sun
+// where the directional light comes from; black without a sky.
+fn scene_sky(d: vec3<f32>) -> vec3<f32> {
+    let above = mix(scene.sky_horizon.rgb, scene.sky_zenith.rgb, sqrt(max(d.y, 0.0)));
+    var sky = mix(above, scene.sky_ground.rgb, smoothstep(0.0, 0.15, -d.y));
+    let edge = scene.sky_horizon.a;
+    if edge < 1.0 {
+        let disc = smoothstep(edge, mix(edge, 1.0, 0.3), dot(d, scene.dir_direction.xyz));
+        sky += scene.dir_color.rgb * scene.sky_ground.a * disc;
+    }
+    return sky;
 }
 
 // How much of the view from the eye to `world` the fog hides, 0..1: uniform haze plus the

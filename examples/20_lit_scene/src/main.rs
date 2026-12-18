@@ -276,6 +276,7 @@ impl LitScene {
                     density: 0.25,
                 }),
             }),
+            sky: None,
         };
     }
 }

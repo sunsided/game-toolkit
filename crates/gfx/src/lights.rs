@@ -178,6 +178,42 @@ pub struct Lights {
     /// `Graphics::camera3d` sees, e.g. not what a custom pass draws from elsewhere.
     pub points: Vec<PointLight>,
     pub fog: Option<Fog>,
+    /// The sky behind the scene; `None` leaves the clear colour there.
+    pub sky: Option<Sky>,
+}
+
+/// A sky behind the 3D scene, in place of the clear colour: a gradient from the horizon up
+/// and down, with the sun where the directional light comes from. It is drawn wherever no
+/// mesh is, also in scene views, and leaves the depth buffer as cleared. Your own shaders
+/// read it with `scene_sky(direction)` from [`SCENE_WGSL`], e.g. for reflections. A
+/// [`Fog`] of the horizon's colour meets it without a seam.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Sky {
+    /// Colour straight up.
+    pub zenith: Color,
+    /// Colour at eye level.
+    pub horizon: Color,
+    /// Colour below the horizon.
+    pub ground: Color,
+    /// Radius of the sun's disc as an angle, in radians; 0 for none. The real sun has 0.005;
+    /// something like 0.03 reads better in a game.
+    pub sun_size: f32,
+    /// How bright the disc is, as a multiple of the directional light. With HDR, values
+    /// above 1 make it bloom.
+    pub sun_intensity: f32,
+}
+
+/// A clear day.
+impl Default for Sky {
+    fn default() -> Self {
+        Self {
+            zenith: Color::rgb(0.15, 0.35, 0.75),
+            horizon: Color::rgb(0.62, 0.76, 0.9),
+            ground: Color::rgb(0.28, 0.26, 0.24),
+            sun_size: 0.03,
+            sun_intensity: 6.0,
+        }
+    }
 }
 
 impl Default for Lights {
@@ -193,6 +229,7 @@ impl Default for Lights {
             }),
             points: Vec::new(),
             fog: None,
+            sky: None,
         }
     }
 }
@@ -242,6 +279,14 @@ pub(crate) struct SceneUniform {
     outer_shadow_offsets: [f32; 4],
     /// Where to find the point lights beyond `points`.
     clusters: ClusterView,
+    /// Clip space to the world, for the ray of each pixel of the sky.
+    sky_inverse: Mat4,
+    /// rgb: the sky straight up; a: 1 with a sky, else 0.
+    sky_zenith: [f32; 4],
+    /// rgb: the sky at eye level; a: cosine of the sun's radius, or 2 without a sun.
+    sky_horizon: [f32; 4],
+    /// rgb: the sky below the horizon; a: brightness of the sun's disc.
+    sky_ground: [f32; 4],
 }
 
 /// Edge length of each directional shadow map, in texels.
@@ -394,9 +439,10 @@ pub(crate) fn linear(color: Color, intensity: f32) -> [f32; 4] {
 }
 
 impl SceneUniform {
-    /// The same scene seen from `eye`.
-    pub(crate) fn seen_from(mut self, [x, y, z]: [f32; 3]) -> Self {
+    /// The same scene seen from `eye` with the camera `view_proj`.
+    pub(crate) fn seen_from(mut self, [x, y, z]: [f32; 3], view_proj: &Mat4) -> Self {
         self.eye_time = [x, y, z, self.eye_time[3]];
+        self.sky_inverse = crate::transform::inverse(view_proj).unwrap_or_default();
         self
     }
 
@@ -463,6 +509,25 @@ impl SceneUniform {
                 .get(i)
                 .map_or(0.0, |area| 3.0 * area.radius / DIR_SHADOW_SIZE as f32)
         };
+        let sky = |color: Color, a: f32| {
+            let [r, g, b, _] = linear(color, 1.0);
+            [r, g, b, a]
+        };
+        let [sky_zenith, sky_horizon, sky_ground] = match lights.sky {
+            Some(s) => {
+                let sun = if s.sun_size > 0.0 {
+                    s.sun_size.cos()
+                } else {
+                    2.0
+                };
+                [
+                    sky(s.zenith, 1.0),
+                    sky(s.horizon, sun),
+                    sky(s.ground, s.sun_intensity.max(0.0)),
+                ]
+            }
+            None => [[0.0; 4], [0.0, 0.0, 0.0, 2.0], [0.0; 4]],
+        };
         Self {
             eye_time: [eye[0], eye[1], eye[2], time],
             ambient: linear(lights.ambient, lights.ambient_intensity),
@@ -477,6 +542,10 @@ impl SceneUniform {
             outer_shadows: std::array::from_fn(|i| view(i + 1)),
             outer_shadow_offsets: std::array::from_fn(|i| offset(i + 1)),
             clusters: *clusters,
+            sky_inverse: identity(),
+            sky_zenith,
+            sky_horizon,
+            sky_ground,
         }
     }
 }
@@ -542,12 +611,35 @@ mod tests {
     #[test]
     fn uniform_matches_the_wgsl_struct_size() {
         // 7 vec4s, a mat4, a vec4, 8 point lights of 4 vec4s, then a mat4 per outer area and a
-        // vec4, and the same for the clusters: std140-compatible without padding.
+        // vec4, the same for the clusters, and a mat4 and 3 vec4s for the sky: std140-compatible
+        // without padding.
         let outer = 4 * MAX_DIRECTIONAL_SHADOWS + 2;
         assert_eq!(
             size_of::<SceneUniform>(),
-            (12 + 4 * MAX_POINT_LIGHTS + outer) * 16
+            (12 + 4 * MAX_POINT_LIGHTS + outer + 7) * 16
         );
+    }
+
+    #[test]
+    fn the_sky_is_packed_with_the_cosine_of_its_sun() {
+        let mut lights = Lights::default();
+        let u = SceneUniform::new(&lights, [0.0; 3], 0.0);
+        // No sky: black, and a cosine no direction reaches.
+        assert_eq!((u.sky_zenith, u.sky_horizon[3]), ([0.0; 4], 2.0));
+        lights.sky = Some(Sky {
+            zenith: Color::WHITE,
+            sun_size: std::f32::consts::FRAC_PI_3,
+            sun_intensity: 4.0,
+            ..Sky::default()
+        });
+        let u = SceneUniform::new(&lights, [0.0; 3], 0.0);
+        assert_eq!(u.sky_zenith, [1.0; 4]);
+        assert!((u.sky_horizon[3] - 0.5).abs() < 1e-6);
+        assert_eq!(u.sky_ground[3], 4.0);
+        // Seen through a camera, a pixel's ray comes from that camera's inverse.
+        let view_proj = crate::transform::translation([1.0, 2.0, 3.0]);
+        let seen = u.seen_from([0.0; 3], &view_proj);
+        assert_eq!(seen.sky_inverse[3], [-1.0, -2.0, -3.0, 1.0]);
     }
 
     #[test]
