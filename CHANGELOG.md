@@ -26,6 +26,11 @@ All notable changes to this project are documented here. The format is based on
   into a texture, `Graphics::output_texture`; `resize` and `request_screenshot` work on it, and
   `Graphics::read_output` returns its pixels (not on the web).
   `Graphics::window` panics on a headless one.
+- Highlights: `scene_lit(world, normal, shininess)` in `SCENE_WGSL` (and so in every material)
+  returns `SceneLit { diffuse, specular }`: the light `scene_light` gives, plus the Blinn-Phong
+  highlights of the directional and the point lights for the eye of `camera3d`, none from a
+  shadowed light. Each shadow is looked up once for both. `scene_light` and the built-in
+  material are unchanged, in look and in cost.
 - Cut-out shadows: a material whose WGSL defines `@fragment fn fs_shadow(in: VsOut)` runs it in
   the shadow maps, where it `discard`s what is not there (by `in`, `scene` or, if textured,
   `mesh_texture`). Leaves and fences then cast their shape instead of their whole card.
