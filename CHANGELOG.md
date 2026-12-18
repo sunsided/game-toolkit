@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- Emoji and icons in egui overlays (the `ui` feature) showed as boxes: egui ships the fonts for
+  them behind a feature of its own, `monochrome_emoji_fonts`, which the toolkit now enables.
+  This adds about 0.75 MB of font data to a game that uses `ui`.
+
 ## [0.18.0] - 2026-12-17
 
 ### Added
