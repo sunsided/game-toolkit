@@ -438,8 +438,9 @@ The source defines `@fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32>` (
 mesh_vertex(in);` (wind: time is `scene.eye_time.w`). `scene_light`, `scene_fog`, `camera` and
 `srgb_to_linear` are in scope (`MATERIAL_WGSL` shows all of it). Blends: `Opaque` (default),
 `AlphaToCoverage` (cut-outs with smooth MSAA edges; needs `msaa_samples` > 1, else `discard`)
-and `Transparent` (drawn after the rest, farthest first, without depth writes). Only opaque
-materials cast shadows by default (`.with_casts_shadows(..)`), through their own `vs_main`.
+and `Transparent` (drawn after the rest, farthest first by the middle of each instance's mesh,
+without depth writes; instance sets after the single instances, in the order queued). Only
+opaque materials cast shadows by default (`.with_casts_shadows(..)`), through their own `vs_main`.
 `MaterialDesc::new(..).with_texture()` adds `mesh_texture` and `mesh_sampler` to the scope;
 `p.mesh_textured(mesh, instance, material, texture)` picks the texture per draw, and
 `ctx.gfx.remove_texture(id)` frees one. Textures sample the nearest texel (pixel art) until

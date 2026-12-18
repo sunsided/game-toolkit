@@ -1990,6 +1990,45 @@ fn transparent_meshes_blend_back_to_front() {
     );
 }
 
+/// Transparent instances are ordered by the middle of their mesh, not by their origin: two
+/// panes modelled at their places and drawn with the same transform still blend farthest
+/// first.
+#[test]
+fn transparent_meshes_modelled_away_from_their_origin_blend_back_to_front() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [8, 8], &config);
+    let mut pane = |z: f32| {
+        let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let vertices = corners.map(|[x, y]| crate::MeshVertex::new([x, y, z], [0.0, 0.0, 1.0]));
+        gfx.create_mesh(&vertices, &[0_u16, 1, 2, 0, 2, 3])
+    };
+    // The eye is at z 5: the pane at z 1 is the near one.
+    let (near, far) = (pane(1.0), pane(-1.0));
+    let glass =
+        crate::MaterialDesc::new("test.glass", UNLIT).with_blend(crate::MaterialBlend::Transparent);
+    let glass = gfx.create_material(&glass);
+
+    let mut frame = gfx.begin_frame().expect("a headless frame");
+    let mut painter = frame.painter(&mut gfx);
+    let tinted = |tint| crate::MeshInstance::new(crate::transform::identity(), tint);
+    painter.mesh_ex(near, tinted([1.0, 0.0, 0.0, 0.5]), glass);
+    painter.mesh_ex(far, tinted([0.0, 1.0, 0.0, 0.5]), glass);
+    drop(painter);
+    gfx.present(frame);
+    // Green first then red over it: linear red 0.5 (sRGB 188), green 0.25 (137).
+    let [r, g, ..] = presented(&gfx, [4, 4]);
+    assert!(
+        r.abs_diff(188) <= 3 && g.abs_diff(137) <= 3,
+        "red over green: {r} {g}"
+    );
+}
+
 /// Depth format of [`draw_quads_with`]'s depth buffer.
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 

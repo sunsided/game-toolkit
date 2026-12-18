@@ -94,6 +94,11 @@ All notable changes to this project are documented here. The format is based on
   0.34 ms instead of 2.57 ms. A material with its own `vs_main` and no `vertex_reach` is drawn
   into every face as before.
 - `MaterialDesc` has the new public fields `cull_mode` and `sort_instances`.
+- Transparent mesh instances are ordered farthest first by the middle of their mesh (the box
+  around its vertices, placed with the instance's transform) instead of by the instance's origin.
+  Meshes modelled away from their origin, such as the panes of one house drawn with one
+  transform, now blend in the right order. Where every mesh is centred on its origin nothing
+  changes.
 - With MSAA, the depth of the HDR scene is copied for the scene effects only when an enabled one
   reads it: `PostEffect::uses_depth` (new, `true` by default) says so, and `ShaderEffect` and
   `CrtEffect` return `false`. `PostPass::depth` is `None` otherwise. A scene with one
