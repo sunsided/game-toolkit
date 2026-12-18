@@ -15,6 +15,9 @@ pub struct Frame {
     pub(crate) canvas_virtual: bool,
     pub clear_color: [f32; 4],
     pub(crate) flushed: bool,
+    /// Set while a flush draws its passes: they leave the samples of the multisampled target
+    /// alone, and the flush resolves them once at its end.
+    pub(crate) resolve_deferred: bool,
     /// Whether 3D still draws into the HDR target: until the first 2D content or the end of
     /// the frame tonemaps it into the painter's target.
     pub(crate) scene_open: bool,

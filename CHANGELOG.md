@@ -89,6 +89,14 @@ All notable changes to this project are documented here. The format is based on
   0.34 ms instead of 2.57 ms. A material with its own `vs_main` and no `vertex_reach` is drawn
   into every face as before.
 - `MaterialDesc` has the new public fields `cull_mode` and `sort_instances`.
+- Multisampled without HDR, the passes of a painter (meshes, each run of 2D layers, custom passes
+  on a layer) no longer each resolve the MSAA texture into the target: one `resolve.pass` does
+  it after the last of them, which takes 6 to 19 % off the GPU time of the bench's 3D scenes
+  (3 to 12 % with HDR, for the passes after the tonemap).
+  `CustomPass::resolve_target` is therefore `None` in a `Painter::custom` pass, as it already
+  was in the open HDR scene. A pass set up by hand that attaches `pass.resolve_target` is
+  unaffected; one that drew single-sampled straight into the resolve target is painted over by
+  the resolve and has to draw into `pass.view`. `Frame::custom` passes resolve as before.
 
 ### Fixed
 

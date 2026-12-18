@@ -1750,6 +1750,7 @@ impl Graphics {
             canvas_virtual: self.virtual_resolution.is_some(),
             clear_color: self.clear_color,
             flushed: false,
+            resolve_deferred: false,
             scene_open: self.hdr.is_some() && !self.is_indexed(),
             shadows: ShadowState::default(),
             composited: false,
@@ -2329,6 +2330,9 @@ impl Graphics {
         // through `queue.write_buffer`, which lands before the next submit, so the draws
         // already recorded must be submitted first or they would read this flush's data.
         let first_flush = !frame.flushed;
+        // Each pass that resolved the multisampled target would read and write every sample
+        // of it again: the passes of a flush leave that to its end.
+        let resolves = self.msaa_view.is_some();
         if first_flush {
             // Trim the glyph atlas once per frame, for the text of the frame before: trimming
             // after every flush would evict glyphs an earlier painter of the frame still uses.
@@ -2347,6 +2351,7 @@ impl Graphics {
             );
             self.queue.submit(std::iter::once(recorded.finish()));
         }
+        frame.resolve_deferred = resolves;
         // Interleave sprites, filled shapes, circles and layered text by layer so a circle on
         // layer -1 draws under a sprite on layer 0; within a layer, sprites draw first, then
         // shapes, then circles, then text. Unlayered text (`Painter::text`) draws on top.
@@ -2480,12 +2485,23 @@ impl Graphics {
         self.layer_scratch = layers;
 
         // Vector content composites on top of the 2D layers, through the MSAA texture like
-        // them: a later flush resolves that texture over the target again.
+        // them: the flush, and a later one, resolve that texture over the target.
         #[cfg(feature = "vector")]
         if let Some(vector) = self.vector.as_mut() {
             let targets = painter_targets(frame, self.msaa_view.as_ref(), self.depth_view.as_ref());
             let timer = &self.pass_timer;
             vector.render_and_composite(&self.device, &self.queue, &mut encoder, &targets, timer);
+        }
+
+        if resolves {
+            frame.resolve_deferred = false;
+            let targets = painter_targets(frame, self.msaa_view.as_ref(), None);
+            drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("resolve.pass"),
+                timestamp_writes: self.pass_timer.writes("resolve.pass"),
+                color_attachments: &[Some(targets.color_attachment(wgpu::LoadOp::Load))],
+                ..Default::default()
+            }));
         }
 
         self.sprites.clear();
@@ -2503,8 +2519,8 @@ impl Graphics {
     /// onto the painter's target.
     ///
     /// Within a layer: custom passes, sprites, shapes, circles, text. The batchers share one
-    /// render pass across layers (every pass end resolves the whole MSAA texture); a layer's
-    /// custom passes end it, since they record passes of their own on `encoder`.
+    /// render pass across layers; a layer's custom passes end it, since they record passes of
+    /// their own on `encoder`.
     fn draw_2d_layers(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -2565,7 +2581,8 @@ impl Graphics {
 }
 
 /// The painter's targets for `frame`: its canvas or the window, through the MSAA texture
-/// `msaa` when multisampling.
+/// `msaa` when multisampling. A pass then resolves the samples into the target, unless a flush
+/// is under way, which does that once for all its passes.
 fn painter_targets<'a>(
     frame: &'a Frame,
     msaa: Option<&'a wgpu::TextureView>,
@@ -2573,7 +2590,7 @@ fn painter_targets<'a>(
 ) -> Targets<'a> {
     let target = frame.canvas.as_ref().unwrap_or(&frame.view);
     let (color, resolve) = match msaa {
-        Some(msaa) => (msaa, Some(target)),
+        Some(msaa) => (msaa, (!frame.resolve_deferred).then_some(target)),
         None => (target, None),
     };
     Targets {
