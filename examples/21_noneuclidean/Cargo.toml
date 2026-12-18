@@ -1,0 +1,25 @@
+[package]
+name = "ex_21_noneuclidean"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "21_noneuclidean"
+path = "src/main.rs"
+
+[dependencies]
+game-toolkit = { workspace = true }
+
+# On the web the toolkit logs to the browser console itself.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+env_logger = { workspace = true }
+
+# The picture is tested on a device without a window.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+pollster = { workspace = true }
+
+[lints]
+workspace = true

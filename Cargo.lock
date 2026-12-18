@@ -1473,6 +1473,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ex_21_noneuclidean"
+version = "0.18.0"
+dependencies = [
+ "env_logger",
+ "game-toolkit",
+ "pollster",
+]
+
+[[package]]
 name = "extended"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

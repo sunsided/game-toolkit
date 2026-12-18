@@ -268,6 +268,13 @@ tasks:
       - task: run
         vars: {EXAMPLE: ex_20_lit_scene}
 
+  example:noneuclidean:
+    desc: Run the impossible building example (portals through scene views, blueprint shading)
+    aliases: [run:noneuclidean]
+    cmds:
+      - task: run
+        vars: {EXAMPLE: ex_21_noneuclidean}
+
   web:
     desc: 'Serve a crate in the browser with live rebuild (WEB_DIR=examples/13_web), http://localhost:8080'
     aliases: [example:web, run:web]
