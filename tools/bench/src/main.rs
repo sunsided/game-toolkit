@@ -8,14 +8,17 @@
 //! task bench -- --suite 3d-hdr --frames 600
 //! ```
 //!
-//! The numbers belong to one machine, window size and GPU load: compare runs of the same
-//! setup only, with nothing else on the GPU. A window is needed; `xvfb-run -a` does for one,
-//! with `env -u WAYLAND_DISPLAY` in front of it in a Wayland session, where the window would
-//! else open on the desktop (and stand still while the screen is locked).
+//! The numbers belong to one machine, picture size and GPU load: compare runs of the same
+//! setup only, with nothing else on the GPU.
 //!
-//! A pass that does the same work can take longer in a scene that asks less of the machine:
-//! GPU and CPU clock down. Compare a scene with itself, and read a scene whose `cpu.render`
-//! moved without a change to its draw calls as measured in another power state.
+//! The frames are drawn without a window (`Graphics::headless`), one after the other as fast
+//! as the GPU takes them, so no display is needed and none paces them. That matters for the
+//! numbers: a GPU that waits for a display between frames is busy a quarter of the time and
+//! clocks down (a laptop's to a third), by an amount that changes from scene to scene and
+//! run to run, and every pass reads longer by as much. `--window` draws into a window
+//! instead, with the display's pacing and `2d/egui`, which needs one; `xvfb-run -a` gives a
+//! display, with `env -u WAYLAND_DISPLAY` before it in a Wayland session, where the window
+//! would else open on the desktop (and stand still while the screen is locked).
 //!
 //! What decides a comparison is a scene's `gpu.passes` (15 % by default) and `cpu.render`
 //! (40 %: it varies that much between runs of one build on a laptop). The time of a single pass
@@ -68,6 +71,9 @@ struct Args {
     /// Draw the HDR scene at this fraction of the window's size (`Graphics::set_scene_scale`).
     #[arg(long, default_value_t = 1.0)]
     scene_scale: f32,
+    /// Draw into a window, at the pace of its display, and measure `2d/egui` too.
+    #[arg(long)]
+    window: bool,
 }
 
 /// Scenes that share one `AppConfig`, run in one process.
@@ -149,6 +155,8 @@ struct Samples {
 struct Bench {
     args: &'static Args,
     suite: &'static Suite,
+    /// The scenes of the suite that can be drawn: all, with a window.
+    scenes: Vec<Scene>,
     world: World,
     /// Index of the scene being measured.
     scene: usize,
@@ -159,26 +167,52 @@ struct Bench {
     baseline: HashMap<(String, String), f32>,
 }
 
-impl Game for Bench {
+/// The bench in a window: the app loop draws its frames.
+struct Windowed(Bench);
+
+impl Game for Windowed {
     fn init(ctx: &mut Context) -> Result<Self> {
+        let ui = Ui::new(&ctx.gfx)?;
+        Ok(Self(Bench::new(&mut ctx.gfx, &mut ctx.rng, Some(ui))?))
+    }
+
+    fn update(&mut self, _ctx: &mut Context, _dt: f32) {}
+
+    fn render(&mut self, ctx: &mut Context, frame: &mut Frame) {
+        if self.0.frame(&mut ctx.gfx, frame) {
+            ctx.quit();
+        }
+    }
+
+    fn raw_window_event(&mut self, _ctx: &mut Context, event: &winit::event::WindowEvent) -> bool {
+        let ui = self.0.world.ui.as_mut();
+        ui.is_some_and(|ui| ui.on_window_event(event))
+    }
+}
+
+impl Bench {
+    /// Set the suite of the command line up on `gfx`; `ui` is there with a window.
+    fn new(gfx: &mut Graphics, rng: &mut Rng, ui: Option<Ui>) -> Result<Self> {
         let args = ARGS.get().expect("set in main");
         let suite = args.suite.as_deref().and_then(find_suite);
         let suite = suite.expect("checked in main");
-        let timed = ctx.gfx.set_pass_timing(true);
-        let world = World::new(ctx, suite.name)?;
-        ctx.gfx.set_scene_scale(args.scene_scale);
-        let (scene_width, scene_height) = ctx.gfx.scene_size();
+        let timed = gfx.set_pass_timing(true);
+        let has_window = ui.is_some();
+        let world = World::new(gfx, rng, suite.name, ui)?;
+        gfx.set_scene_scale(args.scene_scale);
+        let (scene_width, scene_height) = gfx.scene_size();
 
-        let (width, height) = ctx.gfx.window_size();
-        let info = ctx.gfx.adapter_info();
+        let (width, height) = gfx.window_size();
+        let info = gfx.adapter_info();
         // What the numbers depend on besides the code.
         let setup = format!(
-            "# {}: {} ({:?}), {width}x{height}, {} samples, hdr {}{}{}",
+            "# {}: {} ({:?}), {width}x{height}, {} samples, hdr {}{}{}{}",
             suite.name,
             info.name,
             info.backend,
-            ctx.gfx.multisample().count,
-            ctx.gfx.hdr_active(),
+            gfx.multisample().count,
+            gfx.hdr_active(),
+            if has_window { ", in a window" } else { "" },
             if (scene_width, scene_height) == (width, height) {
                 String::new()
             } else {
@@ -202,36 +236,44 @@ impl Game for Bench {
         }
         let baseline = parse(&baseline);
 
+        let scenes = suite.scenes.iter().copied();
+        let scenes: Vec<_> = scenes.filter(|s| has_window || *s != Scene::Egui).collect();
         let mut bench = Self {
             args,
             suite,
+            scenes,
             world,
             scene: 0,
             frame: 0,
             samples: Samples::default(),
             baseline,
         };
-        bench.world.enter(ctx, suite.scenes[0]);
+        if let Some(first) = bench.scenes.first() {
+            bench.world.enter(gfx, *first);
+        }
         Ok(bench)
     }
 
-    fn update(&mut self, _ctx: &mut Context, _dt: f32) {}
-
-    fn render(&mut self, ctx: &mut Context, frame: &mut Frame) {
+    /// Draw a frame of the scene being measured into `frame`. Returns whether that was the
+    /// last frame of the last scene.
+    fn frame(&mut self, gfx: &mut Graphics, frame: &mut Frame) -> bool {
+        let Some(&scene) = self.scenes.get(self.scene) else {
+            return true;
+        };
         let start = Instant::now();
-        self.world.draw(self.suite.scenes[self.scene], ctx, frame);
-        ctx.gfx.flush_pending(frame);
+        self.world.draw(scene, gfx, frame);
+        gfx.flush_pending(frame);
         let cpu = start.elapsed().as_secs_f32() * 1e3;
 
         self.frame += 1;
-        let gpu = ctx.gfx.take_pass_timings();
+        let gpu = gfx.take_pass_timings();
         if self.frame <= WARMUP {
-            return;
+            return false;
         }
         self.samples.cpu.push(cpu);
         self.samples.gpu.extend(gpu);
         if self.frame < WARMUP + self.args.frames {
-            return;
+            return false;
         }
 
         if let Err(e) = self.report() {
@@ -241,21 +283,16 @@ impl Game for Bench {
         self.scene += 1;
         self.frame = 0;
         self.samples = Samples::default();
-        match self.suite.scenes.get(self.scene) {
-            Some(scene) => self.world.enter(ctx, *scene),
-            None => ctx.quit(),
+        match self.scenes.get(self.scene) {
+            Some(scene) => self.world.enter(gfx, *scene),
+            None => return true,
         }
+        false
     }
 
-    fn raw_window_event(&mut self, _ctx: &mut Context, event: &winit::event::WindowEvent) -> bool {
-        self.world.ui.on_window_event(event)
-    }
-}
-
-impl Bench {
     /// Print the finished scene's rows, save them and compare them with the baseline.
     fn report(&self) -> Result<()> {
-        let scene = self.suite.scenes[self.scene];
+        let scene = self.scenes[self.scene];
         let key = format!("{}/{}", self.suite.name, scene.name());
         println!("{key}  ({} GPU readings)", self.samples.gpu.len());
         for (label, ms) in rows(&self.samples) {
@@ -285,6 +322,24 @@ impl Bench {
             }
         }
         Ok(())
+    }
+}
+
+/// Draw the suite's frames without a window, each as soon as the GPU is done with the one
+/// before: nothing else holds the loop back, and the frames must not pile up.
+fn run_headless(config: &AppConfig) -> Result<()> {
+    let graphics = config.graphics_config();
+    let graphics = Graphics::headless(config.width, config.height, &graphics);
+    let mut gfx = pollster::block_on(graphics)?;
+    let mut bench = Bench::new(&mut gfx, &mut Rng::new(Rng::DEFAULT_SEED), None)?;
+    loop {
+        let mut frame = gfx.begin_frame()?;
+        let done = bench.frame(&mut gfx, &mut frame);
+        gfx.present(frame);
+        gfx.device().poll(wgpu::PollType::wait_indefinitely())?;
+        if done {
+            return Ok(());
+        }
     }
 }
 
@@ -429,7 +484,11 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     (suite.configure)(&mut config);
-    run::<Bench>(config)?;
+    if args.window {
+        run::<Windowed>(config)?;
+    } else {
+        run_headless(&config)?;
+    }
     anyhow::ensure!(!SLOWER.load(Ordering::Relaxed), "{name} got slower");
     Ok(())
 }

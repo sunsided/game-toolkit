@@ -61,7 +61,8 @@ All notable changes to this project are documented here. The format is based on
   shader draws everything as a ruled technical drawing.
 - `tools/bench` (`task bench`): draws fixed 2D and 3D scenes and reports the CPU time of their
   draw calls and the GPU time of each pass, with `--save` and `--compare` against an earlier run
-  on the same machine.
+  on the same machine. It draws without a window (`Graphics::headless`), so no display paces the
+  frames; `--window` draws into one.
 
 ### Changed
 

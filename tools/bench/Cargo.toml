@@ -16,6 +16,7 @@ path = "src/main.rs"
 game-toolkit = { workspace = true, features = ["ui"] }
 clap         = { workspace = true }
 env_logger   = { workspace = true }
+pollster     = { workspace = true }
 
 [lints]
 workspace = true

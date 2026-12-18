@@ -83,7 +83,8 @@ pub struct World {
     /// Sprite positions, in window pixels.
     spots: Vec<[f32; 2]>,
     tilemap: Tilemap,
-    pub ui: Ui,
+    /// For [`Scene::Egui`], which needs a window.
+    pub ui: Option<Ui>,
     cube: MeshId,
     ground: MeshId,
     /// The terrain's chunks, farthest from the camera first.
@@ -101,7 +102,7 @@ pub struct World {
 
 impl World {
     /// Make the meshes, textures and effects; `suite` decides which effects there are.
-    pub fn new(ctx: &mut Context, suite: &str) -> Result<Self> {
+    pub fn new(gfx: &mut Graphics, rng: &mut Rng, suite: &str, ui: Option<Ui>) -> Result<Self> {
         let textures = [0xe0_60_60, 0x60_c0_70, 0x60_80_e0, 0xe0_c0_50].map(|rgb: u32| {
             let pixel = |i: usize| {
                 let dark = (i % 64 / 8 + i / 64 / 8).is_multiple_of(2);
@@ -114,24 +115,24 @@ impl World {
                     [r, g, b, 255]
                 })
                 .collect();
-            ctx.gfx.create_texture_rgba(64, 64, &rgba, Some("bench"))
+            gfx.create_texture_rgba(64, 64, &rgba, Some("bench"))
         });
-        let (width, height) = ctx.gfx.size();
+        let (width, height) = gfx.size();
         let spots = (0..20_000)
             .map(|_| {
-                let (x, y) = (ctx.rng.next_f32(), ctx.rng.next_f32());
+                let (x, y) = (rng.next_f32(), rng.next_f32());
                 [x * width as f32, y * height as f32]
             })
             .collect();
         let mut tilemap = Tilemap::new(textures[0], [64, 64], [16, 16], 256, 256);
         for y in 0..256 {
             for x in 0..256 {
-                tilemap.set(x, y, ctx.rng.range_u32(0..16) as u16);
+                tilemap.set(x, y, rng.range_u32(0..16) as u16);
             }
         }
 
         let (vertices, indices) = cube();
-        let cube = ctx.gfx.create_mesh(&vertices, &indices);
+        let cube = gfx.create_mesh(&vertices, &indices);
         let up = [0.0, 1.0, 0.0];
         let corners = [
             [-1.0, 0.0, -1.0],
@@ -139,7 +140,7 @@ impl World {
             [1.0, 0.0, 1.0],
             [1.0, 0.0, -1.0],
         ];
-        let ground = ctx.gfx.create_mesh(
+        let ground = gfx.create_mesh(
             &corners.map(|c| MeshVertex::new(c, up)),
             &[0u16, 1, 2, 0, 2, 3],
         );
@@ -147,16 +148,16 @@ impl World {
         let terrain = (0..CHUNKS * CHUNKS)
             .map(|i| {
                 let (vertices, indices) = terrain_chunk(i % CHUNKS, i / CHUNKS);
-                ctx.gfx.create_mesh(&vertices, &indices)
+                gfx.create_mesh(&vertices, &indices)
             })
             .collect();
         let glass =
             MaterialDesc::new("bench.glass", GLASS_WGSL).with_blend(MaterialBlend::Transparent);
-        let glass = ctx.gfx.create_material(&glass);
+        let glass = gfx.create_material(&glass);
         let sorted = MaterialDesc::new("bench.sorted", LIT_WGSL).with_sorted_instances();
-        let sorted = ctx.gfx.create_material(&sorted);
+        let sorted = gfx.create_material(&sorted);
         let heights: Vec<f32> = (0..GRID * GRID)
-            .map(|_| 0.5 + 2.5 * ctx.rng.next_f32())
+            .map(|_| 0.5 + 2.5 * rng.next_f32())
             .collect();
         let cube_sets = (0..GRID * GRID / 100)
             .map(|set| {
@@ -164,25 +165,24 @@ impl World {
                 let cubes: Vec<_> = (0..100)
                     .map(|i| cube_at(&heights, column + i % 10 + (row + i / 10) * GRID, GRID))
                     .collect();
-                ctx.gfx
-                    .create_instance_set(cube, MaterialId::DEFAULT, &cubes)
+                gfx.create_instance_set(cube, MaterialId::DEFAULT, &cubes)
             })
             .collect();
 
-        let tint = |ctx: &Context| ShaderEffect::new(&ctx.gfx, "bench.tint", TINT_WGSL);
+        let tint = |gfx: &Graphics| ShaderEffect::new(gfx, "bench.tint", TINT_WGSL);
         let mut grade = None;
         if suite == "pixel" {
-            ctx.gfx.add_post_effect(PostStage::Canvas, tint(ctx));
-            ctx.gfx.add_post_effect(PostStage::Window, tint(ctx));
-        } else if ctx.gfx.hdr_active() {
-            grade = Some(ctx.gfx.add_post_effect(PostStage::Scene, tint(ctx)));
+            gfx.add_post_effect(PostStage::Canvas, tint(gfx));
+            gfx.add_post_effect(PostStage::Window, tint(gfx));
+        } else if gfx.hdr_active() {
+            grade = Some(gfx.add_post_effect(PostStage::Scene, tint(gfx)));
         }
 
         Ok(Self {
             textures,
             spots,
             tilemap,
-            ui: Ui::new(&ctx.gfx)?,
+            ui,
             cube,
             ground,
             terrain,
@@ -195,10 +195,9 @@ impl World {
     }
 
     /// Set the camera, lights and effects of `scene`, before its first frame.
-    pub fn enter(&mut self, ctx: &mut Context, scene: Scene) {
+    pub fn enter(&mut self, gfx: &mut Graphics, scene: Scene) {
         if let Some(grade) = self.grade {
-            ctx.gfx
-                .set_post_effect_enabled(grade, scene == Scene::Graded);
+            gfx.set_post_effect_enabled(grade, scene == Scene::Graded);
         }
         let sun = |radius| DirectionalLight {
             direction: [0.4, 1.0, 0.3],
@@ -209,9 +208,9 @@ impl World {
                 radius,
             }),
         };
-        let lights = &mut ctx.gfx.lights;
-        *lights = Lights::default();
-        let camera = &mut ctx.gfx.camera3d;
+        gfx.lights = Lights::default();
+        let lights = &mut gfx.lights;
+        let camera = &mut gfx.camera3d;
         (camera.eye, camera.target) = ([0.0, 40.0, 120.0], [0.0, 0.0, 0.0]);
         match scene {
             Scene::Inside => {
@@ -249,10 +248,13 @@ impl World {
     }
 
     /// Draw one frame of `scene`.
-    pub fn draw(&mut self, scene: Scene, ctx: &mut Context, frame: &mut Frame) {
+    pub fn draw(&mut self, scene: Scene, gfx: &mut Graphics, frame: &mut Frame) {
         if scene == Scene::Egui {
-            frame.painter(&mut ctx.gfx).clear(Color::BLACK);
-            self.ui.run(&mut ctx.gfx, frame, |egui| {
+            frame.painter(gfx).clear(Color::BLACK);
+            let Some(ui) = self.ui.as_mut() else {
+                return;
+            };
+            ui.run(gfx, frame, |egui| {
                 egui::Window::new("bench").show(egui, |ui| {
                     for row in 0..24 {
                         ui.horizontal(|ui| {
@@ -265,9 +267,9 @@ impl World {
             });
             return;
         }
-        let (width, height) = ctx.gfx.size();
+        let (width, height) = gfx.size();
         let size = [width as f32, height as f32];
-        let mut p = frame.painter(&mut ctx.gfx);
+        let mut p = frame.painter(gfx);
         p.clear([0.05, 0.06, 0.09, 1.0]);
         match scene {
             Scene::Sprites => self.sprites(&mut p, size, self.spots.len(), 32.0),
