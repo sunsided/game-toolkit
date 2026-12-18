@@ -25,6 +25,7 @@ mod hdr;
 #[cfg(feature = "indexed")]
 mod indexed;
 mod lights;
+mod lines;
 mod material;
 mod mesh;
 mod painter;

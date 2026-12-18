@@ -26,6 +26,9 @@ All notable changes to this project are documented here. The format is based on
   into a texture, `Graphics::output_texture`; `resize` and `request_screenshot` work on it, and
   `Graphics::read_output` returns its pixels (not on the web).
   `Graphics::window` panics on a headless one.
+- `Painter::line_3d(from, to, color)`: a line in the 3D scene, one pixel wide, hidden by nearer
+  meshes: for rays, paths, bounding boxes and other things to see while making a game. All
+  lines of a flush draw in one `lines.pass`.
 - Sky: `Lights::sky: Option<Sky { zenith, horizon, ground, sun_size, sun_intensity }>` draws a
   gradient behind the 3D scene in place of the clear colour, with the sun's disc where the
   directional light comes from (it blooms with HDR). It shows in scene views too and leaves the
