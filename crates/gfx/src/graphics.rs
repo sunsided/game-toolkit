@@ -32,12 +32,137 @@ use crate::texture::{TextureId, TextureRegistry, TextureWrap};
 #[cfg(feature = "vector")]
 use crate::vector::VectorPass;
 
+/// Where finished frames go.
+enum Output {
+    /// Onto a window's surface.
+    Window {
+        surface: wgpu::Surface<'static>,
+        window: Arc<Window>,
+    },
+    /// Into a texture, with no window ([`Graphics::headless`]).
+    Texture(wgpu::Texture),
+}
+
+/// The adapter and the device made on it.
+pub(crate) struct Gpu {
+    pub adapter: wgpu::Adapter,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    /// What the adapter lacks of `GraphicsConfig`'s requirements, when the config says to go
+    /// on without them.
+    pub unmet_requirements: Option<config::DeviceRequirementsError>,
+}
+
+/// The wgpu instance for `config`'s backends.
+async fn instance(config: &GraphicsConfig) -> wgpu::Instance {
+    let mut idesc = wgpu::InstanceDescriptor::new_without_display_handle();
+    idesc.backends = config.backends;
+    // A browser may expose `navigator.gpu` yet hand out no adapter (headless Chrome, blocked
+    // GPUs). This probes for a real WebGPU adapter and drops to WebGL2 when there is none;
+    // natively it is a plain `Instance::new`.
+    wgpu::util::new_instance_with_webgpu_detection(idesc).await
+}
+
+impl Gpu {
+    /// Pick an adapter (one that can draw to `surface`, when there is one) and create the
+    /// device `config` asks for. Fails with a
+    /// [`DeviceRequirementsError`](crate::DeviceRequirementsError) when the adapter lacks a
+    /// limit or feature from `config`.
+    async fn request(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        config: &GraphicsConfig,
+    ) -> Result<Self> {
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: config.power_preference,
+                compatible_surface: surface,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            })
+            .await
+            .context("no compatible adapter")?;
+
+        let info = adapter.get_info();
+        let backend = info.backend;
+        log::info!("wgpu adapter: {:?} ({backend:?})", info.name);
+        let adapter_limits = adapter.limits();
+        let adapter_features = config::usable_features(config, adapter.features());
+        let (required_limits, required_features) =
+            config::merged_requirements(config, backend, &adapter_limits, adapter_features, true);
+        let checked = config::check_requirements(
+            &info.name,
+            backend,
+            &adapter_limits,
+            adapter_features,
+            &required_limits,
+            required_features,
+        );
+        let (required_limits, required_features, unmet_requirements) = match checked {
+            Ok(()) => (required_limits, required_features, None),
+            Err(err) if config.continue_without_requirements => {
+                log::warn!("{err}; continuing without the game's required limits and features");
+                let (limits, features) = config::merged_requirements(
+                    config,
+                    backend,
+                    &adapter_limits,
+                    adapter_features,
+                    false,
+                );
+                (limits, features, Some(err))
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let mut device_desc = wgpu::DeviceDescriptor {
+            label: Some("toolkit.device"),
+            required_features,
+            required_limits,
+            experimental_features: config.experimental_features,
+            memory_hints: wgpu::MemoryHints::Performance,
+            ..Default::default()
+        };
+        if let Some(hook) = &config.device_hook {
+            hook(&adapter, &mut device_desc);
+        }
+        let (device, queue) = adapter
+            .request_device(&device_desc)
+            .await
+            .context("request_device")?;
+        Ok(Self {
+            adapter,
+            device,
+            queue,
+            unmet_requirements,
+        })
+    }
+}
+
+/// The texture a headless [`Graphics`] draws its frames into, as `config` describes it.
+fn output_texture(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("headless.output"),
+        size: wgpu::Extent3d {
+            width: config.width,
+            height: config.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: config.format,
+        usage: config.usage,
+        view_formats: &config.view_formats,
+    })
+}
+
 pub struct Graphics {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
-    surface: wgpu::Surface<'static>,
+    /// Where finished frames go.
+    output: Output,
+    /// The size, format and view formats of the output: a surface's settings, or the same
+    /// data for the texture of a headless one.
     surface_config: wgpu::SurfaceConfiguration,
-    window: Arc<Window>,
     pub camera: Camera2D,
     camera_buf: wgpu::Buffer,
     pub(crate) camera_bg: wgpu::BindGroup,
@@ -158,87 +283,139 @@ impl Graphics {
     /// [`DeviceRequirementsError`](crate::DeviceRequirementsError) when the adapter lacks a
     /// limit or feature from `config`.
     pub async fn new(window: Arc<Window>, config: &GraphicsConfig) -> Result<Self> {
+        let size = window.inner_size();
+        let instance = instance(config).await;
+        let surface = instance
+            .create_surface(window.clone())
+            .context("create_surface")?;
+        let gpu = Gpu::request(&instance, Some(&surface), config).await?;
+        let max_side = gpu.device.limits().max_texture_dimension_2d;
+        let (width, height) = fit_surface(size.width.max(1), size.height.max(1), max_side);
+
+        let caps = surface.get_capabilities(&gpu.adapter);
+        let surface_format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(wgpu::TextureFormat::is_srgb)
+            .unwrap_or(caps.formats[0]);
+        let present_mode = if config.vsync {
+            wgpu::PresentMode::AutoVsync
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        };
+        // Add COPY_SRC when the surface supports it so frames can be read back for
+        // screenshots; fall back to render-only otherwise (screenshots become a no-op).
+        let surface_usage = if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
+        } else {
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+        };
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: surface_usage,
+            format: surface_format,
+            width,
+            height,
+            present_mode,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: surface_view_formats(
+                surface_format,
+                gpu.adapter
+                    .get_downlevel_capabilities()
+                    .flags
+                    .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS),
+            ),
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+        surface.configure(&gpu.device, &surface_config);
+        let output = Output::Window { surface, window };
+        Ok(Self::build(gpu, surface_config, output, config))
+    }
+
+    /// Create a device without a window: frames are drawn into a `width` x `height` texture
+    /// ([`Self::output_texture`]) instead of onto a surface. For tests, tools and servers that
+    /// render images. Everything else works as with a window, with that texture in its place:
+    /// [`Self::resize`] changes its size, and [`Self::request_screenshot`] saves it.
+    /// `GraphicsConfig::vsync` has no meaning here.
+    ///
+    /// Fails like [`Self::new`], and when the machine has no adapter at all.
+    ///
+    /// ```no_run
+    /// # async fn demo() -> anyhow::Result<()> {
+    /// use game_toolkit_gfx::{Graphics, GraphicsConfig};
+    ///
+    /// let mut gfx = Graphics::headless(640, 360, &GraphicsConfig::default()).await?;
+    /// let mut frame = gfx.begin_frame()?;
+    /// frame.painter(&mut gfx).rect([16.0, 16.0], [64.0, 64.0], [1.0, 0.0, 0.0, 1.0]);
+    /// gfx.present(frame);
+    /// let image = gfx.output_texture().expect("headless");
+    /// # let _ = image;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn headless(width: u32, height: u32, config: &GraphicsConfig) -> Result<Self> {
+        let instance = instance(config).await;
+        let gpu = Gpu::request(&instance, None, config).await?;
+        Ok(Self::offscreen(gpu, [width, height], config))
+    }
+
+    /// A [`Self::headless`] one on a device that exists already.
+    pub(crate) fn offscreen(gpu: Gpu, size: [u32; 2], config: &GraphicsConfig) -> Self {
+        let max_side = gpu.device.limits().max_texture_dimension_2d;
+        let (width, height) = fit_surface(size[0].max(1), size[1].max(1), max_side);
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        // Not a surface's settings, but the same data: the size, format and views of the
+        // output texture, which is all the rest of the renderer reads from it.
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+            format,
+            width,
+            height,
+            present_mode: wgpu::PresentMode::AutoVsync,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: surface_view_formats(
+                format,
+                gpu.adapter
+                    .get_downlevel_capabilities()
+                    .flags
+                    .contains(wgpu::DownlevelFlags::VIEW_FORMATS),
+            ),
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+        let output = Output::Texture(output_texture(&gpu.device, &surface_config));
+        Self::build(gpu, surface_config, output, config)
+    }
+
+    /// Everything that draws, for frames that go to `output`, which `surface_config` describes.
+    fn build(
+        gpu: Gpu,
+        surface_config: wgpu::SurfaceConfiguration,
+        output: Output,
+        config: &GraphicsConfig,
+    ) -> Self {
         let GraphicsConfig {
-            vsync,
             depth_format,
             msaa_samples,
             hdr,
             reversed_z,
-            power_preference,
-            backends,
             virtual_resolution,
             scale_mode,
             scale_filter,
             border_color,
             ..
         } = *config;
-        let size = window.inner_size();
-        let (width, height) = (size.width.max(1), size.height.max(1));
-
-        let mut idesc = wgpu::InstanceDescriptor::new_without_display_handle();
-        idesc.backends = backends;
-        // A browser may expose `navigator.gpu` yet hand out no adapter (headless Chrome, blocked
-        // GPUs). This probes for a real WebGPU adapter and drops to WebGL2 when there is none;
-        // natively it is a plain `Instance::new`.
-        let instance = wgpu::util::new_instance_with_webgpu_detection(idesc).await;
-        let surface = instance
-            .create_surface(window.clone())
-            .context("create_surface")?;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-                apply_limit_buckets: false,
-            })
-            .await
-            .context("no compatible adapter")?;
-
+        let Gpu {
+            adapter,
+            device,
+            queue,
+            unmet_requirements,
+        } = gpu;
         let info = adapter.get_info();
         let backend = info.backend;
-        log::info!("wgpu adapter: {:?} ({backend:?})", info.name);
-        let adapter_limits = adapter.limits();
-        let adapter_features = config::usable_features(config, adapter.features());
-        let (required_limits, required_features) =
-            config::merged_requirements(config, backend, &adapter_limits, adapter_features, true);
-        let checked = config::check_requirements(
-            &info.name,
-            backend,
-            &adapter_limits,
-            adapter_features,
-            &required_limits,
-            required_features,
-        );
-        let (required_limits, required_features, unmet_requirements) = match checked {
-            Ok(()) => (required_limits, required_features, None),
-            Err(err) if config.continue_without_requirements => {
-                log::warn!("{err}; continuing without the game's required limits and features");
-                let (limits, features) = config::merged_requirements(
-                    config,
-                    backend,
-                    &adapter_limits,
-                    adapter_features,
-                    false,
-                );
-                (limits, features, Some(err))
-            }
-            Err(err) => return Err(err.into()),
-        };
-        let mut device_desc = wgpu::DeviceDescriptor {
-            label: Some("toolkit.device"),
-            required_features,
-            required_limits,
-            experimental_features: config.experimental_features,
-            memory_hints: wgpu::MemoryHints::Performance,
-            ..Default::default()
-        };
-        if let Some(hook) = &config.device_hook {
-            hook(&adapter, &mut device_desc);
-        }
-        let (device, queue) = adapter
-            .request_device(&device_desc)
-            .await
-            .context("request_device")?;
         let device_errors = Arc::<std::sync::Mutex<Vec<String>>>::default();
         // Natively wgpu panics on an uncaptured error, which is loud enough. In the browser it
         // would only reach the console as a WebGPU warning, so log it as an error and hand it
@@ -268,55 +445,16 @@ impl Graphics {
                 }
             }
         });
-        let max_side = device.limits().max_texture_dimension_2d;
-        let (width, height) = fit_surface(width, height, max_side);
         let supports_compute = adapter
             .get_downlevel_capabilities()
             .flags
             .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS);
-
-        let caps = surface.get_capabilities(&adapter);
-        let surface_format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(wgpu::TextureFormat::is_srgb)
-            .unwrap_or(caps.formats[0]);
+        let (width, height) = (surface_config.width, surface_config.height);
         // Always render through an sRGB view, so shaders write linear color and the hardware
         // encodes it, the same on every platform. Surfaces without an sRGB format (WebGPU
         // canvases) still allow the sRGB variant as a view format.
-        let format = surface_format.add_srgb_suffix();
-        let present_mode = if vsync {
-            wgpu::PresentMode::AutoVsync
-        } else {
-            wgpu::PresentMode::AutoNoVsync
-        };
-        // Add COPY_SRC when the surface supports it so frames can be read back for
-        // screenshots; fall back to render-only otherwise (screenshots become a no-op).
-        let capture_copy_src = caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
-        let surface_usage = if capture_copy_src {
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
-        } else {
-            wgpu::TextureUsages::RENDER_ATTACHMENT
-        };
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: surface_usage,
-            format: surface_format,
-            width,
-            height,
-            present_mode,
-            desired_maximum_frame_latency: 2,
-            alpha_mode: caps.alpha_modes[0],
-            view_formats: surface_view_formats(
-                surface_format,
-                adapter
-                    .get_downlevel_capabilities()
-                    .flags
-                    .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS),
-            ),
-            color_space: wgpu::SurfaceColorSpace::Auto,
-        };
-        surface.configure(&device, &surface_config);
+        let format = surface_config.format.add_srgb_suffix();
+        let capture_copy_src = surface_config.usage.contains(wgpu::TextureUsages::COPY_SRC);
 
         // With a virtual resolution everything the painter draws goes into the canvas, so the
         // cameras, text, attachments and vector target are all sized to it.
@@ -510,12 +648,11 @@ impl Graphics {
             None
         };
 
-        Ok(Self {
+        Self {
             device,
             queue,
-            surface,
+            output,
             surface_config,
-            window,
             camera,
             camera_buf,
             camera_bg,
@@ -582,7 +719,7 @@ impl Graphics {
             border_color,
             #[cfg(all(feature = "accesskit", not(target_arch = "wasm32")))]
             accesskit: std::cell::Cell::new(None),
-        })
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -593,7 +730,12 @@ impl Graphics {
         let (width, height) = fit_surface(width, height, max_side);
         self.surface_config.width = width;
         self.surface_config.height = height;
-        self.surface.configure(&self.device, &self.surface_config);
+        match &mut self.output {
+            Output::Window { surface, .. } => surface.configure(&self.device, &self.surface_config),
+            Output::Texture(texture) => {
+                *texture = output_texture(&self.device, &self.surface_config);
+            }
+        }
         // With a virtual resolution the drawing size stays put; only where the canvas lands
         // in the window moves.
         self.sync_canvas();
@@ -872,8 +1014,43 @@ impl Graphics {
         self.canvas.as_ref().map(|c| &c.tex.view)
     }
 
+    /// The window frames are presented to.
+    ///
+    /// # Panics
+    ///
+    /// On a [headless](Self::headless) `Graphics`, which has none; see [`Self::output_texture`].
     pub fn window(&self) -> &Arc<Window> {
-        &self.window
+        match &self.output {
+            Output::Window { window, .. } => window,
+            Output::Texture(_) => panic!("a headless Graphics has no window"),
+        }
+    }
+
+    /// The texture a [headless](Self::headless) `Graphics` draws its frames into: an
+    /// `Rgba8UnormSrgb` one of [`Self::window_size`] pixels that can be copied from and bound.
+    /// It holds the last frame given to [`Self::present`]; a [`Self::resize`] replaces it.
+    /// `None` with a window.
+    pub fn output_texture(&self) -> Option<&wgpu::Texture> {
+        match &self.output {
+            Output::Window { .. } => None,
+            Output::Texture(texture) => Some(texture),
+        }
+    }
+
+    /// The pixels of the frame a [headless](Self::headless) `Graphics` presented last: rows of
+    /// RGBA bytes, top row first, [`Self::window_size`] large, sRGB-encoded as in a PNG. Waits
+    /// for the GPU, so it is for tests and tools. `None` with a window, and when the read
+    /// fails (logged). Not on the web, which cannot wait; copy [`Self::output_texture`] there.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_output(&self) -> Option<Vec<u8>> {
+        let texture = self.output_texture()?;
+        match miniscreenshot_wgpu::capture(&self.device, &self.queue, texture) {
+            Ok(shot) => Some(shot.into_data()),
+            Err(e) => {
+                log::warn!("reading the output failed: {e}");
+                None
+            }
+        }
     }
 
     /// The size the painter draws at, in pixels: the virtual resolution when one is set,
@@ -1358,23 +1535,27 @@ impl Graphics {
             );
         }
 
-        let surface_texture = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            other => anyhow::bail!("surface unavailable: {other:?}"),
+        let surface_texture = match &self.output {
+            Output::Window { surface, .. } => match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(t)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(t),
+                other => anyhow::bail!("surface unavailable: {other:?}"),
+            },
+            Output::Texture(_) => None,
         };
-        let view = surface_texture
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor {
-                format: Some(render_format(&self.surface_config)),
-                ..Default::default()
-            });
-        let overlay_view = surface_texture
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor {
-                format: Some(overlay_format(&self.surface_config)),
-                ..Default::default()
-            });
+        let texture = match (&surface_texture, &self.output) {
+            (Some(surface_texture), _) => &surface_texture.texture,
+            (None, Output::Texture(texture)) => texture,
+            (None, Output::Window { .. }) => unreachable!("a window's frame has its texture"),
+        };
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(render_format(&self.surface_config)),
+            ..Default::default()
+        });
+        let overlay_view = texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(overlay_format(&self.surface_config)),
+            ..Default::default()
+        });
         let encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1385,7 +1566,7 @@ impl Graphics {
             encoder: Some(encoder),
             view,
             overlay_view,
-            surface_texture: Some(surface_texture),
+            surface_texture,
             canvas: self.canvas.as_ref().map(|c| c.tex.view.clone()),
             canvas_size: self.canvas.as_ref().map_or([0, 0], Canvas::size),
             canvas_virtual: self.virtual_resolution.is_some(),
@@ -1414,12 +1595,19 @@ impl Graphics {
         // Capture the just-submitted surface before presenting (the queue runs the read-back
         // copy after the render submit, so it sees the finished frame).
         let shot_path = self.pending_screenshot.take();
-        if let (Some(path), Some(st)) = (&shot_path, frame.surface_texture.as_ref()) {
-            self.save_screenshot(&st.texture, path);
+        let shown = match (&frame.surface_texture, &self.output) {
+            (Some(surface_texture), _) => Some(&surface_texture.texture),
+            (None, Output::Texture(texture)) => Some(texture),
+            (None, Output::Window { .. }) => None,
+        };
+        if let (Some(path), Some(texture)) = (&shot_path, shown) {
+            self.save_screenshot(texture, path);
         }
 
-        if let Some(st) = frame.surface_texture.take() {
-            self.window.pre_present_notify();
+        if let (Some(st), Output::Window { window, .. }) =
+            (frame.surface_texture.take(), &self.output)
+        {
+            window.pre_present_notify();
             self.queue.present(st);
         }
         self.frame_active = false;

@@ -21,6 +21,11 @@ All notable changes to this project are documented here. The format is based on
   `wgpu::Features::TIMESTAMP_QUERY` (`AppConfig::preferred_features`) and returns `false`
   without; nothing waits for the GPU, so not every frame is measured. Passes set up by hand join
   in with `pass_timestamps(label)` on `Graphics`, `CustomPass` and `PostPass`; the egui pass does.
+- `Graphics::headless(width, height, &config)`: a `Graphics` without a window, for tests, tools
+  and servers that render images. Frames take the usual way (`begin_frame`, painters, `present`)
+  into a texture, `Graphics::output_texture`; `resize` and `request_screenshot` work on it, and
+  `Graphics::read_output` returns its pixels (not on the web).
+  `Graphics::window` panics on a headless one.
 - `tools/bench` (`task bench`): draws fixed 2D and 3D scenes and reports the CPU time of their
   draw calls and the GPU time of each pass, with `--save` and `--compare` against an earlier run
   on the same machine.
