@@ -95,7 +95,8 @@ glyphon     = "0.12"
 notify      = "9"
 gilrs       = "0.11"
 # `default_fonts` stopped being a default feature in egui 0.37; without it no text renders.
-egui        = { version = "0.38", features = ["default_fonts"] }
+# The emoji and icon fonts are a feature of their own; without them egui's icons are boxes.
+egui        = { version = "0.38", features = ["default_fonts", "monochrome_emoji_fonts"] }
 egui-wgpu   = "0.38"
 # Defaults off here so members can choose per target: the default `clipboard` feature pulls
 # arboard, which has no web backend (crates/ui turns defaults back on natively).
