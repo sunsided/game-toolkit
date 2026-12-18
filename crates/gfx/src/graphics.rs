@@ -18,7 +18,8 @@ use crate::frame::Frame;
 use crate::hdr::{HDR_FORMAT, Hdr, Tonemap};
 use crate::lights::{DirectionalShadow, Lights, SceneUniform, ShadowViews};
 use crate::material::{
-    Draw, MaterialDesc, MaterialId, MeshBatcher, MeshBinds, PipelineSetup, Registries, ShadowBinds,
+    Draw, InstanceSetId, MaterialDesc, MaterialId, MeshBatcher, MeshBinds, PipelineSetup,
+    Registries, SetDesc, ShadowBinds,
 };
 use crate::mesh::{MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshRegistry, MeshVertex};
 use crate::post::{self, PostChain, PostEffect, PostEffectId, PostStage, SceneCamera, StageRun};
@@ -1490,6 +1491,76 @@ impl Graphics {
             texture: Some(texture),
             instance,
         });
+    }
+
+    /// Keep `instances` of `mesh`, drawn with `material`, on the GPU:
+    /// [`Painter::instances`](crate::Painter::instances) then draws all of them in a frame
+    /// without the cost of queueing, sorting and uploading each, which is what scenery that
+    /// stays where it is wants (a forest, the props of a level). Use
+    /// [`MaterialId::DEFAULT`] for the built-in material.
+    ///
+    /// A set is drawn as a whole or not at all: it is left out where the box around all its
+    /// instances is out of the camera's view or of a shadow area, so split a large world into
+    /// sets by place (a set for each cell of a grid) to have what is out of view skipped. Its
+    /// instances are not sorted: opaque sets draw nearest first as a whole, and those of a
+    /// transparent material after the transparent meshes of the frame, in the order they were
+    /// queued. The box is found when the instances are given; after
+    /// [`Self::update_mesh`] of the mesh, give them again.
+    pub fn create_instance_set(
+        &mut self,
+        mesh: MeshId,
+        material: MaterialId,
+        instances: &[MeshInstance],
+    ) -> InstanceSetId {
+        self.instance_set(mesh, material, None, instances)
+    }
+
+    /// [`Self::create_instance_set`] for a textured material, sampling `texture`.
+    pub fn create_instance_set_textured(
+        &mut self,
+        mesh: MeshId,
+        material: MaterialId,
+        texture: TextureId,
+        instances: &[MeshInstance],
+    ) -> InstanceSetId {
+        self.instance_set(mesh, material, Some(texture), instances)
+    }
+
+    fn instance_set(
+        &mut self,
+        mesh: MeshId,
+        material: MaterialId,
+        texture: Option<TextureId>,
+        instances: &[MeshInstance],
+    ) -> InstanceSetId {
+        let desc = SetDesc {
+            mesh,
+            material,
+            texture,
+        };
+        let gpu = (&self.device, &self.queue);
+        self.mesh_batcher
+            .create_set(gpu, &self.meshes, desc, instances)
+    }
+
+    /// Replace the instances of a set, any number of them. Returns `false` for an unknown
+    /// (or removed) set.
+    pub fn update_instance_set(&mut self, set: InstanceSetId, instances: &[MeshInstance]) -> bool {
+        let gpu = (&self.device, &self.queue);
+        self.mesh_batcher
+            .update_set(gpu, &self.meshes, set, instances)
+    }
+
+    /// Free an instance set and its buffer. Returns `false` for an unknown (or already
+    /// removed) set. Ids are never reused; later draws of a removed set are skipped.
+    pub fn remove_instance_set(&mut self, set: InstanceSetId) -> bool {
+        self.mesh_batcher.remove_set(set)
+    }
+
+    /// Queue an instance set for this frame; see
+    /// [`Painter::instances`](crate::Painter::instances).
+    pub fn draw_instance_set(&mut self, set: InstanceSetId) {
+        self.mesh_batcher.push_set(set);
     }
 
     /// Compile a mesh material from your own WGSL (see [`MaterialDesc`]) for

@@ -2749,3 +2749,152 @@ fn scene_scale_keeps_the_lights_where_they_are() {
         );
     }
 }
+
+/// An instance set draws its instances from its own buffer, among the queued meshes of other
+/// materials and meshes; it can be replaced and removed, and a set out of view costs nothing.
+#[test]
+fn instance_set_draws_its_instances_until_it_is_removed() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [64, 64], &config);
+    gfx.lights = crate::Lights {
+        ambient_intensity: 1.0,
+        directional: None,
+        ..Default::default()
+    };
+    let quad = lit_quad(&mut gfx);
+    let unlit = gfx.create_material(&crate::MaterialDesc::new(
+        "unlit",
+        "@fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> { return in.color; }",
+    ));
+    // The camera is 5 away and sees about 2.9 to each side: quads of 0.5 at -2, 0 and 2.
+    let at = |x: f32, color: [f32; 4]| {
+        let model = crate::transform::mul(
+            &crate::transform::translation([x, 0.0, 0.0]),
+            &crate::transform::scale([0.5, 0.5, 0.5]),
+        );
+        crate::MeshInstance::new(model, color)
+    };
+    let (red, green, blue) = (
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+    );
+    let set = gfx.create_instance_set(quad, unlit, &[at(-2.0, red), at(2.0, blue)]);
+    let away = gfx.create_instance_set(quad, unlit, &[at(40.0, red), at(60.0, red)]);
+
+    let draw = |gfx: &mut crate::Graphics, set: Option<crate::InstanceSetId>| {
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let mut painter = frame.painter(gfx);
+        // A queued mesh of the same material and one of another, around the set.
+        painter.mesh_ex(quad, at(0.0, green), unlit);
+        if let Some(set) = set {
+            painter.instances(set);
+        }
+        painter.instances(away);
+        let top = crate::transform::mul(
+            &crate::transform::translation([0.0, 2.0, 0.0]),
+            &crate::transform::scale([0.5, 0.5, 0.5]),
+        );
+        painter.mesh(quad, top, [1.0; 4]);
+        drop(painter);
+        gfx.present(frame);
+        // Left, middle, right, and above the middle.
+        [[10, 32], [32, 32], [54, 32], [32, 10]].map(|at| presented(gfx, at))
+    };
+    let lit = |pixel: [u8; 4]| pixel[0] > 100 || pixel[1] > 100 || pixel[2] > 100;
+
+    let [left, middle, right, top] = draw(&mut gfx, Some(set));
+    assert_pixel(left, [255, 0, 0, 255]);
+    assert_pixel(middle, [0, 255, 0, 255]);
+    assert_pixel(right, [0, 0, 255, 255]);
+    assert!(lit(top), "the default material's mesh {top:?}");
+
+    // Other instances, and more of them than the buffer held.
+    let more = [at(-2.0, blue), at(2.0, red), at(-1.0, blue), at(1.0, red)];
+    assert!(gfx.update_instance_set(set, &more));
+    let [left, middle, right, _] = draw(&mut gfx, Some(set));
+    assert_pixel(left, [0, 0, 255, 255]);
+    assert_pixel(middle, [0, 255, 0, 255]);
+    assert_pixel(right, [255, 0, 0, 255]);
+
+    // Not queued: not drawn. Removed: skipped.
+    let [left, middle, ..] = draw(&mut gfx, None);
+    assert!(!lit(left), "the set is not drawn {left:?}");
+    assert_pixel(middle, [0, 255, 0, 255]);
+    assert!(gfx.remove_instance_set(set));
+    assert!(!gfx.remove_instance_set(set));
+    assert!(!gfx.update_instance_set(set, &more));
+    let [left, middle, right, top] = draw(&mut gfx, Some(set));
+    assert!(!lit(left) && !lit(right), "{left:?} {right:?}");
+    assert_pixel(middle, [0, 255, 0, 255]);
+    assert!(lit(top));
+}
+
+/// The instances of a set cast shadows like queued ones.
+#[test]
+fn instance_set_casts_shadows() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [64, 64], &config);
+    gfx.lights = crate::Lights {
+        ambient_intensity: 0.0,
+        // Straight onto the wall.
+        directional: Some(crate::DirectionalLight {
+            direction: [0.0, 0.0, 1.0],
+            color: Color::WHITE,
+            intensity: 1.0,
+            shadow: Some(crate::DirectionalShadow {
+                center: [0.0; 3],
+                radius: 6.0,
+            }),
+        }),
+        ..Default::default()
+    };
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    let vertices = corners.map(|[x, y]| crate::MeshVertex::new([x, y, 0.0], [0.0, 0.0, 1.0]));
+    let quad = gfx.create_mesh(&vertices, &[0_u16, 1, 2, 0, 2, 3]);
+    let wall = crate::transform::scale([4.0, 4.0, 1.0]);
+    // A quad before the left half of the wall, as bright as the wall itself.
+    let caster = crate::transform::translation([-1.0, 0.0, 1.0]);
+    let set = gfx.create_instance_set(
+        quad,
+        crate::MaterialId::DEFAULT,
+        &[crate::MeshInstance::new(caster, [1.0; 4])],
+    );
+    // Seen from the right, so the shadow shows beside its caster.
+    (gfx.camera3d.eye, gfx.camera3d.target) = ([3.0, 0.0, 6.0], [0.0; 3]);
+
+    let draw = |gfx: &mut crate::Graphics, with_set: bool| {
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let mut painter = frame.painter(gfx);
+        painter.mesh(quad, wall, [1.0; 4]);
+        if with_set {
+            painter.instances(set);
+        }
+        drop(painter);
+        gfx.present(frame);
+        let pixels = gfx.read_output().expect("a headless Graphics");
+        let (pixels, _) = pixels.as_chunks::<4>();
+        pixels.iter().filter(|p| p[0] > 128).count()
+    };
+    let alone = draw(&mut gfx, false);
+    let shaded = draw(&mut gfx, true);
+    // The caster is lit like the wall it covers, so what goes dark is its shadow: the part
+    // that shows beside it, about 1.6 of the wall's 64 square units.
+    assert!(alone > 1500, "the wall is lit: {alone} pixels");
+    assert!(
+        alone > shaded + 50 && alone < shaded + 200,
+        "{alone} lit pixels without the set, {shaded} with it"
+    );
+}

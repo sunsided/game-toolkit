@@ -173,6 +173,26 @@ impl Bounds {
         }
     }
 
+    /// The box in the world around this one placed with each of `models`; `None` without any.
+    pub fn around<'a>(&self, models: impl Iterator<Item = &'a Mat4>) -> Option<Self> {
+        let mut ends: Option<[[f32; 2]; 3]> = None;
+        for model in models {
+            let placed = [0, 1, 2].map(|axis| {
+                let column = |c: usize| model[c][axis];
+                let center = (0..3).map(|c| column(c) * self.center[c]).sum::<f32>() + column(3);
+                let half = (0..3).map(|c| column(c).abs() * self.half[c]).sum::<f32>();
+                [center - half, center + half]
+            });
+            ends = Some(ends.map_or(placed, |ends| {
+                [0, 1, 2].map(|a| [ends[a][0].min(placed[a][0]), ends[a][1].max(placed[a][1])])
+            }));
+        }
+        ends.map(|ends| Self {
+            center: ends.map(|[low, high]| (low + high) * 0.5),
+            half: ends.map(|[low, high]| (high - low) * 0.5),
+        })
+    }
+
     /// The squared distance from `eye` to the box around this one placed with `model`; 0 inside
     /// it.
     pub fn distance_squared(&self, model: &Mat4, eye: [f32; 3]) -> f32 {
@@ -276,5 +296,28 @@ impl MeshRegistry {
         }
         mesh.bounds = Bounds::of(vertices);
         queue.write_buffer(&mesh.vertex_buf, 0, bytemuck::cast_slice(vertices));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transform::{mul, scale, translation};
+
+    #[test]
+    fn the_box_around_placed_boxes_holds_each_of_them() {
+        let unit = Bounds {
+            center: [0.0, 0.5, 0.0],
+            half: [0.5; 3],
+        };
+        assert_eq!(unit.around(std::iter::empty()), None);
+        let models = [
+            translation([-4.0, 0.0, 0.0]),
+            mul(&translation([6.0, 0.0, 2.0]), &scale([2.0, 4.0, 2.0])),
+        ];
+        let around = unit.around(models.iter()).expect("two boxes");
+        // From -4.5 to 7 across, 0 to 4 up, -0.5 to 3 along.
+        assert_eq!(around.center, [1.25, 2.0, 1.25]);
+        assert_eq!(around.half, [5.75, 2.0, 1.75]);
     }
 }

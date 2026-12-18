@@ -4,7 +4,7 @@ use crate::custom::CustomPass;
 use crate::draw::{RectDraw, SpriteDraw, TextDraw};
 use crate::frame::Frame;
 use crate::graphics::Graphics;
-use crate::material::MaterialId;
+use crate::material::{InstanceSetId, MaterialId};
 use crate::mesh::{MeshId, MeshInstance};
 use crate::primitives::CircleInstance;
 use crate::shapes::{Colors, ShapeKey, Uvs, quad_uvq};
@@ -621,6 +621,13 @@ impl<'a> Painter<'a> {
     ) {
         self.gfx
             .draw_mesh_textured(mesh, instance, material, texture);
+    }
+
+    /// Draw the instances of `set`
+    /// ([`Graphics::create_instance_set`](crate::Graphics::create_instance_set)), which are
+    /// on the GPU already: the frame pays for the set, not for each instance.
+    pub fn instances(&mut self, set: InstanceSetId) {
+        self.gfx.draw_instance_set(set);
     }
 
     /// Record your own GPU work at `layer`: the closure runs while the painter flushes, after

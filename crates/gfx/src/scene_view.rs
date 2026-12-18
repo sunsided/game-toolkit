@@ -4,7 +4,7 @@ use crate::camera3d::Camera3D;
 use crate::color::Color;
 use crate::frame::Frame;
 use crate::graphics::Graphics;
-use crate::material::MaterialId;
+use crate::material::{InstanceSetId, MaterialId};
 use crate::mesh::{MeshId, MeshInstance};
 use crate::target::Targets;
 use crate::texture::TextureId;
@@ -99,6 +99,13 @@ impl<'a> ScenePainter<'a> {
     /// Like [`Painter::mesh_ex`](crate::Painter::mesh_ex), into the view.
     pub fn mesh_ex(&mut self, mesh: MeshId, instance: MeshInstance, material: MaterialId) {
         self.gfx.draw_mesh_with(mesh, instance, material);
+    }
+
+    /// Like [`Painter::instances`](crate::Painter::instances), into the view: the set is left
+    /// out where this view's camera cannot see it. One that samples the view's own texture is
+    /// skipped.
+    pub fn instances(&mut self, set: InstanceSetId) {
+        self.gfx.draw_instance_set(set);
     }
 
     /// Like [`Painter::mesh_textured`](crate::Painter::mesh_textured), into the view. A draw

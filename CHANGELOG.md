@@ -33,6 +33,13 @@ All notable changes to this project are documented here. The format is based on
   or sprite shows. `resize_scene_view`, `scene_view_size` and `remove_scene_view` manage it. A
   view uses the frame's lights and shadow maps, casts no shadows, and takes no custom passes
   yet.
+- Instance sets: `Graphics::create_instance_set(mesh, material, &instances)` (and
+  `_textured`) keeps mesh instances on the GPU, and `Painter::instances(set)` /
+  `ScenePainter::instances(set)` draws them all without queueing, sorting and uploading each
+  every frame, for scenery that stays where it is. A set is drawn or left out as a whole, by the
+  box around its instances, in the camera's view and in each shadow area; `update_instance_set`
+  replaces its instances and `remove_instance_set` frees it. In the benchmark, 10 000 cubes in
+  100 sets take 0.05 ms of CPU time a frame instead of 1.5 ms (`3d/retained`).
 - `Graphics::set_scene_scale(scale)`: draw the HDR scene at a fraction of the painter's size and
   let the tonemap stretch it, with 2D content at full size on top. Meshes, scene passes and
   scene effects then run on fewer pixels: at 0.75 the benchmark's mesh pass takes 19 to 27 % less

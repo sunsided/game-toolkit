@@ -4,6 +4,7 @@
 //! material, transparent ones sorted back to front after them, and the casters into the shadow
 //! maps.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::casters::{self, ShadowArea};
@@ -39,6 +40,11 @@ impl MaterialId {
     /// The built-in material: vertex and instance tint, lit by the scene lights and fogged.
     pub const DEFAULT: Self = Self(0);
 }
+
+/// Mesh instances kept on the GPU between frames, from
+/// [`crate::Graphics::create_instance_set`], for [`crate::Painter::instances`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct InstanceSetId(pub(crate) u32);
 
 /// How a material's output combines with what is behind it.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -373,10 +379,45 @@ fn order_solid(
 }
 
 /// Instances next to each other in the instance buffer that share a [`Draw::key`].
+#[derive(Clone)]
 struct Run {
     key: (MaterialId, Option<u32>, MeshId),
     texture: Option<TextureId>,
     instances: Range<u32>,
+    /// Set if the instances are those of an instance set, in its buffer.
+    set: Option<SetRun>,
+}
+
+/// What draws the instance set of a [`Run`]: the set is drawn as a whole or not at all.
+#[derive(Copy, Clone)]
+struct SetRun {
+    id: InstanceSetId,
+    /// The shadow areas of the directional light that draw it: a bit for each.
+    areas: u8,
+    /// Whether the camera may see any of it.
+    in_view: bool,
+}
+
+/// Instances in a buffer of their own, which stays as it is from frame to frame.
+struct InstanceSet {
+    buffer: wgpu::Buffer,
+    /// How many instances `buffer` has room for.
+    capacity: usize,
+    count: u32,
+    material: MaterialId,
+    mesh: MeshId,
+    texture: Option<TextureId>,
+    /// The box in the world around all of them, as their mesh was when they were set. `None`
+    /// without instances or without the mesh: the set is then never sorted out.
+    bounds: Option<Bounds>,
+}
+
+/// What an instance set draws with.
+#[derive(Copy, Clone)]
+pub(crate) struct SetDesc {
+    pub mesh: MeshId,
+    pub material: MaterialId,
+    pub texture: Option<TextureId>,
 }
 
 /// Append the instances of `draws` to `flat`, and return the runs they form there.
@@ -394,6 +435,7 @@ fn collect_runs<'a>(
                 key: draw.key(),
                 texture: draw.texture,
                 instances: at..at + 1,
+                set: None,
             }),
         }
     }
@@ -405,6 +447,12 @@ fn collect_runs<'a>(
 fn runs_of_area(runs: &[Run], areas: &[u8], bit: u8, flat: &mut Vec<MeshInstance>) -> Vec<Run> {
     let mut picked = Vec::new();
     for run in runs {
+        if let Some(set) = run.set {
+            if set.areas & bit != 0 {
+                picked.push(run.clone());
+            }
+            continue;
+        }
         let start = flat.len() as u32;
         for i in run.instances.clone().map(|i| i as usize) {
             if areas[i] & bit != 0 {
@@ -413,7 +461,10 @@ fn runs_of_area(runs: &[Run], areas: &[u8], bit: u8, flat: &mut Vec<MeshInstance
         }
         let instances = start..flat.len() as u32;
         if !instances.is_empty() {
-            picked.push(Run { instances, ..*run });
+            picked.push(Run {
+                instances,
+                ..run.clone()
+            });
         }
     }
     picked
@@ -422,7 +473,7 @@ fn runs_of_area(runs: &[Run], areas: &[u8], bit: u8, flat: &mut Vec<MeshInstance
 /// The `runs` that `view` may see any of, each with the instances it may see: the run as it
 /// is if that is all of them, else those appended to `flat` once more. `reach` gives the box
 /// around a run's mesh and how far its material's vertex stage moves a vertex; a run without
-/// them is kept whole.
+/// them is kept whole. An instance set is in view as a whole or not at all.
 fn runs_in_view(
     runs: &[Run],
     reach: impl Fn(MaterialId, MeshId) -> Option<(Bounds, f32)>,
@@ -431,12 +482,15 @@ fn runs_in_view(
 ) -> Vec<Run> {
     let mut picked = Vec::with_capacity(runs.len());
     for run in runs {
+        if let Some(set) = run.set {
+            if set.in_view {
+                picked.push(run.clone());
+            }
+            continue;
+        }
         let (material, _, mesh) = run.key;
         let Some((bounds, reach)) = reach(material, mesh) else {
-            picked.push(Run {
-                instances: run.instances.clone(),
-                ..*run
-            });
+            picked.push(run.clone());
             continue;
         };
         let range = run.instances.start as usize..run.instances.end as usize;
@@ -457,10 +511,23 @@ fn runs_in_view(
             }
         };
         if !instances.is_empty() {
-            picked.push(Run { instances, ..*run });
+            picked.push(Run {
+                instances,
+                ..run.clone()
+            });
         }
     }
     picked
+}
+
+/// A buffer with room for `capacity` instances of an instance set.
+fn set_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("mesh.instance_set"),
+        size: (capacity * size_of::<MeshInstance>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 /// The meshes and textures queued draws name.
@@ -492,6 +559,12 @@ pub(crate) struct MeshBatcher {
     view_runs: Vec<Run>,
     /// Whether the colour passes test depth, so that the order of opaque instances is free.
     depth_tested: bool,
+    /// Instances that stay on the GPU, by the number of their [`InstanceSetId`].
+    sets: HashMap<u32, InstanceSet>,
+    /// The number of the next set; never reused.
+    next_set: u32,
+    /// The sets to draw in this flush, in the order they were queued.
+    set_draws: Vec<InstanceSetId>,
 }
 
 impl MeshBatcher {
@@ -516,6 +589,9 @@ impl MeshBatcher {
             area_runs: Vec::new(),
             view_runs: Vec::new(),
             depth_tested: setup.depth_format.is_some(),
+            sets: HashMap::new(),
+            next_set: 0,
+            set_draws: Vec::new(),
         }
     }
 
@@ -541,6 +617,121 @@ impl MeshBatcher {
         };
         queue.push(draw);
         self.uploaded = false;
+    }
+
+    /// Put `instances` into a buffer of their own that stays until [`Self::remove_set`].
+    pub fn create_set(
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        meshes: &MeshRegistry,
+        desc: SetDesc,
+        instances: &[MeshInstance],
+    ) -> InstanceSetId {
+        let SetDesc {
+            mesh,
+            material,
+            texture,
+        } = desc;
+        if self.materials.get(material.0 as usize).is_none() {
+            log::warn!("instance set: unknown {material:?}; it will not be drawn");
+        }
+        let id = InstanceSetId(self.next_set);
+        self.next_set += 1;
+        let capacity = instances.len().max(1);
+        let set = InstanceSet {
+            buffer: set_buffer(device, capacity),
+            capacity,
+            count: 0,
+            material,
+            mesh,
+            texture,
+            bounds: None,
+        };
+        self.sets.insert(id.0, set);
+        self.update_set((device, queue), meshes, id, instances);
+        id
+    }
+
+    /// Replace the instances of `id`. Returns `false` for an unknown set.
+    pub fn update_set(
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        meshes: &MeshRegistry,
+        id: InstanceSetId,
+        instances: &[MeshInstance],
+    ) -> bool {
+        let Some(set) = self.sets.get_mut(&id.0) else {
+            log::warn!("update_instance_set: unknown {id:?}");
+            return false;
+        };
+        if instances.len() > set.capacity {
+            set.capacity = instances.len();
+            set.buffer = set_buffer(device, set.capacity);
+        }
+        queue.write_buffer(&set.buffer, 0, bytemuck::cast_slice(instances));
+        set.count = instances.len() as u32;
+        let mesh = meshes.map.get(&set.mesh);
+        if mesh.is_none() {
+            log::warn!("instance set: unknown {:?}", set.mesh);
+        }
+        set.bounds = mesh.and_then(|m| m.bounds.around(instances.iter().map(|i| &i.model)));
+        self.uploaded = false;
+        true
+    }
+
+    /// Free the instances of `id`. Returns `false` for an unknown set.
+    pub fn remove_set(&mut self, id: InstanceSetId) -> bool {
+        self.uploaded = false;
+        self.sets.remove(&id.0).is_some()
+    }
+
+    /// Draw the instances of `id` in this flush.
+    pub fn push_set(&mut self, id: InstanceSetId) {
+        self.set_draws.push(id);
+        self.uploaded = false;
+    }
+
+    /// The runs of the queued instance sets whose material blends like `transparent` says,
+    /// in the order they were queued, as the camera at `eye` with `view` and the shadow
+    /// `areas` have to draw them. Each comes with how near it is, see `upload`.
+    fn set_runs(
+        &self,
+        transparent: bool,
+        (eye, view): ([f32; 3], &Frustum),
+        areas: &[ShadowArea],
+    ) -> Vec<(Run, u32)> {
+        let whole = crate::transform::identity();
+        let run = |id: &InstanceSetId| {
+            let set = self.sets.get(&id.0).filter(|set| set.count > 0)?;
+            let material = self.materials.get(set.material.0 as usize)?;
+            if (material.blend == MaterialBlend::Transparent) != transparent {
+                return None;
+            }
+            // The box around the set stands for all its instances, where it is known and the
+            // vertex stage moves them by a known distance; else the set is drawn everywhere.
+            let bounds = set.bounds.zip(material.vertex_reach);
+            let areas = match (material.shadow.is_some(), bounds) {
+                (false, _) => 0,
+                (true, Some((bounds, reach))) => {
+                    casters::areas_to_draw(areas, &whole, &bounds, reach)
+                }
+                (true, None) => u8::MAX,
+            };
+            let near = set.bounds.filter(|_| self.depth_tested);
+            let near = near.map_or(0, |b| b.distance_squared(&whole, eye).to_bits());
+            let run = Run {
+                key: (set.material, set.texture.map(|t| t.0), set.mesh),
+                texture: set.texture,
+                instances: 0..set.count,
+                set: Some(SetRun {
+                    id: *id,
+                    areas,
+                    in_view: bounds.is_none_or(|(b, reach)| view.sees(&whole, &b, reach)),
+                }),
+            };
+            Some((run, near))
+        };
+        self.set_draws.iter().filter_map(run).collect()
     }
 
     /// Sort the queued instances and upload them, once per flush: the shadow passes and the
@@ -582,17 +773,24 @@ impl MeshBatcher {
         self.transparent
             .sort_by(|a, b| distance(&b.instance).total_cmp(&distance(&a.instance)));
         self.flat.clear();
-        self.runs = collect_runs(self.solid.iter(), &mut self.flat);
-        let flat = &self.flat;
-        self.runs.sort_by_cached_key(|run| {
-            let (material, _, mesh) = run.key;
-            (
-                material,
-                nearness(mesh, &flat[run.instances.start as usize]),
-            )
-        });
+        let view = Frustum::new(view_proj);
+        let flat = &mut self.flat;
+        let batched = collect_runs(self.solid.iter(), flat)
+            .into_iter()
+            .map(|run| {
+                let near = nearness(run.key.2, &flat[run.instances.start as usize]);
+                (run, near)
+            });
+        let mut solid: Vec<_> = batched.collect();
+        solid.extend(self.set_runs(false, (eye, &view), areas));
+        solid.sort_by_key(|(run, near)| (run.key.0, *near));
+        self.runs = solid.into_iter().map(|(run, _)| run).collect();
         let transparent = collect_runs(self.transparent.iter(), &mut self.flat);
         self.runs.extend(transparent);
+        // Sets are not sorted with the instances behind them: they draw after those, in the
+        // order they were queued.
+        let sets = self.set_runs(true, (eye, &view), areas);
+        self.runs.extend(sets.into_iter().map(|(run, _)| run));
         let needed = self.areas_to_draw(meshes, areas);
         self.area_runs = (0..areas.len())
             .map(|i| {
@@ -610,7 +808,6 @@ impl MeshBatcher {
             let reach = materials[material.0 as usize].vertex_reach?;
             Some((meshes.map.get(&mesh)?.bounds, reach))
         };
-        let view = Frustum::new(view_proj);
         self.view_runs = runs_in_view(&self.runs, reach, &view, &mut self.flat);
         log::trace!(
             "in view: {} of {} runs, {} instances copied",
@@ -638,7 +835,8 @@ impl MeshBatcher {
         }
         // One entry for each instance in `flat`, which the runs do not follow in order.
         let mut needed = vec![0; self.flat.len()];
-        for run in &self.runs {
+        // The instances of a set are not in `flat`: its run says which areas draw it.
+        for run in self.runs.iter().filter(|run| run.set.is_none()) {
             let (material, _, id) = run.key;
             let material = &self.materials[material.0 as usize];
             let mesh = meshes.map.get(&id).filter(|_| material.shadow.is_some());
@@ -664,6 +862,8 @@ impl MeshBatcher {
         stage: Stage,
     ) {
         pass.set_vertex_buffer(1, self.instance_vb.slice(..));
+        // The set whose buffer holds the instances; `None` for the batcher's own.
+        let mut bound_set = None;
         let mut bound = None;
         let mut bound_texture = None;
         for run in runs {
@@ -687,6 +887,18 @@ impl MeshBatcher {
             let Some(mesh) = registries.meshes.map.get(&id) else {
                 continue;
             };
+            let set = run.set.map(|set| set.id);
+            if set != bound_set {
+                let instances = match set {
+                    Some(id) => match self.sets.get(&id.0) {
+                        Some(set) => &set.buffer,
+                        None => continue,
+                    },
+                    None => &self.instance_vb,
+                };
+                pass.set_vertex_buffer(1, instances.slice(..));
+                bound_set = set;
+            }
             pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
             pass.set_index_buffer(mesh.index_buf.slice(..), mesh.index_format);
             pass.draw_indexed(0..mesh.index_count, 0, run.instances.clone());
@@ -759,22 +971,28 @@ impl MeshBatcher {
 
     /// Take the queued draws that sample `texture` out of the queue. Returns how many.
     pub fn remove_draws_of(&mut self, texture: TextureId) -> usize {
-        let before = self.solid.len() + self.transparent.len();
+        let before = self.solid.len() + self.transparent.len() + self.set_draws.len();
         self.solid.retain(|d| d.texture != Some(texture));
         self.transparent.retain(|d| d.texture != Some(texture));
+        let sets = &self.sets;
+        self.set_draws.retain(|id| {
+            sets.get(&id.0)
+                .is_none_or(|set| set.texture != Some(texture))
+        });
         self.uploaded = false;
-        before - self.solid.len() - self.transparent.len()
+        before - self.solid.len() - self.transparent.len() - self.set_draws.len()
     }
 
     pub fn clear(&mut self) {
         self.solid.clear();
         self.transparent.clear();
+        self.set_draws.clear();
         self.uploaded = false;
     }
 
     /// No instances queued since the last [`Self::clear`].
     pub fn is_empty(&self) -> bool {
-        self.solid.is_empty() && self.transparent.is_empty()
+        self.solid.is_empty() && self.transparent.is_empty() && self.set_draws.is_empty()
     }
 }
 
