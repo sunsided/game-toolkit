@@ -68,6 +68,52 @@ pub struct PointLight {
     /// Cast shadows from meshes (a depth cube map around the light); `None` for none. Only
     /// the first [`MAX_POINT_SHADOWS`] lights with one get it.
     pub shadow: Option<PointShadow>,
+    /// Shine only into a cone, as a spot light, a torch or a headlight does; `None` shines
+    /// in all directions.
+    pub cone: Option<SpotCone>,
+}
+
+/// A white light at the origin that reaches 10 units, without shadows, in all directions:
+/// for `PointLight { position, ..Default::default() }`.
+impl Default for PointLight {
+    fn default() -> Self {
+        Self {
+            position: [0.0; 3],
+            color: Color::WHITE,
+            intensity: 1.0,
+            range: 10.0,
+            shadow: None,
+            cone: None,
+        }
+    }
+}
+
+/// The cone a [`PointLight`] shines into, which makes it a spot light.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct SpotCone {
+    /// Where the light points, from its position; of any length.
+    pub direction: [f32; 3],
+    /// Angle from [`Self::direction`], in radians, up to which the light has its full
+    /// strength.
+    pub inner: f32,
+    /// Angle from [`Self::direction`], in radians, from which on there is no light; between
+    /// the two it fades. A wide torch has about 0.3 and 0.5.
+    pub outer: f32,
+}
+
+/// The cone of `light` as `scene.wgsl` reads it: the unit direction it shines in with the
+/// cosine of its outer angle, and one over the span of cosines across which it fades. For a
+/// light without one, values that leave no place outside.
+pub(crate) fn cone(light: &PointLight) -> ([f32; 4], f32) {
+    let Some(cone) = light.cone else {
+        return ([0.0, 0.0, 0.0, -1.0], 1.0);
+    };
+    let [x, y, z] = cone.direction;
+    let len = (x * x + y * y + z * z).sqrt().max(1e-6);
+    let outer = cone.outer.clamp(0.0, std::f32::consts::PI);
+    let inner = cone.inner.clamp(0.0, outer);
+    let fade = 1.0 / (inner.cos() - outer.cos()).max(1e-4);
+    ([x / len, y / len, z / len, outer.cos()], fade)
 }
 
 /// Shadows of a [`PointLight`].
@@ -152,8 +198,11 @@ struct PointGpu {
     pos_range: [f32; 4],
     /// rgb: linear colour times intensity.
     color: [f32; 4],
-    /// x: shadow cube (0 to 3) or -1 for none; y: near; z: far (the range).
+    /// x: shadow cube (0 to 3) or -1 for none; y: near; z: far (the range); w: one over the
+    /// span of cosines across which the cone fades.
     shadow: [f32; 4],
+    /// xyz: unit direction of the cone; w: cosine of its outer angle. See [`cone`].
+    cone: [f32; 4],
 }
 
 /// The `Scene` uniform of `scene.wgsl`, field for field.
@@ -388,12 +437,14 @@ impl SceneUniform {
             let [x, y, z] = p.position;
             gpu.pos_range = [x, y, z, p.range.max(1e-4)];
             gpu.color = linear(p.color, p.intensity);
-            gpu.shadow = [-1.0, 0.0, 0.0, 0.0];
+            let fade;
+            (gpu.cone, fade) = cone(p);
+            gpu.shadow = [-1.0, 0.0, 0.0, fade];
             if let Some(s) = p.shadow
                 && cube < MAX_POINT_SHADOWS
             {
                 let (near, far) = cube_planes(p, s);
-                gpu.shadow = [cube as f32, near, far, 0.0];
+                gpu.shadow = [cube as f32, near, far, fade];
                 cube += 1;
             }
         }
@@ -483,13 +534,32 @@ mod tests {
 
     #[test]
     fn uniform_matches_the_wgsl_struct_size() {
-        // 7 vec4s, a mat4, a vec4, 8 point lights of 3 vec4s, then a mat4 per outer area and a
+        // 7 vec4s, a mat4, a vec4, 8 point lights of 4 vec4s, then a mat4 per outer area and a
         // vec4, and the same for the clusters: std140-compatible without padding.
         let outer = 4 * MAX_DIRECTIONAL_SHADOWS + 2;
         assert_eq!(
             size_of::<SceneUniform>(),
-            (12 + 3 * MAX_POINT_LIGHTS + outer) * 16
+            (12 + 4 * MAX_POINT_LIGHTS + outer) * 16
         );
+    }
+
+    #[test]
+    fn a_cone_is_packed_as_its_direction_and_cosines() {
+        let all_around = PointLight::default();
+        // Nowhere is the cosine to the direction below -1: nothing is outside.
+        assert_eq!(cone(&all_around), ([0.0, 0.0, 0.0, -1.0], 1.0));
+        let spot = PointLight {
+            cone: Some(SpotCone {
+                direction: [0.0, -2.0, 0.0],
+                inner: 0.0,
+                outer: std::f32::consts::FRAC_PI_3,
+            }),
+            ..all_around
+        };
+        let (packed, fade) = cone(&spot);
+        assert_eq!(packed[..3], [0.0, -1.0, 0.0]);
+        // From the cosine 0.5 at the edge to 1 on the axis.
+        assert!((packed[3] - 0.5).abs() < 1e-6 && (fade - 2.0).abs() < 1e-5);
     }
 
     #[test]
@@ -511,6 +581,7 @@ mod tests {
             intensity: 1.0,
             range: 5.0,
             shadow: Some(PointShadow::default()),
+            cone: None,
         };
         let lights = Lights {
             points: vec![light; MAX_POINT_LIGHTS + 3],

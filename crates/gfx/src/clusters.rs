@@ -230,7 +230,8 @@ fn write<T: bytemuck::Pod>(
 
 /// The lights in clusters, as `scene.wgsl` reads them.
 pub(crate) struct Clusters {
-    /// Two texels per light: where it is and its range, then its linear colour.
+    /// Three texels per light: where it is and its range, its linear colour (with the fade
+    /// of its cone in a, 0 without one), and its cone.
     lights: wgpu::Texture,
     /// What [`sort`] makes.
     lists: wgpu::Texture,
@@ -289,7 +290,10 @@ impl Clusters {
             .iter()
             .flat_map(|p| {
                 let [x, y, z] = p.position;
-                [[x, y, z, p.range.max(1e-4)], linear(p.color, p.intensity)]
+                let (cone, fade) = crate::lights::cone(p);
+                let [r, g, b, _] = linear(p.color, p.intensity);
+                let fade = if p.cone.is_some() { fade } else { 0.0 };
+                [[x, y, z, p.range.max(1e-4)], [r, g, b, fade], cone]
             })
             .collect();
         let mut lists = sort(&self.view, points, MAX_ROWS * ROW);
@@ -317,6 +321,7 @@ mod tests {
             intensity: 1.0,
             range,
             shadow: None,
+            cone: None,
         };
         (-20..20)
             .flat_map(|i| {
@@ -396,6 +401,7 @@ mod tests {
             intensity: 1.0,
             range: 5.0,
             shadow: None,
+            cone: None,
         };
         assert_eq!(ClusterView::new(&camera, &[behind]).params[2], 0.0);
         assert_eq!(ClusterView::new(&camera, &[]).params[2], 0.0);

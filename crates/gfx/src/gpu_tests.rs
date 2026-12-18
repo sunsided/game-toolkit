@@ -1119,6 +1119,7 @@ fn fog_and_point_lights_reach_the_mesh() {
             intensity: 1.0,
             range: 100.0,
             shadow: None,
+            cone: None,
         }],
         ..dark
     };
@@ -1759,8 +1760,9 @@ fn lights_in_clusters_shine_like_the_first_ones() {
         intensity: 1.5,
         range,
         shadow: None,
+        cone: None,
     };
-    let lamps = vec![
+    let lamps = [
         lamp(-0.8, 0.6, 3.0, Color::WHITE),
         lamp(0.7, -0.4, 1.2, Color::rgb(1.0, 0.2, 0.1)),
         lamp(1.9, 1.9, 2.5, Color::rgb(0.1, 0.9, 0.3)),
@@ -1776,12 +1778,13 @@ fn lights_in_clusters_shine_like_the_first_ones() {
         tint: [1.0; 4],
         material: None,
     }];
-    let draw = |before: usize| {
+    let draw = |before: usize, cone: Option<crate::SpotCone>| {
         let points = vec![dark; before];
+        let lamps = lamps.iter().map(|lamp| PointLight { cone, ..*lamp });
         let lights = Lights {
             ambient_intensity: 0.02,
             directional: None,
-            points: points.into_iter().chain(lamps.clone()).collect(),
+            points: points.into_iter().chain(lamps).collect(),
             fog: None,
             ..Lights::default()
         };
@@ -1789,11 +1792,35 @@ fn lights_in_clusters_shine_like_the_first_ones() {
         draw_quads_with(&device, &queue, (&lights, &[]), eye, &wall, Some(false))
     };
 
-    let [first, clustered] = [draw(0), draw(MAX_POINT_LIGHTS)];
+    let [first, clustered] = [draw(0, None), draw(MAX_POINT_LIGHTS, None)];
     assert!(first.iter().any(|c| (60..250).contains(c)), "{first:?}");
     for (a, b) in first.iter().zip(&clustered) {
         assert!(a.abs_diff(*b) <= 1, "{first:?}\n{clustered:?}");
     }
+
+    // As spot lights slanted at the wall they light less of it, and the same from the clusters.
+    let cone = Some(crate::SpotCone {
+        direction: [0.4, 0.0, -1.0],
+        inner: 0.3,
+        outer: 0.6,
+    });
+    let [spots, clustered] = [draw(0, cone), draw(MAX_POINT_LIGHTS, cone)];
+    for (a, b) in spots.iter().zip(&clustered) {
+        assert!(a.abs_diff(*b) <= 1, "{spots:?}\n{clustered:?}");
+    }
+    let lit = |pixels: &[u8]| pixels.iter().filter(|c| (60..250).contains(*c)).count();
+    assert!(
+        lit(&spots) > 0 && lit(&spots) * 2 < lit(&first),
+        "{} values lit by the spots, {} all around",
+        lit(&spots),
+        lit(&first)
+    );
+    // Turned away from the wall they light nothing: only the ambient light is left.
+    let away = cone.map(|c| crate::SpotCone {
+        direction: [0.0, 0.0, 1.0],
+        ..c
+    });
+    assert_eq!(lit(&draw(0, away)), 0);
 }
 
 /// `scene_lit` adds the highlight of a light where the surface mirrors it to the eye, and none
@@ -1876,6 +1903,7 @@ fn point_light_casts_mesh_shadows() {
             intensity: 4.0,
             range: 10.0,
             shadow,
+            cone: None,
         }],
         ..Lights::default()
     };
@@ -3178,6 +3206,7 @@ fn scene_scale_keeps_the_lights_where_they_are() {
                 intensity: 2.0,
                 range: 1.2,
                 shadow: (i == 7).then(crate::PointShadow::default),
+                cone: None,
             })
             .collect(),
         ..Default::default()

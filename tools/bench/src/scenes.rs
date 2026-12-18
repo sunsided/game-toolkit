@@ -240,6 +240,7 @@ impl World {
                         intensity: 6.0,
                         range: 8.0,
                         shadow: (i < 2).then(PointShadow::default),
+                        cone: None,
                     })
                     .collect();
             }

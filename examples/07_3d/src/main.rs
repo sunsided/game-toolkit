@@ -86,6 +86,7 @@ impl Game for Cubes {
                         intensity: 6.0,
                         range: 8.0,
                         shadow: Some(PointShadow::default()),
+                        cone: None,
                     }],
                     fog: Some(Fog {
                         color: Color::hex(0x0a0d14),
