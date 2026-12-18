@@ -193,6 +193,15 @@ impl Bounds {
         })
     }
 
+    /// The squared distance from `eye` to the middle of this box placed with `model`.
+    pub fn center_distance_squared(&self, model: &Mat4, eye: [f32; 3]) -> f32 {
+        let along = |axis: usize| {
+            let column = |c: usize| model[c][axis];
+            (0..3).map(|c| column(c) * self.center[c]).sum::<f32>() + column(3) - eye[axis]
+        };
+        along(0).powi(2) + along(1).powi(2) + along(2).powi(2)
+    }
+
     /// The squared distance from `eye` to the box around this one placed with `model`; 0 inside
     /// it.
     pub fn distance_squared(&self, model: &Mat4, eye: [f32; 3]) -> f32 {
@@ -303,6 +312,20 @@ impl MeshRegistry {
 mod tests {
     use super::*;
     use crate::transform::{mul, scale, translation};
+
+    #[test]
+    fn the_middle_of_a_placed_box_is_measured_not_its_origin() {
+        // Modelled 3 along x from its origin, then placed 4 along y: 5 from the eye.
+        let pane = Bounds {
+            center: [3.0, 0.0, 0.0],
+            half: [0.5, 1.0, 0.0],
+        };
+        let model = translation([0.0, 4.0, 0.0]);
+        assert_eq!(pane.center_distance_squared(&model, [0.0; 3]), 25.0);
+        // Scaled to twice its size, the middle is 6 along x.
+        let model = scale([2.0; 3]);
+        assert_eq!(pane.center_distance_squared(&model, [1.0, 0.0, 0.0]), 25.0);
+    }
 
     #[test]
     fn the_box_around_placed_boxes_holds_each_of_them() {

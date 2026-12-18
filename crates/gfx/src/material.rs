@@ -778,13 +778,19 @@ impl MeshBatcher {
         let materials = &self.materials;
         let sorted = |id: MaterialId| depth_tested && materials[id.0 as usize].sort_instances;
         order_solid(&mut self.solid, sorted, |d| nearness(d.mesh, &d.instance));
-        // Farthest first, by the distance of the instance's origin.
-        let distance = |i: &MeshInstance| {
-            let [x, y, z, _] = i.model[3];
-            (x - eye[0]).powi(2) + (y - eye[1]).powi(2) + (z - eye[2]).powi(2)
+        // Farthest first, by the middle of the instance's mesh: the origin says little about a
+        // mesh modelled away from it, as the panes of one house or patches of water are.
+        let distance = |d: &Draw| {
+            let bounds = meshes.map.get(&d.mesh).map(|m| m.bounds);
+            let bounds = bounds.unwrap_or(Bounds {
+                center: [0.0; 3],
+                half: [0.0; 3],
+            });
+            bounds.center_distance_squared(&d.instance.model, eye)
         };
+        // A squared distance is not negative, so its bits order as it does.
         self.transparent
-            .sort_by(|a, b| distance(&b.instance).total_cmp(&distance(&a.instance)));
+            .sort_by_cached_key(|d| std::cmp::Reverse(distance(d).to_bits()));
         self.flat.clear();
         let view = Frustum::new(view_proj);
         let flat = &mut self.flat;
