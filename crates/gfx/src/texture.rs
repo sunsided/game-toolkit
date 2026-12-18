@@ -164,6 +164,13 @@ impl TextureRegistry {
                     (wgpu::FilterMode::Linear, wgpu::MipmapFilterMode::Linear, 16)
                 }
             };
+            // A texture keeps the smaller levels it got for `Smooth`: the other filters must
+            // not read them.
+            let smallest = if filter == TextureFilter::Smooth {
+                32.0
+            } else {
+                0.0
+            };
             TextureWrap::ALL.map(|wrap| {
                 let mode = wrap.address_mode();
                 device.create_sampler(&wgpu::SamplerDescriptor {
@@ -174,6 +181,7 @@ impl TextureRegistry {
                     mag_filter: texels,
                     min_filter: texels,
                     mipmap_filter: levels,
+                    lod_max_clamp: smallest,
                     anisotropy_clamp: anisotropy,
                     ..Default::default()
                 })

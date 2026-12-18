@@ -2954,6 +2954,16 @@ fn texture_filter_blends_texels_and_levels() {
         "the mean of the texels: {small:?}"
     );
 
+    // Back at the nearest texel the board shows single texels again, not the smaller levels
+    // it keeps.
+    gfx.set_texture_filter(board, crate::TextureFilter::Nearest);
+    let (_, small) = draw(&mut gfx);
+    assert!(
+        small.iter().all(|v| *v == 0 || *v == 255),
+        "single texels again: {small:?}"
+    );
+    gfx.set_texture_filter(board, crate::TextureFilter::Smooth);
+
     // New pixels reach the smaller levels too.
     let red: Vec<u8> = (0..64 * 64).flat_map(|_| [255, 0, 0, 255]).collect();
     gfx.update_texture_rgba(board, &red);
