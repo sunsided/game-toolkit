@@ -82,6 +82,11 @@ All notable changes to this project are documented here. The format is based on
   which must now bound what it moves a vertex by in every direction; without it all its
   instances are drawn as before. Shadow passes draw what they did. `tools/bench` has the scene
   `3d/inside` for it.
+- A point light's shadow cube draws into each of its six faces only the casters that face may
+  see, and none that the light does not reach, instead of every caster into all six. In the
+  benchmark's scene with two shadowed point lights among 2 500 cubes the shadow passes take
+  0.34 ms instead of 2.57 ms. A material with its own `vs_main` and no `vertex_reach` is drawn
+  into every face as before.
 - `MaterialDesc` has the new public fields `cull_mode` and `sort_instances`.
 
 ### Fixed

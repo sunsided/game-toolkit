@@ -425,6 +425,60 @@ impl SceneUniform {
 mod tests {
     use super::*;
 
+    /// The faces of a shadow cube see, between them, everything around the light up to its
+    /// range, and each sees what lies along its own axis: what the shadow passes rely on to
+    /// leave the casters out that a face cannot see.
+    #[test]
+    fn the_faces_of_a_shadow_cube_see_all_around_the_light() {
+        use crate::frustum::Frustum;
+        use crate::mesh::Bounds;
+
+        let light = [3.0, -2.0, 5.0];
+        let faces: Vec<_> = (0..6)
+            .map(|face| Frustum::new(&cube_face_view(light, face, 0.1, 8.0)))
+            .collect();
+        let speck = Bounds {
+            center: [0.0; 3],
+            half: [0.01; 3],
+        };
+        let seen_by = |offset: [f32; 3]| {
+            let at = crate::transform::translation([0, 1, 2].map(|i| light[i] + offset[i]));
+            let sees = |face: &Frustum| face.sees(&at, &speck, 0.0);
+            faces.iter().map(sees).collect::<Vec<_>>()
+        };
+        // The box around what the light reaches holds what any face sees.
+        let reach = Frustum::within_reach(&faces);
+        let reached = |offset: [f32; 3]| {
+            let at = crate::transform::translation([0, 1, 2].map(|i| light[i] + offset[i]));
+            reach.sees(&at, &speck, 0.0)
+        };
+        assert!(reached([7.9, -7.9, 7.9]) && reached([0.0, 0.05, 0.0]));
+        for (face, (axis, _)) in CUBE_FACES.iter().enumerate() {
+            assert!(reached(axis.map(|v| v * 7.9)) && !reached(axis.map(|v| v * 8.1)));
+            let seen = seen_by(axis.map(|v| v * 4.0));
+            let only: Vec<bool> = (0..6).map(|i| i == face).collect();
+            assert_eq!(seen, only, "along {axis:?}");
+            assert_eq!(
+                seen_by(axis.map(|v| v * 9.0)),
+                [false; 6],
+                "out of its reach"
+            );
+        }
+        // Directions all around, also along the edges and into the corners of the cube.
+        for i in 0..1000 {
+            let (turn, tilt) = (i as f32 * 0.61, (i as f32 * 0.37).sin());
+            let flat = (1.0 - tilt * tilt).sqrt();
+            let offset = [turn.cos() * flat, tilt, turn.sin() * flat].map(|v| v * 3.0);
+            let seen = seen_by(offset);
+            assert!(seen.contains(&true), "nothing sees {offset:?}");
+            // The face its direction points into most is among them.
+            let most = (0..3).max_by(|a, b| offset[*a].abs().total_cmp(&offset[*b].abs()));
+            let most = most.expect("three axes");
+            let face = most * 2 + usize::from(offset[most] < 0.0);
+            assert!(seen[face], "face {face} misses {offset:?}");
+        }
+    }
+
     #[test]
     fn uniform_matches_the_wgsl_struct_size() {
         // 7 vec4s, a mat4, a vec4, 8 point lights of 3 vec4s, then a mat4 per outer area and a
