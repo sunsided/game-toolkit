@@ -12,6 +12,7 @@ use wgpu::util::DeviceExt;
 
 use crate::camera::{Camera2D, CameraUniform};
 use crate::color::Color;
+use crate::graphics::Gpu;
 use crate::sprite::{BlendMode, SpriteBatcher, SpriteInstance};
 use crate::target::Targets;
 use crate::texture::TextureRegistry;
@@ -33,9 +34,25 @@ const REQUIRED_ENV: &str = "GPU_TESTS_REQUIRED";
 /// When no adapter or device is available and [`REQUIRED_ENV`] is set. The cell then stays
 /// empty, so every test that asks fails with the same message.
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    static SHARED: std::sync::OnceLock<Option<(wgpu::Device, wgpu::Queue)>> =
-        std::sync::OnceLock::new();
-    SHARED.get_or_init(create_device).clone()
+    gpu().map(|gpu| (gpu.device, gpu.queue))
+}
+
+/// The shared device of [`device`] with its adapter, as a [`Graphics`](crate::Graphics) takes
+/// them.
+///
+/// # Panics
+///
+/// As [`device`].
+fn gpu() -> Option<Gpu> {
+    type Shared = Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)>;
+    static SHARED: std::sync::OnceLock<Shared> = std::sync::OnceLock::new();
+    let (adapter, device, queue) = SHARED.get_or_init(create_device).clone()?;
+    Some(Gpu {
+        adapter,
+        device,
+        queue,
+        unmet_requirements: None,
+    })
 }
 
 /// A new headless device and queue on the adapter wgpu picks (honouring `WGPU_BACKEND`), or
@@ -44,7 +61,7 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
 /// # Panics
 ///
 /// When no adapter or device is available and [`REQUIRED_ENV`] is set.
-fn create_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+fn create_device() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -66,7 +83,7 @@ fn create_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         ..Default::default()
     }));
     match device {
-        Ok(device) => Some(device),
+        Ok((device, queue)) => Some((adapter, device, queue)),
         Err(e) => skip(&format!("no GPU device ({e})")),
     }
 }
@@ -2349,4 +2366,116 @@ fn pass_timer_reads_back_the_passes_of_a_frame() {
     // And the frame after that is measured again.
     timer.begin_frame();
     assert!(timer.writes("measured").is_some());
+}
+
+/// The pixel at `at` of the frame a headless `gfx` presented last.
+fn presented(gfx: &crate::Graphics, at: [u32; 2]) -> [u8; 4] {
+    let (width, height) = gfx.window_size();
+    let pixels = gfx.read_output().expect("a headless Graphics");
+    assert_eq!(pixels.len(), (width * height * 4) as usize);
+    let i = ((at[1] * width + at[0]) * 4) as usize;
+    [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+}
+
+/// Without a window a frame goes through the same flow into the output texture: the clear
+/// colour, then what the painter drew. A resize replaces the texture.
+#[test]
+fn headless_graphics_draws_frames_into_its_output_texture() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [32, 16], &crate::GraphicsConfig::default());
+    gfx.clear_color = [0.0, 0.0, 1.0, 1.0];
+    for size in [[32, 16], [16, 8]] {
+        gfx.resize(size[0], size[1]);
+        assert_eq!(gfx.window_size(), (size[0], size[1]));
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        frame
+            .painter(&mut gfx)
+            .rect([0.0, 0.0], [4.0, 4.0], [1.0, 0.0, 0.0, 1.0]);
+        gfx.present(frame);
+        assert_pixel(presented(&gfx, [1, 1]), [255, 0, 0, 255]);
+        assert_pixel(
+            presented(&gfx, [size[0] - 2, size[1] - 2]),
+            [0, 0, 255, 255],
+        );
+    }
+
+    // A screenshot is that texture.
+    let path = std::env::temp_dir().join(format!("toolkit-headless-{}.png", std::process::id()));
+    gfx.request_screenshot(&path);
+    let frame = gfx.begin_frame().expect("a headless frame");
+    gfx.present(frame);
+    assert!(path.exists(), "no screenshot at {}", path.display());
+    let _ = std::fs::remove_file(&path);
+}
+
+/// The 3D path of a frame, headless: a mesh into the multisampled HDR scene with depth, the
+/// tonemap, then 2D content on top of it.
+#[test]
+fn headless_graphics_draws_the_hdr_scene_under_the_painter() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        msaa_samples: 4,
+        hdr: true,
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [32, 32], &config);
+    assert_eq!(gfx.scene_format(), crate::hdr::HDR_FORMAT, "HDR is on");
+    // A quad facing the camera (at z = 5, looking down -z) and the default light.
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    let vertices = corners.map(|[x, y]| crate::MeshVertex::new([x, y, 0.0], [0.4, 0.8, 0.6]));
+    let quad = gfx.create_mesh(&vertices, &[0_u16, 1, 2, 0, 2, 3]);
+
+    let mut frame = gfx.begin_frame().expect("a headless frame");
+    let mut painter = frame.painter(&mut gfx);
+    painter.mesh(quad, crate::transform::identity(), [0.0, 1.0, 0.0, 1.0]);
+    painter.rect([0.0, 0.0], [4.0, 4.0], [1.0, 0.0, 0.0, 1.0]);
+    drop(painter);
+    gfx.present(frame);
+
+    // The mesh, tonemapped: green and nothing else. The corner beside it keeps the clear
+    // colour, but for the little bloom that reaches it.
+    let [r, g, b, a] = presented(&gfx, [16, 16]);
+    assert!(
+        g > 150 && r < 60 && b < 60 && a == 255,
+        "mesh pixel {:?}",
+        [r, g, b, a]
+    );
+    let [r, g, b, a] = presented(&gfx, [30, 1]);
+    assert!(
+        g < 30 && r == 0 && b == 0 && a == 255,
+        "clear pixel {:?}",
+        [r, g, b, a]
+    );
+    assert_pixel(presented(&gfx, [1, 1]), [255, 0, 0, 255]);
+}
+
+/// With a virtual resolution the canvas is scaled onto the output texture, with the border
+/// colour around it.
+#[test]
+fn headless_graphics_scales_the_canvas_onto_its_output_texture() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig {
+        virtual_resolution: Some((8, 8)),
+        border_color: Color::rgb(0.0, 1.0, 0.0),
+        ..Default::default()
+    };
+    // Integer scaling: the 8 x 8 canvas at 2x, centred, with 8 pixels of border left and right.
+    let mut gfx = crate::Graphics::offscreen(gpu, [32, 16], &config);
+    gfx.clear_color = [0.0, 0.0, 1.0, 1.0];
+    let mut frame = gfx.begin_frame().expect("a headless frame");
+    frame
+        .painter(&mut gfx)
+        .rect([0.0, 0.0], [4.0, 4.0], [1.0, 0.0, 0.0, 1.0]);
+    gfx.present(frame);
+
+    assert_pixel(presented(&gfx, [2, 8]), [0, 255, 0, 255]);
+    assert_pixel(presented(&gfx, [10, 2]), [255, 0, 0, 255]);
+    assert_pixel(presented(&gfx, [22, 14]), [0, 0, 255, 255]);
 }

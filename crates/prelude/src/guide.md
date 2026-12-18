@@ -369,6 +369,12 @@ let rt = ctx.gfx.register_texture(texture, view, Some("rt")); // your own wgpu::
 // ctx.gfx.camera is the 2D Camera2D.
 ```
 
+Without a window (a test, a tool that renders images):
+`Graphics::headless(width, height, &AppConfig::default().graphics_config())` is `async` and gives a
+`Graphics`
+that draws the same frames (`begin_frame`, `frame.painter(&mut gfx)`, `present`) into
+`gfx.output_texture()`; `request_screenshot` saves it and (not on the web) `gfx.read_output()` returns its pixels.
+
 `MeshVertex::new(pos, normal)` takes optional `.with_uv(..)`, `.with_color(..)` (sRGB tint) and
 `.with_data(..)` (four free floats for your own shaders); `MeshInstance` has free `params` the
 same way. To draw toolkit meshes with your own WGSL, prepend `MESH_WGSL` (vertex and instance
