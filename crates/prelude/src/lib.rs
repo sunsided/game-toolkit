@@ -4,7 +4,7 @@
 //! `use game_toolkit::prelude::*;` to pull in the runtime types from the `game-toolkit-*`
 //! crates behind one dependency. Default features: `audio`, `gamepad` (turn them off with
 //! `default-features = false` to drop their system libraries on Linux). Optional features:
-//! `ui`, `aseprite`, `ecs`, `synth`, `vector`, `crt`, `indexed`, `compute`.
+//! `ui`, `aseprite`, `gltf`, `ecs`, `synth`, `vector`, `crt`, `indexed`, `compute`.
 //!
 //! New here? The [`guide`] walks through the whole API on one page.
 
@@ -12,6 +12,8 @@
 
 #[cfg(feature = "aseprite")]
 mod aseprite_ext;
+#[cfg(feature = "gltf")]
+mod gltf_ext;
 
 pub mod guide;
 
@@ -60,6 +62,11 @@ pub mod prelude {
     pub use game_toolkit_aseprite::{
         self, Animation, AnimationPlayer, Direction, FrameRect, SpriteSheet,
     };
+
+    #[cfg(feature = "gltf")]
+    pub use crate::gltf_ext::LoadGltf;
+    #[cfg(feature = "gltf")]
+    pub use game_toolkit_gltf::{self, Model, ModelData};
 
     #[cfg(feature = "synth")]
     pub use game_toolkit_audio::{Synth, SynthHandle, synth, synthie};

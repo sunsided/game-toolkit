@@ -385,6 +385,7 @@ tasks:
             game-toolkit-assets,
             game-toolkit-ecs,
             game-toolkit-aseprite,
+            game-toolkit-gltf,
             game-toolkit-ui,
             game-toolkit-compute,
             game-toolkit-core,
@@ -413,6 +414,7 @@ tasks:
         area: audio|1d76db|game-toolkit-audio: kira playback, synth
         area: assets|1d76db|game-toolkit-assets: path resolution, hot reload
         area: aseprite|1d76db|game-toolkit-aseprite: .aseprite and sheet loading
+        area: gltf|1d76db|game-toolkit-gltf: glTF model loading
         area: ecs|1d76db|game-toolkit-ecs: sillyecs glue
         area: ui|1d76db|game-toolkit-ui: egui debug overlay
         area: compute|1d76db|game-toolkit-compute: GPU kernels, ping-pong buffers, read-back

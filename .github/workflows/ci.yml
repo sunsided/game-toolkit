@@ -168,7 +168,7 @@ jobs:
         run: cargo clippy -p game-toolkit --all-targets --no-default-features --locked -- -D warnings
 
       - name: Clippy (no default features, every optional feature)
-        run: cargo clippy -p game-toolkit --all-targets --no-default-features --features ui,aseprite,ecs,vector,crt,indexed,compute --locked -- -D warnings
+        run: cargo clippy -p game-toolkit --all-targets --no-default-features --features ui,aseprite,gltf,ecs,vector,crt,indexed,compute --locked -- -D warnings
 
   msrv:
     name: MSRV (rust-version)
