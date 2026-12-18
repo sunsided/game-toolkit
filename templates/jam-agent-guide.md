@@ -427,7 +427,9 @@ recreates it, so build the bind group inside the pass.
 
 Lighting: `ctx.gfx.lights` (`Lights`) holds `ambient` + `ambient_intensity`, an optional
 `directional: DirectionalLight { direction, color, intensity, shadow }`,
-`points: Vec<PointLight { position, color, intensity, range, shadow }>` and an optional
+`points: Vec<PointLight { position, color, intensity, range, shadow, cone }>` (a spot light with
+`cone: Some(SpotCone { direction, inner, outer })`, angles in radians from the axis; fill the
+rest with `..Default::default()`) and an optional
 `fog: Fog { color, density, height: Option<HeightFog { base, falloff, density }> }`. The default
 is the classic look: a white light from the upper right plus 25% ambient, no fog. Your own
 shaders get the same lighting by prepending `SCENE_WGSL` and binding

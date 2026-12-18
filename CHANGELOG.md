@@ -26,6 +26,10 @@ All notable changes to this project are documented here. The format is based on
   into a texture, `Graphics::output_texture`; `resize` and `request_screenshot` work on it, and
   `Graphics::read_output` returns its pixels (not on the web).
   `Graphics::window` panics on a headless one.
+- Spot lights: `PointLight::cone: Option<SpotCone { direction, inner, outer }>` narrows a point
+  light to a cone, at full strength up to the angle `inner` from its axis and gone from `outer`
+  on. Any point light can be one, the clustered ones too, and its shadow cube works as before.
+  `PointLight` now implements `Default`.
 - Highlights: `scene_lit(world, normal, shininess)` in `SCENE_WGSL` (and so in every material)
   returns `SceneLit { diffuse, specular }`: the light `scene_light` gives, plus the Blinn-Phong
   highlights of the directional and the point lights for the eye of `camera3d`, none from a
@@ -103,6 +107,9 @@ All notable changes to this project are documented here. The format is based on
   0.34 ms instead of 2.57 ms. A material with its own `vs_main` and no `vertex_reach` is drawn
   into every face as before.
 - `MaterialDesc` has the new public fields `cull_mode` and `sort_instances`.
+- `PointLight` has the new public field `cone`: add `cone: None` or `..Default::default()` to a
+  struct literal. In `SCENE_WGSL`, `ScenePoint` has a `cone` after `shadow`, and a light in
+  `scene_cluster_lights` takes three texels instead of two.
 - `MAX_POINT_SHADOWS` is 4 instead of 2: four point lights can cast shadows. The cubes of the
   third and fourth are `scene_cube_shadow_2` and `_3` at bindings 7 and 8 of the scene group in
   `SCENE_WGSL`; no other binding moved. A cube takes memory only once a light uses it.

@@ -256,6 +256,7 @@ impl LitScene {
                     intensity: 12.0,
                     range: 7.0,
                     shadow: Some(PointShadow { near: 0.1 }),
+                    cone: None,
                 },
                 PointLight {
                     position: orbit(std::f32::consts::PI, 2.2),
@@ -263,6 +264,7 @@ impl LitScene {
                     intensity: 8.0,
                     range: 6.0,
                     shadow: Some(PointShadow { near: 0.1 }),
+                    cone: None,
                 },
             ],
             fog: self.fog.then_some(Fog {

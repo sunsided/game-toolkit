@@ -4,8 +4,10 @@ struct ScenePoint {
     pos_range: vec4<f32>,
     // rgb: colour times intensity.
     color: vec4<f32>,
-    // x: shadow cube (0 to 3) or -1 for none; y: near; z: far.
+    // x: shadow cube (0 to 3) or -1 for none; y: near; z: far; w: see `scene_cone`.
     shadow: vec4<f32>,
+    // xyz: unit direction a spot light shines in; w: cosine of the angle where its light ends.
+    cone: vec4<f32>,
 };
 
 struct Scene {
@@ -48,7 +50,8 @@ const SCENE_CLUSTER_ROW: u32 = 1024u;
 @group(1) @binding(2) var scene_cube_shadow_0: texture_depth_cube;
 @group(1) @binding(3) var scene_cube_shadow_1: texture_depth_cube;
 @group(1) @binding(4) var scene_shadow_sampler: sampler_comparison;
-// The point lights beyond `scene.points`, two texels for each: `pos_range` and `color`.
+// The point lights beyond `scene.points`, three texels for each: `pos_range`, `color` (with
+// the fade of its cone in a, 0 without one) and `cone`.
 @group(1) @binding(5) var scene_cluster_lights: texture_2d<f32>;
 // For each cluster the texel where its list begins, which is where that of the one before ends.
 // After the last end come the lists: numbers of lights.
@@ -162,7 +165,14 @@ fn scene_point_reach(pos_range: vec4<f32>, world: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(d / max(dist, 1e-4), window * window / (1.0 + dist * dist));
 }
 
-// Share of the light of a lamp that arrives at `world` on a surface facing `n`, without shadows.
+// How much of a spot light shines along `to_lamp` (unit length, from the lit place): 1 inside
+// its cone, 0 outside, fading in between over the span of cosines that `fade` is one over.
+fn scene_cone(cone: vec4<f32>, fade: f32, to_lamp: vec3<f32>) -> f32 {
+    return smoothstep(0.0, 1.0, (dot(cone.xyz, -to_lamp) - cone.w) * fade);
+}
+
+// Share of the light of a lamp that arrives at `world` on a surface facing `n`, without shadows
+// and without its cone.
 fn scene_point_share(pos_range: vec4<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
     let reach = scene_point_reach(pos_range, world);
     return max(dot(n, reach.xyz), 0.0) * reach.w;
@@ -211,11 +221,16 @@ fn scene_clustered_lit(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, shininess: 
     let end = textureLoad(scene_cluster_lists, scene_cluster_texel(cluster + 1u), 0).r;
     for (var i = begin; i < end; i++) {
         let number = textureLoad(scene_cluster_lists, scene_cluster_texel(i), 0).r;
-        let pos_range = textureLoad(scene_cluster_lights, scene_cluster_texel(number * 2u), 0);
+        let pos_range = textureLoad(scene_cluster_lights, scene_cluster_texel(number * 3u), 0);
         let reach = scene_point_reach(pos_range, world);
         if reach.w > 0.0 && dot(n, reach.xyz) > 0.0 {
-            let color = textureLoad(scene_cluster_lights, scene_cluster_texel(number * 2u + 1u), 0).rgb;
-            let one = scene_shade(color * reach.w, reach.xyz, n, v, shininess);
+            let color = textureLoad(scene_cluster_lights, scene_cluster_texel(number * 3u + 1u), 0);
+            var share = reach.w;
+            if color.a > 0.0 {
+                let cone = textureLoad(scene_cluster_lights, scene_cluster_texel(number * 3u + 2u), 0);
+                share *= scene_cone(cone, color.a, reach.xyz);
+            }
+            let one = scene_shade(color.rgb * share, reach.xyz, n, v, shininess);
             lit.diffuse += one.diffuse;
             lit.specular += one.specular;
         }
@@ -230,8 +245,9 @@ fn scene_points_lit(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, shininess: f32
     for (var i = 0u; i < min(scene.counts.x, 8u); i++) {
         let p = scene.points[i];
         let reach = scene_point_reach(p.pos_range, world);
-        if reach.w > 0.0 && dot(n, reach.xyz) > 0.0 {
-            let light = p.color.rgb * reach.w * scene_point_lit(p, world, n);
+        let share = reach.w * scene_cone(p.cone, p.shadow.w, reach.xyz);
+        if share > 0.0 && dot(n, reach.xyz) > 0.0 {
+            let light = p.color.rgb * share * scene_point_lit(p, world, n);
             let one = scene_shade(light, reach.xyz, n, v, shininess);
             lit.diffuse += one.diffuse;
             lit.specular += one.specular;

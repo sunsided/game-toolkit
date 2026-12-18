@@ -75,7 +75,7 @@ pub use indexed::{
 };
 pub use lights::{
     DirectionalLight, DirectionalShadow, Fog, HeightFog, Lights, MAX_DIRECTIONAL_SHADOWS,
-    MAX_POINT_LIGHTS, MAX_POINT_SHADOWS, PointLight, PointShadow, SCENE_WGSL,
+    MAX_POINT_LIGHTS, MAX_POINT_SHADOWS, PointLight, PointShadow, SCENE_WGSL, SpotCone,
 };
 pub use material::{
     InstanceSetId, MATERIAL_TEXTURE_WGSL, MATERIAL_WGSL, MaterialBlend, MaterialDesc, MaterialId,
