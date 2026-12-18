@@ -91,7 +91,8 @@ impl Default for PointLight {
 /// The cone a [`PointLight`] shines into, which makes it a spot light.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct SpotCone {
-    /// Where the light points, from its position; of any length.
+    /// Where the light points, from its position; of any length. One without a length points
+    /// nowhere, and the light shines in all directions.
     pub direction: [f32; 3],
     /// Angle from [`Self::direction`], in radians, up to which the light has its full
     /// strength.
@@ -105,11 +106,17 @@ pub struct SpotCone {
 /// cosine of its outer angle, and one over the span of cosines across which it fades. For a
 /// light without one, values that leave no place outside.
 pub(crate) fn cone(light: &PointLight) -> ([f32; 4], f32) {
+    const ALL_AROUND: ([f32; 4], f32) = ([0.0, 0.0, 0.0, -1.0], 1.0);
     let Some(cone) = light.cone else {
-        return ([0.0, 0.0, 0.0, -1.0], 1.0);
+        return ALL_AROUND;
     };
     let [x, y, z] = cone.direction;
-    let len = (x * x + y * y + z * z).sqrt().max(1e-6);
+    let len = (x * x + y * y + z * z).sqrt();
+    // A direction without a length would leave every place outside the cone: a light that is
+    // seen to shine everywhere is found sooner than one that is dark.
+    if !(len > 0.0 && len.is_finite()) {
+        return ALL_AROUND;
+    }
     let outer = cone.outer.clamp(0.0, std::f32::consts::PI);
     let inner = cone.inner.clamp(0.0, outer);
     let fade = 1.0 / (inner.cos() - outer.cos()).max(1e-4);
@@ -560,6 +567,17 @@ mod tests {
         assert_eq!(packed[..3], [0.0, -1.0, 0.0]);
         // From the cosine 0.5 at the edge to 1 on the axis.
         assert!((packed[3] - 0.5).abs() < 1e-6 && (fade - 2.0).abs() < 1e-5);
+        // Pointing nowhere, the light shines all around.
+        let nowhere = SpotCone {
+            direction: [0.0; 3],
+            inner: 0.2,
+            outer: 0.4,
+        };
+        let lost = PointLight {
+            cone: Some(nowhere),
+            ..all_around
+        };
+        assert_eq!(cone(&lost), cone(&all_around));
     }
 
     #[test]

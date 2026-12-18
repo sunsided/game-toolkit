@@ -281,7 +281,8 @@ impl Clusters {
         camera: &Camera3D,
     ) -> bool {
         let points = points.get(MAX_POINT_LIGHTS..).unwrap_or_default();
-        let points = &points[..points.len().min(MAX_ROWS * ROW / 2)];
+        // Three texels a light: position and range, colour and fade, cone.
+        let points = &points[..points.len().min(MAX_ROWS * ROW / 3)];
         self.view = ClusterView::new(camera, points);
         if self.view.params[2] == 0.0 {
             return false;
