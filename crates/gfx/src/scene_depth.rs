@@ -1,12 +1,14 @@
-//! The depth of the 3D scene as a texture that post effects can read: the depth buffer itself
-//! without MSAA, else the first sample of each pixel copied into an `R32Float` texture.
+//! The depth of the 3D scene as a texture that post effects and custom passes can read: the
+//! depth buffer itself without MSAA, else the first sample of each pixel copied into an
+//! `R32Float` texture.
 
 /// Copies the first sample of a multisampled depth buffer into a texture of one sample.
 pub(crate) struct DepthResolve {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    /// The copy, kept while the size stays.
-    target: Option<(wgpu::TextureView, [u32; 2])>,
+    /// The copies by size, kept until the depth buffers are made anew: the scene's and the
+    /// painter's differ in size with `Graphics::set_scene_scale`.
+    targets: Vec<(wgpu::TextureView, [u32; 2])>,
 }
 
 /// The format depth is copied into.
@@ -80,8 +82,13 @@ impl DepthResolve {
         Self {
             pipeline,
             layout,
-            target: None,
+            targets: Vec::new(),
         }
+    }
+
+    /// Drop the copies: the depth buffers they were made for are gone.
+    pub fn forget(&mut self) {
+        self.targets.clear();
     }
 
     /// Copy the first sample of `depth` (`size` pixels, multisampled) and return the copy.
@@ -93,7 +100,7 @@ impl DepthResolve {
         size: [u32; 2],
         timer: &crate::timing::PassTimer,
     ) -> &wgpu::TextureView {
-        if self.target.as_ref().is_none_or(|(_, s)| *s != size) {
+        if !self.targets.iter().any(|(_, s)| *s == size) {
             let view = device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some("depth_resolve.target"),
@@ -111,9 +118,10 @@ impl DepthResolve {
                     view_formats: &[],
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default());
-            self.target = Some((view, size));
+            self.targets.push((view, size));
         }
-        let (target, _) = self.target.as_ref().expect("made above");
+        let found = self.targets.iter().find(|(_, s)| *s == size);
+        let (target, _) = found.expect("made above");
         // The depth buffer is recreated on resize: bind it anew each frame.
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("depth_resolve.bg"),

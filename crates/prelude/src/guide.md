@@ -390,8 +390,13 @@ attributes, `mesh_model(in)`), build the pipeline with `MeshVertex::LAYOUT`,
 `MeshInstance::LAYOUT` and `ctx.gfx.camera_bind_group_layout()`, and draw from
 `ctx.gfx.mesh_buffers(id)` with `ctx.gfx.camera3d_bind_group()` (also `pass.camera3d_bind_group()`
 in a custom pass). For a long-lived renderer, `frame.custom(&mut ctx.gfx, |pass| ..)` runs right
-away with a borrowing closure, on top of what painters drew so far. To let it cast shadows too,
-call `frame.cast_shadows(&mut ctx.gfx, |cast| ..)` before the first painter that draws meshes: the
+away with a borrowing closure, on top of what painters drew so far. A pass that has to read what
+is behind it (soft particles, water, glass) gets `pass.sampled_depth()`, the depth so far as a
+`texture_2d<f32>` to `textureLoad(..).x` with any sample count (without MSAA it is the depth
+buffer itself: don't attach it in that pass), and in the open HDR scene `pass.sampled_scene()`,
+the colours so far. Each call costs a pass or a copy: ask once and keep the view. To let it cast
+shadows too, call `frame.cast_shadows(&mut ctx.gfx, |cast| ..)` before the first painter that draws
+meshes: the
 closure runs once per shadow map, and `cast.begin_render_pass(..)` has the light's view at group 0
 and the scene uniform at group 1. Pipelines for it take `ctx.gfx.shadow_depth_stencil()`,
 `ctx.gfx.shadow_scene_bind_group_layout()`, no colour target and one sample.

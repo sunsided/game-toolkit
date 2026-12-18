@@ -2168,6 +2168,243 @@ fn single_sample_depth_buffer_is_sampleable() {
     );
 }
 
+/// In a custom pass, draw over the whole target what the fragment stage `source` (WGSL with
+/// `fs_main`, the texture as `src`) makes of `texture`; without a depth attachment.
+fn show_in_pass(pass: &mut crate::CustomPass<'_>, texture: &wgpu::TextureView, source: &str) {
+    const HEAD: &str = "
+        @group(0) @binding(0) var src: texture_2d<f32>;
+        @vertex fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+            let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+            return vec4<f32>(p * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);
+        }";
+    let device = pass.device;
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("test.show"),
+        source: wgpu::ShaderSource::Wgsl(format!("{HEAD}\n{source}").into()),
+    });
+    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }],
+    });
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(texture),
+        }],
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(&bgl)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("test.show"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(pass.format().into())],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: pass.multisample(),
+        multiview_mask: None,
+        cache: None,
+    });
+    let mut rp = pass.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("test.show"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: pass.view,
+            depth_slice: None,
+            resolve_target: pass.resolve_target,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    rp.set_pipeline(&pipeline);
+    rp.set_bind_group(0, &bind_group, &[]);
+    rp.draw(0..3, 0..1);
+}
+
+/// The set-ups a custom pass reads the scene in: samples, HDR, scene scale.
+const READING_SETUPS: [(u32, bool, f32); 5] = [
+    (1, false, 1.0),
+    (4, false, 1.0),
+    (1, true, 1.0),
+    (4, true, 1.0),
+    (4, true, 0.5),
+];
+
+/// A headless `Graphics` of 32 x 32 pixels with depth for one of [`READING_SETUPS`], and a
+/// frame with a green quad drawn in its middle; `None` without a GPU.
+fn scene_to_read(
+    (msaa_samples, hdr, scale): (u32, bool, f32),
+) -> Option<(crate::Graphics, crate::Frame)> {
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        msaa_samples,
+        hdr,
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu()?, [32, 32], &config);
+    gfx.set_scene_scale(scale);
+    let quad = lit_quad(&mut gfx);
+    let mut frame = gfx.begin_frame().expect("a headless frame");
+    let mut painter = frame.painter(&mut gfx);
+    painter.mesh(quad, crate::transform::identity(), [0.0, 1.0, 0.0, 1.0]);
+    drop(painter);
+    Some((gfx, frame))
+}
+
+/// A custom pass reads the depth of the meshes drawn before it, with and without MSAA, in the
+/// HDR scene (also a scaled one) and on the painter's target.
+#[test]
+fn custom_pass_reads_the_depth_drawn_so_far() {
+    for setup in READING_SETUPS {
+        let Some((mut gfx, mut frame)) = scene_to_read(setup) else {
+            return;
+        };
+        // GL cannot bind a multisampled depth buffer.
+        if gfx.adapter_info().backend == wgpu::Backend::Gl && setup.0 > 1 {
+            continue;
+        }
+        frame.custom(&mut gfx, |pass| {
+            let depth = pass.sampled_depth().expect("there is a depth buffer");
+            let size = depth.texture().size();
+            assert_eq!([size.width, size.height], pass.size(), "{setup:?}");
+            // Red where something was drawn (depth is cleared to 1), blue elsewhere.
+            let source = "@fragment fn fs_main(@builtin(position) p: vec4<f32>)
+                -> @location(0) vec4<f32> {
+                let near = textureLoad(src, vec2<i32>(p.xy), 0).x < 1.0;
+                return select(vec4<f32>(0.0, 0.0, 1.0, 1.0), vec4<f32>(1.0, 0.0, 0.0, 1.0), near);
+            }";
+            show_in_pass(pass, &depth, source);
+        });
+        gfx.present(frame);
+        let [r, _, b, _] = presented(&gfx, [16, 16]);
+        assert!(
+            r > b.saturating_add(80),
+            "{setup:?}: mesh pixel r {r} b {b}"
+        );
+        let [r, _, b, _] = presented(&gfx, [30, 1]);
+        assert!(
+            b > r.saturating_add(80),
+            "{setup:?}: empty pixel r {r} b {b}"
+        );
+    }
+}
+
+/// A custom pass on a painter's layer reads the depth of that painter's meshes too, with MSAA
+/// through a copy; with a scaled HDR scene the painter's depth is its own, without the scene.
+#[test]
+fn custom_pass_on_a_layer_reads_the_depth_of_its_target() {
+    // Red where something was drawn (depth is cleared to 1), blue elsewhere.
+    const SOURCE: &str = "@fragment fn fs_main(@builtin(position) p: vec4<f32>)
+        -> @location(0) vec4<f32> {
+        let near = textureLoad(src, vec2<i32>(p.xy), 0).x < 1.0;
+        return select(vec4<f32>(0.0, 0.0, 1.0, 1.0), vec4<f32>(1.0, 0.0, 0.0, 1.0), near);
+    }";
+    for setup in [(4, false, 1.0), (4, true, 1.0), (4, true, 0.5)] {
+        let Some((mut gfx, mut frame)) = scene_to_read(setup) else {
+            return;
+        };
+        if gfx.adapter_info().backend == wgpu::Backend::Gl {
+            return;
+        }
+        let mut painter = frame.painter(&mut gfx);
+        painter.custom(0, |pass| {
+            let depth = pass.sampled_depth().expect("there is a depth buffer");
+            assert_eq!(
+                depth.texture().width(),
+                32,
+                "the painter's, not the scene's"
+            );
+            show_in_pass(pass, &depth, SOURCE);
+        });
+        drop(painter);
+        gfx.present(frame);
+        let [r, _, b, _] = presented(&gfx, [16, 16]);
+        // The scaled scene keeps its depth to itself: the painter's is only cleared.
+        if setup.2 == 1.0 {
+            assert!(
+                r > b.saturating_add(80),
+                "{setup:?}: mesh pixel r {r} b {b}"
+            );
+        } else {
+            assert!(
+                b > r.saturating_add(80),
+                "{setup:?}: mesh pixel r {r} b {b}"
+            );
+        }
+        let [r, _, b, _] = presented(&gfx, [30, 1]);
+        assert!(
+            b > r.saturating_add(80),
+            "{setup:?}: empty pixel r {r} b {b}"
+        );
+    }
+}
+
+/// A custom pass into the open HDR scene reads the colours drawn before it while it draws
+/// over them, with and without MSAA; outside the HDR scene there is nothing to read.
+#[test]
+fn custom_pass_reads_the_hdr_scene_drawn_so_far() {
+    for setup in READING_SETUPS {
+        let Some((mut gfx, mut frame)) = scene_to_read(setup) else {
+            return;
+        };
+        let hdr = setup.1;
+        frame.custom(&mut gfx, |pass| {
+            let Some(scene) = pass.sampled_scene() else {
+                assert!(!hdr, "{setup:?}: the open HDR scene can be read");
+                return;
+            };
+            assert!(hdr, "{setup:?}: only the HDR scene can be read");
+            let size = scene.texture().size();
+            assert_eq!([size.width, size.height], pass.size(), "{setup:?}");
+            // Red and green change places: the green quad turns red.
+            let source = "@fragment fn fs_main(@builtin(position) p: vec4<f32>)
+                -> @location(0) vec4<f32> {
+                return textureLoad(src, vec2<i32>(p.xy), 0).grba;
+            }";
+            show_in_pass(pass, &scene, source);
+        });
+        gfx.present(frame);
+        let [r, g, ..] = presented(&gfx, [16, 16]);
+        if hdr {
+            assert!(
+                r > g.saturating_add(80),
+                "{setup:?}: mesh pixel r {r} g {g}"
+            );
+        } else {
+            assert!(
+                g > r.saturating_add(80),
+                "{setup:?}: mesh pixel r {r} g {g}"
+            );
+        }
+    }
+}
+
 /// A scene effect that notes whether it was given the depth, and reads it or not.
 struct DepthProbe {
     reads: bool,
