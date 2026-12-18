@@ -197,6 +197,8 @@ Run any example with `cargo run -p <package>`.
 | `14_framebuffer` | `16_compute` | `17_virtual_resolution` |
 | [![The CRT post-processing filter](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/18_post.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/18_post) | [![Indexed colour with dithering and palette cycling](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/19_palette.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/19_palette) | [![An egui inspector overlay](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/06_egui.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/06_egui) |
 | `18_post` | `19_palette` | `06_egui` |
+| [![An impossible building drawn as a blueprint: a long tunnel inside a thin slab](https://raw.githubusercontent.com/sunsided/game-toolkit/main/docs/screenshots/21_noneuclidean.png)](https://github.com/sunsided/game-toolkit/tree/main/examples/21_noneuclidean) | | |
+| `21_noneuclidean` | | |
 
 | Run | Package | Shows |
 |-----|---------|-------|
@@ -221,6 +223,7 @@ Run any example with `cargo run -p <package>`.
 | `18_post` | `ex_18_post` | Post-processing: the `crt` feature's CRT filter (presets, afterglow, curvature) and a custom WGSL posterize effect on the canvas. |
 | `19_palette` | `ex_19_palette` | Indexed colour: palette cycling, a day-night palette crossfade, an indexed sprite and Bayer-dithered shading. |
 | `20_lit_scene` | `ex_20_lit_scene` | Lit 3D scene in HDR: point lights brighter than white, ground mist, bloom and ACES tonemapping; native and web. |
+| `21_noneuclidean` | `ex_21_noneuclidean` | An impossible building to walk through, drawn as a blueprint: a tunnel that is 40 m long inside a thin slab and 3 m on the way back, stairs that lead down to where they began. Doorways show the next place through scene views; native and web. |
 | `bouncing_ball` | `bouncing_ball` | A faux-3D tumbling beachball shaded through the sprite batcher. |
 
 ## Audio
