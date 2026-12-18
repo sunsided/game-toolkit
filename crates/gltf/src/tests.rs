@@ -5,6 +5,7 @@ use game_toolkit_gfx::{
 };
 
 use crate::data::{AlphaMode, ModelData, to_srgb, trs};
+use game_toolkit_gfx::transform::{identity, translation};
 
 /// A binary glTF of `json` and the buffer `bin`.
 fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
@@ -231,7 +232,7 @@ fn uploaded_model_draws_its_parts() {
     };
     let mut frame = gfx.begin_frame().expect("a headless frame");
     let mut painter = frame.painter(&mut gfx);
-    model.draw(&mut painter, game_toolkit_gfx::transform::identity());
+    model.draw(&mut painter, identity());
     drop(painter);
     gfx.present(frame);
     let pixels = gfx.read_output().expect("a headless Graphics");
@@ -240,4 +241,280 @@ fn uploaded_model_draws_its_parts() {
     assert_eq!(at(3), 0, "left of the quad");
     assert!(at(14).abs_diff(188) <= 2, "half grey: {}", at(14));
     assert_eq!(at(28), 0, "cut out");
+}
+
+/// A quad of 2 x 2 units bound to one joint, "bone", which the animation "slide" moves 2
+/// along x over a second and "turn" turns a quarter about z over two.
+fn rigged() -> Vec<u8> {
+    rigged_at(None)
+}
+
+/// [`rigged`] with the bone at `bone` when the quad was bound, which the file then says with
+/// the bone's translation and an inverse bind matrix; without, the bone is at the origin
+/// and the file has no such matrix.
+fn rigged_at(bone: Option<[f32; 3]>) -> Vec<u8> {
+    let floats = |values: &[f32]| {
+        values
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    let half = std::f32::consts::FRAC_PI_4;
+    let bin = [
+        floats(&[
+            -1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0,
+        ]),
+        // Every vertex hangs on joint 0 alone.
+        [0_u8; 16].to_vec(),
+        floats(&[1.0, 0.0, 0.0, 0.0].repeat(4)),
+        [0_u16, 1, 2, 0, 2, 3]
+            .iter()
+            .flat_map(|i| i.to_le_bytes())
+            .collect(),
+        floats(&[0.0, 1.0]),
+        floats(&[0.0, 0.0, 0.0, 2.0, 0.0, 0.0]),
+        floats(&[0.0, 2.0]),
+        floats(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, half.sin(), half.cos()]),
+        // The inverse bind matrix: from the mesh to the bone, so the bone's place undone.
+        bone.map_or_else(Vec::new, |[x, y, z]| {
+            floats(&translation([-x, -y, -z]).concat())
+        }),
+    ]
+    .concat();
+    let (place, bind, accessor, view) = match bone {
+        Some(at) => (
+            format!(r#", "translation": {at:?}"#),
+            r#", "inverseBindMatrices": 8"#,
+            r#", {"bufferView": 8, "componentType": 5126, "count": 1, "type": "MAT4"}"#,
+            r#", {"buffer": 0, "byteOffset": 212, "byteLength": 64}"#,
+        ),
+        None => (String::new(), "", "", ""),
+    };
+    let json = format!(
+        r#"{{
+        "asset": {{"version": "2.0"}},
+        "scenes": [{{"nodes": [0, 1]}}],
+        "nodes": [{{"name": "body", "mesh": 0, "skin": 0}}, {{"name": "bone"{place}}}],
+        "skins": [{{"joints": [1]{bind}}}],
+        "meshes": [{{"primitives": [{{
+            "attributes": {{"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2}}, "indices": 3
+        }}]}}],
+        "animations": [
+            {{"name": "slide",
+              "channels": [{{"sampler": 0, "target": {{"node": 1, "path": "translation"}}}}],
+              "samplers": [{{"input": 4, "output": 5}}]}},
+            {{"name": "turn",
+              "channels": [{{"sampler": 0, "target": {{"node": 1, "path": "rotation"}}}}],
+              "samplers": [{{"input": 6, "output": 7, "interpolation": "STEP"}}]}}
+        ],
+        "accessors": [
+            {{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
+              "min": [-1, -1, 0], "max": [1, 1, 0]}},
+            {{"bufferView": 1, "componentType": 5121, "count": 4, "type": "VEC4"}},
+            {{"bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC4"}},
+            {{"bufferView": 3, "componentType": 5123, "count": 6, "type": "SCALAR"}},
+            {{"bufferView": 4, "componentType": 5126, "count": 2, "type": "SCALAR",
+              "min": [0], "max": [1]}},
+            {{"bufferView": 5, "componentType": 5126, "count": 2, "type": "VEC3"}},
+            {{"bufferView": 6, "componentType": 5126, "count": 2, "type": "SCALAR",
+              "min": [0], "max": [2]}},
+            {{"bufferView": 7, "componentType": 5126, "count": 2, "type": "VEC4"}}{accessor}
+        ],
+        "bufferViews": [
+            {{"buffer": 0, "byteOffset": 0, "byteLength": 48}},
+            {{"buffer": 0, "byteOffset": 48, "byteLength": 16}},
+            {{"buffer": 0, "byteOffset": 64, "byteLength": 64}},
+            {{"buffer": 0, "byteOffset": 128, "byteLength": 12}},
+            {{"buffer": 0, "byteOffset": 140, "byteLength": 8}},
+            {{"buffer": 0, "byteOffset": 148, "byteLength": 24}},
+            {{"buffer": 0, "byteOffset": 172, "byteLength": 8}},
+            {{"buffer": 0, "byteOffset": 180, "byteLength": 32}}{view}
+        ],
+        "buffers": [{{"byteLength": {}}}]
+        }}"#,
+        bin.len()
+    );
+    glb(&json, &bin)
+}
+
+#[test]
+fn reads_skins_and_animations() {
+    use crate::data::Values;
+
+    let data = ModelData::from_slice(&rigged()).expect("a valid glTF");
+    assert_eq!(data.nodes[0].skin, Some(0));
+    assert_eq!(data.skins[0].joints, [1]);
+    // The file gives no bind matrices: the joint was bound where the mesh is.
+    assert_eq!(data.skins[0].inverse_bind, [identity()]);
+    let primitive = &data.meshes[0][0];
+    assert_eq!(primitive.joints, [[0; 4]; 4]);
+    assert_eq!(primitive.weights, [[1.0, 0.0, 0.0, 0.0]; 4]);
+
+    let [slide, turn] = data.animations.as_slice() else {
+        panic!("two animations");
+    };
+    assert_eq!(
+        (slide.name.as_deref(), slide.duration),
+        (Some("slide"), 1.0)
+    );
+    let channel = &slide.channels[0];
+    assert_eq!((channel.node, channel.step), (1, false));
+    assert_eq!(channel.times, [0.0, 1.0]);
+    assert_eq!(
+        channel.values,
+        Values::Translation(vec![[0.0; 3], [2.0, 0.0, 0.0]])
+    );
+    assert_eq!((turn.duration, turn.channels[0].step), (2.0, true));
+}
+
+/// A channel blends between its keys, holds outside of them, and a stepped one does not
+/// blend at all; rotations go along the arc.
+#[test]
+fn channels_give_their_value_at_a_time() {
+    use crate::data::{ChannelData, Values};
+
+    let rest = ([9.0; 3], [0.0, 0.0, 0.0, 1.0], [1.0; 3]);
+    let at = |channel: &ChannelData, time: f32| {
+        let mut local = rest;
+        channel.apply(time, &mut local);
+        local
+    };
+    let mut slide = ChannelData {
+        node: 0,
+        times: vec![1.0, 2.0, 4.0],
+        values: Values::Translation(vec![[0.0; 3], [2.0, 0.0, 0.0], [2.0, 4.0, 0.0]]),
+        step: false,
+    };
+    assert_eq!(at(&slide, 0.0).0, [0.0; 3], "before the first key");
+    assert_eq!(at(&slide, 1.5).0, [1.0, 0.0, 0.0]);
+    assert_eq!(at(&slide, 2.0).0, [2.0, 0.0, 0.0]);
+    assert_eq!(at(&slide, 3.0).0, [2.0, 2.0, 0.0]);
+    assert_eq!(at(&slide, 9.0).0, [2.0, 4.0, 0.0], "after the last key");
+    // Only what the channel animates changes.
+    assert_eq!((at(&slide, 1.5).1, at(&slide, 1.5).2), (rest.1, rest.2));
+    slide.step = true;
+    assert_eq!(at(&slide, 1.9).0, [0.0; 3]);
+    assert_eq!(at(&slide, 2.0).0, [2.0, 0.0, 0.0]);
+
+    // Half of a quarter turn about z is an eighth, also the long way round the sign.
+    let quarter = std::f32::consts::FRAC_PI_4;
+    let eighth = quarter / 2.0;
+    for sign in [1.0, -1.0] {
+        let turn = ChannelData {
+            node: 0,
+            times: vec![0.0, 1.0],
+            values: Values::Rotation(vec![
+                [0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, sign * quarter.sin(), sign * quarter.cos()],
+            ]),
+            step: false,
+        };
+        let [x, y, z, w] = at(&turn, 0.5).1;
+        assert!((x.abs() + y.abs()) < 1e-6);
+        assert!(
+            (z - eighth.sin()).abs() < 1e-5 && (w - eighth.cos()).abs() < 1e-5,
+            "{z} {w}"
+        );
+    }
+    let empty = ChannelData {
+        node: 0,
+        times: Vec::new(),
+        values: Values::Scale(Vec::new()),
+        step: false,
+    };
+    assert_eq!(at(&empty, 1.0), rest);
+}
+
+/// An animated joint takes the skinned quad along; the model reports where its nodes are.
+#[test]
+fn animated_model_moves_its_skinned_mesh() {
+    let Some(mut gfx) = graphics() else {
+        return;
+    };
+    let data = ModelData::from_slice(&rigged()).expect("a valid glTF");
+    let mut model = data.upload(&mut gfx);
+    let names: Vec<_> = model.animations().collect();
+    assert_eq!(names, [Some("slide"), Some("turn")]);
+    let slide = model.animation("slide").expect("it is in the file");
+    assert_eq!(model.duration(slide), 1.0);
+    assert_eq!((model.animation("jump"), model.duration(7)), (None, 0.0));
+    let bone = model.node("bone").expect("it is in the file");
+
+    gfx.lights = Lights {
+        ambient_intensity: 1.0,
+        directional: None,
+        ..Default::default()
+    };
+    // Which of the columns 13, 19 and 25 of the middle row show the quad: it is 11 pixels
+    // wide, around column 16 where it was bound.
+    let shown = |gfx: &mut Graphics, model: &crate::Model| {
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let mut painter = frame.painter(gfx);
+        model.draw(&mut painter, identity());
+        drop(painter);
+        gfx.present(frame);
+        let pixels = gfx.read_output().expect("a headless Graphics");
+        [13, 19, 25].map(|x: usize| pixels[(16 * 32 + x) * 4] > 60)
+    };
+    assert_eq!(shown(&mut gfx, &model), [true, true, false], "as bound");
+    model.animate(&mut gfx, slide, 0.5);
+    assert_eq!(shown(&mut gfx, &model), [false, true, true], "moved by 1");
+    assert_eq!(
+        model.node_transform(bone).map(|m| m[3]),
+        Some([1.0, 0.0, 0.0, 1.0])
+    );
+    model.animate(&mut gfx, slide, 5.0);
+    assert_eq!(
+        shown(&mut gfx, &model),
+        [false, false, true],
+        "held at its end"
+    );
+    // An animation that leaves the translation alone has it as in the file.
+    let turn = model.animation("turn").expect("it is in the file");
+    model.animate(&mut gfx, turn, 0.0);
+    assert_eq!(
+        shown(&mut gfx, &model),
+        [true, true, false],
+        "back where it was bound"
+    );
+}
+
+/// A bone that was not at the origin when the mesh was bound turns the mesh about itself:
+/// the file's inverse bind matrix takes a vertex to the bone before the bone moves it.
+#[test]
+fn skinned_mesh_turns_about_its_bone() {
+    let Some(mut gfx) = graphics() else {
+        return;
+    };
+    let data = ModelData::from_slice(&rigged_at(Some([0.0, 1.0, 0.0]))).expect("a valid glTF");
+    assert_eq!(data.skins[0].inverse_bind, [translation([0.0, -1.0, 0.0])]);
+    let mut model = data.upload(&mut gfx);
+
+    gfx.lights = Lights {
+        ambient_intensity: 1.0,
+        directional: None,
+        ..Default::default()
+    };
+    // Whether the quad shows below left of the middle and far above right of it.
+    let shown = |gfx: &mut Graphics, model: &crate::Model| {
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let mut painter = frame.painter(gfx);
+        model.draw(&mut painter, identity());
+        drop(painter);
+        gfx.present(frame);
+        let pixels = gfx.read_output().expect("a headless Graphics");
+        [[13, 19], [24, 8]].map(|[x, y]: [usize; 2]| pixels[(y * 32 + x) * 4] > 60)
+    };
+    // Bone and inverse bind matrix cancel: the quad is where its vertices are, around the
+    // middle.
+    assert_eq!(shown(&mut gfx, &model), [true, false], "as bound");
+    // A quarter turn about the bone at (0, 1) takes the quad from (-1..1, -1..1) to
+    // (0..2, 0..2); about the origin it would cover itself.
+    let turn = model.animation("turn").expect("it is in the file");
+    model.animate(&mut gfx, turn, 2.0);
+    assert_eq!(
+        shown(&mut gfx, &model),
+        [false, true],
+        "turned about the bone"
+    );
 }

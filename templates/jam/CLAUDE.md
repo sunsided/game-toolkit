@@ -598,7 +598,7 @@ All optional features and what they add to the prelude:
 |---------|------|-----|
 | `ui` | `Ui`, `egui` | egui debug overlays |
 | `aseprite` | `SpriteSheet`, `AnimationPlayer`, `Animation`, `Direction`, `FrameRect`, `LoadAseprite` (`ctx.load_aseprite(p)`) | load `.aseprite` / exported sheets + play tagged animations |
-| `gltf` | `Model`, `ModelData`, `LoadGltf` (`ctx.load_gltf(p)`) | load glTF 2.0 models (`.glb`, `.gltf`): `model.draw(&mut p, transform)` draws the meshes with their textures, normal maps and materials, lit by the scene's lights (not PBR: roughness sizes the highlight); `ModelData::from_slice(bytes)` reads without a GPU, `.upload(&mut ctx.gfx)` makes the `Model`; on the web use `.glb` |
+| `gltf` | `Model`, `ModelData`, `LoadGltf` (`ctx.load_gltf(p)`) | load glTF 2.0 models (`.glb`, `.gltf`): `model.draw(&mut p, transform)` draws the meshes with their textures, normal maps and materials, lit by the scene's lights (not PBR: roughness sizes the highlight); `model.animate(&mut ctx.gfx, walk, t % model.duration(walk))` with `walk = model.animation("walk")?` poses it (node animation and skins, skinned on the CPU; one pose per `Model`); `ModelData::from_slice(bytes)` reads without a GPU, `.upload(&mut ctx.gfx)` makes the `Model`; on the web use `.glb` |
 | `ecs` | `ChannelQueue`, `Vec2` (sillyecs glue) | archetype ECS |
 | `synth` | `Synth`, `SynthHandle`, `synth` (`Song`, `Tempo`, `Preset`, ...), `synthie` | chiptune music (`audio.play_synth`) and effects |
 | `vector` | `vello` | high-quality 2D vector graphics (WebGPU only: skipped on WebGL2) |
