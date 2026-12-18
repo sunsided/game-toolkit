@@ -24,6 +24,8 @@ pub enum Scene {
     /// Hills in 100 ground meshes of one material, seen from low above the ground: many
     /// pixels are covered more than once.
     Terrain,
+    /// [`Self::Cubes`] in a material that sorts its instances nearest first.
+    Sorted,
     /// 2 500 cubes under 256 point lights, two of them with shadows.
     Lights,
     /// 2 000 see-through cubes over the ground.
@@ -56,6 +58,14 @@ const TINT_WGSL: &str = "
 }
 ";
 
+/// Lit like the built-in material, for cubes that sort their instances.
+const LIT_WGSL: &str = "
+@fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let lit = in.color.rgb * scene_light(in.world, normalize(in.normal));
+    return vec4<f32>(scene_fog(in.world, lit), in.color.a);
+}
+";
+
 /// See-through, unlit.
 const GLASS_WGSL: &str = "
 @fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
@@ -75,6 +85,8 @@ pub struct World {
     /// The terrain's chunks, farthest from the camera first.
     terrain: Vec<MeshId>,
     glass: MaterialId,
+    /// Lit, with its instances sorted nearest first.
+    sorted: MaterialId,
     /// Heights of the cubes, by grid cell.
     heights: Vec<f32>,
     /// The effect of [`Scene::Graded`].
@@ -135,6 +147,8 @@ impl World {
         let glass =
             MaterialDesc::new("bench.glass", GLASS_WGSL).with_blend(MaterialBlend::Transparent);
         let glass = ctx.gfx.create_material(&glass);
+        let sorted = MaterialDesc::new("bench.sorted", LIT_WGSL).with_sorted_instances();
+        let sorted = ctx.gfx.create_material(&sorted);
         let heights = (0..GRID * GRID)
             .map(|_| 0.5 + 2.5 * ctx.rng.next_f32())
             .collect();
@@ -157,6 +171,7 @@ impl World {
             ground,
             terrain,
             glass,
+            sorted,
             heights,
             grade,
         })
@@ -255,6 +270,7 @@ impl World {
                 }
             }
             Scene::Cubes | Scene::Graded => self.cubes(&mut p, GRID, None),
+            Scene::Sorted => self.cubes(&mut p, GRID, Some(self.sorted)),
             Scene::Lights => self.cubes(&mut p, GRID / 2, None),
             Scene::Glass => self.cubes(&mut p, 45, Some(self.glass)),
             Scene::Terrain => {

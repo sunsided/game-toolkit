@@ -79,6 +79,12 @@ pub struct MaterialDesc<'a> {
     /// ground seen from above hides anyway; they then cost nothing. The front is the side from
     /// which the corners run counter-clockwise. The shadow maps take both sides regardless.
     pub cull_mode: Option<wgpu::Face>,
+    /// Draw the instances of each mesh nearest first, not only the meshes among each other.
+    /// Off by default: sorting costs CPU time for every instance, every frame. It pays for
+    /// instances that cover each other a lot under a costly fragment stage, like dense
+    /// foliage or a crowd; measure with `Graphics::set_pass_timing`. Only with a depth
+    /// buffer, and not for transparent materials, which always draw farthest first.
+    pub sort_instances: bool,
 }
 
 impl<'a> MaterialDesc<'a> {
@@ -92,6 +98,7 @@ impl<'a> MaterialDesc<'a> {
             textured: false,
             vertex_reach: None,
             cull_mode: None,
+            sort_instances: false,
         }
     }
 
@@ -123,6 +130,12 @@ impl<'a> MaterialDesc<'a> {
     /// Skip one side of the triangles; see [`Self::cull_mode`].
     pub fn with_cull_mode(mut self, face: Option<wgpu::Face>) -> Self {
         self.cull_mode = face;
+        self
+    }
+
+    /// Draw the instances of each mesh nearest first; see [`Self::sort_instances`].
+    pub fn with_sorted_instances(mut self) -> Self {
+        self.sort_instances = true;
         self
     }
 }
@@ -181,6 +194,8 @@ struct Material {
     textured: bool,
     /// How far its vertex stage moves a vertex at most; `None` if that is unknown.
     vertex_reach: Option<f32>,
+    /// Whether its instances draw nearest first within a mesh.
+    sort_instances: bool,
     /// One per colour format.
     pipelines: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     /// Depth-only, into the shadow maps, when it casts shadows.
@@ -283,6 +298,7 @@ impl Material {
             } else {
                 Some(0.0)
             },
+            sort_instances: desc.sort_instances,
             pipelines: setup.formats.iter().map(|&f| (f, pipeline(f))).collect(),
             shadow,
         }
@@ -325,6 +341,25 @@ impl Draw {
     /// Draws with the same key share pipeline, texture and buffers, so they form one call.
     fn key(&self) -> (MaterialId, Option<u32>, MeshId) {
         (self.material, self.texture.map(|t| t.0), self.mesh)
+    }
+}
+
+/// Order the opaque and cut-out draws: those of one [`Draw::key`] next to each other, in the
+/// order they were queued, or nearest first (smallest `nearness`) where `sorted` says so of
+/// their material.
+fn order_solid(
+    solid: &mut [Draw],
+    sorted: impl Fn(MaterialId) -> bool,
+    nearness: impl Fn(&Draw) -> u32,
+) {
+    if solid.iter().any(|d| sorted(d.material)) {
+        solid.sort_by_cached_key(|d| {
+            let near = if sorted(d.material) { nearness(d) } else { 0 };
+            (d.key(), near)
+        });
+    } else {
+        // The common case: already grouped draws cost one pass.
+        solid.sort_by_key(Draw::key);
     }
 }
 
@@ -467,9 +502,10 @@ impl MeshBatcher {
         }
         self.uploaded = true;
         // Group by material, texture and mesh so each binds once per group. With a depth test
-        // the nearest comes first, within a group and among the groups of a material: the test
-        // then spares the fragment stage, and the target, what is hidden behind it. Without
-        // one the order decides what shows, so it stays as it is.
+        // the nearest group of a material comes first, and within a group the nearest
+        // instance where the material asks for that: the test then spares the fragment stage,
+        // and the target, what is hidden behind it. Without one the order decides what shows,
+        // so it stays as it is.
         let depth_tested = self.depth_tested;
         let nearness = |mesh: MeshId, instance: &MeshInstance| {
             let bounds = meshes.map.get(&mesh).filter(|_| depth_tested);
@@ -477,8 +513,9 @@ impl MeshBatcher {
                 m.bounds.distance_squared(&instance.model, eye).to_bits()
             })
         };
-        self.solid
-            .sort_by_cached_key(|d| (d.key(), nearness(d.mesh, &d.instance)));
+        let materials = &self.materials;
+        let sorted = |id: MaterialId| depth_tested && materials[id.0 as usize].sort_instances;
+        order_solid(&mut self.solid, sorted, |d| nearness(d.mesh, &d.instance));
         // Farthest first, by the distance of the instance's origin.
         let distance = |i: &MeshInstance| {
             let [x, y, z, _] = i.model[3];
@@ -653,5 +690,44 @@ impl MeshBatcher {
     /// No instances queued since the last [`Self::clear`].
     pub fn is_empty(&self) -> bool {
         self.solid.is_empty() && self.transparent.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A draw of `mesh` at depth `z`, which is also its nearness.
+    fn draw(material: u32, mesh: u32, z: f32) -> Draw {
+        let model = crate::transform::translation([0.0, 0.0, z]);
+        Draw {
+            material: MaterialId(material),
+            mesh: MeshId(mesh),
+            texture: None,
+            instance: MeshInstance::new(model, [1.0; 4]),
+        }
+    }
+
+    #[test]
+    fn instances_sort_nearest_first_only_where_the_material_asks() {
+        let order = |sorted: u32| {
+            let mut solid = vec![
+                draw(1, 7, 3.0),
+                draw(0, 7, 9.0),
+                draw(1, 7, 1.0),
+                draw(0, 7, 4.0),
+                draw(1, 7, 2.0),
+            ];
+            let near = |d: &Draw| d.instance.model[3][2] as u32;
+            order_solid(&mut solid, |m| m.0 == sorted, near);
+            let seen = solid.iter().map(|d| (d.material.0, d.instance.model[3][2]));
+            seen.collect::<Vec<_>>()
+        };
+        // Material 1 sorts, material 0 keeps the order it was queued in.
+        let sorted = [(0, 9.0), (0, 4.0), (1, 1.0), (1, 2.0), (1, 3.0)];
+        assert_eq!(order(1), sorted);
+        // No material sorts: grouped, each in the order it was queued in.
+        let queued = [(0, 9.0), (0, 4.0), (1, 3.0), (1, 1.0), (1, 2.0)];
+        assert_eq!(order(99), queued);
     }
 }

@@ -11,6 +11,9 @@ All notable changes to this project are documented here. The format is based on
 - `MaterialDesc::cull_mode` and `with_cull_mode`: a material can skip the back (or front) of its
   triangles in the colour passes. `None`, the default, draws both sides as before. The front is
   the side whose corners run counter-clockwise.
+- `MaterialDesc::sort_instances` and `with_sorted_instances`: also draw the instances of each
+  mesh nearest first. Off by default, as it costs CPU time for every instance (about 0.8 ms for
+  10 000); it pays where instances cover each other under a costly fragment stage.
 - GPU time per render pass: `Graphics::set_pass_timing(true)` times the toolkit's passes
   (`shadow.pass`, `mesh.pass`, `painter.pass`, `hdr.tonemap`, `post.pass`, `blit.pass`, ...) and
   those of `CustomPass::begin_render_pass` and `ShadowCast::begin_render_pass` on the GPU's clock,
@@ -24,16 +27,18 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
-- With a depth buffer, opaque and cut-out meshes of one material draw nearest first (by the box
-  around each mesh) instead of in the order of their mesh ids, so the depth test rejects what is
-  hidden before it is shaded and written. Without a depth buffer the order is as before.
+- With a depth buffer, the opaque and cut-out meshes of one material draw nearest first (by the
+  box around each mesh) instead of in the order of their mesh ids, so the depth test rejects what
+  is hidden before it is shaded and written. The instances of one mesh keep the order they were
+  queued in, unless the material asks otherwise (`sort_instances`). Without a depth buffer the
+  order is as before.
 - With HDR and MSAA, the passes into the 3D scene no longer resolve its samples each; the scene
   is resolved once, when it is complete. `CustomPass::resolve_target` is `None` in a
   `Frame::custom` pass into the HDR scene, so the resolved scene can no longer be read between
   scene passes.
 - Bloom and the tonemap read the output of the `PostStage::Scene` effects directly instead of a
   copy of it in the scene texture.
-- `MaterialDesc` has the new public field `cull_mode`.
+- `MaterialDesc` has the new public fields `cull_mode` and `sort_instances`.
 
 ### Fixed
 

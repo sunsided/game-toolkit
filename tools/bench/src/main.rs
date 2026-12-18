@@ -74,7 +74,13 @@ fn three_d(config: &mut AppConfig) {
     config.msaa_samples = 4;
 }
 
-const SCENES_3D: &[Scene] = &[Scene::Cubes, Scene::Terrain, Scene::Lights, Scene::Glass];
+const SCENES_3D: &[Scene] = &[
+    Scene::Cubes,
+    Scene::Sorted,
+    Scene::Terrain,
+    Scene::Lights,
+    Scene::Glass,
+];
 
 const SUITES: &[Suite] = &[
     Suite {
@@ -102,6 +108,7 @@ const SUITES: &[Suite] = &[
         name: "3d-hdr",
         scenes: &[
             Scene::Cubes,
+            Scene::Sorted,
             Scene::Terrain,
             Scene::Lights,
             Scene::Glass,
