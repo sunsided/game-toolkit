@@ -43,9 +43,10 @@ struct Args {
     #[arg(long)]
     suite: Option<String>,
     /// Frames measured per scene, after the warm-up.
-    #[arg(long, default_value_t = 240)]
+    #[arg(long, default_value_t = 240, value_parser = clap::value_parser!(u32).range(1..))]
     frames: u32,
-    /// Write the results to this file, for a later `--compare`.
+    /// Write the results to this file, for a later `--compare`: another file than that one.
+    /// A run that saves is not measured a second time.
     #[arg(long)]
     save: Option<PathBuf>,
     /// Compare with the results in this file and fail when a scene got slower.
@@ -382,6 +383,11 @@ fn warn_if_gpu_is_shared() {
 fn main() -> Result<()> {
     env_logger::init();
     let args = ARGS.get_or_init(Args::parse);
+    // The suites append to the saved file while later ones still read the baseline.
+    anyhow::ensure!(
+        args.save.is_none() || args.save != args.compare,
+        "--save and --compare name the same file"
+    );
     let Some(name) = &args.suite else {
         return run_all(args);
     };
