@@ -160,3 +160,16 @@ impl Ui {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// egui takes emoji and most of its icons from fonts it ships behind a feature of their
+    /// own; without that feature they show as boxes.
+    #[test]
+    fn egui_has_its_emoji_and_icon_fonts() {
+        let fonts = egui::FontDefinitions::default();
+        for font in ["NotoEmoji-Regular", "emoji-icon-font"] {
+            assert!(fonts.font_data.contains_key(font), "{font} is missing");
+        }
+    }
+}
