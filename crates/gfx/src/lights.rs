@@ -23,7 +23,9 @@ pub const MAX_DIRECTIONAL_SHADOWS: usize = 4;
 /// WGSL for your own shaders: the `scene` uniform at `@group(1) @binding(0)` (bind
 /// `Graphics::scene_bind_group` there) and `scene_light(world, normal)`, the light arriving at a
 /// surface point (multiply with the albedo), and `scene_fog(world, color)`, which fades a
-/// colour into the fog. Everything in linear colour.
+/// colour into the fog. `scene_lit(world, normal, shininess)` gives that light as `diffuse`
+/// together with the Blinn-Phong highlights of the lights as `specular`, to add on top.
+/// Everything in linear colour.
 pub const SCENE_WGSL: &str = include_str!("scene.wgsl");
 
 /// Light from one direction, like the sun.

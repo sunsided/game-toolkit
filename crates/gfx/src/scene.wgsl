@@ -153,13 +153,37 @@ fn scene_point_lit(p: ScenePoint, world: vec3<f32>, n: vec3<f32>) -> f32 {
     return lit / 5.0;
 }
 
-// Share of the light of a lamp that arrives at `world` on a surface facing `n`, without shadows.
-fn scene_point_share(pos_range: vec4<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
+// The light of a lamp that arrives at `world`, without shadows and whatever the surface faces:
+// xyz is the unit direction to the lamp, w the share of its light.
+fn scene_point_reach(pos_range: vec4<f32>, world: vec3<f32>) -> vec4<f32> {
     let d = pos_range.xyz - world;
     let dist = length(d);
     let window = clamp(1.0 - dist / pos_range.w, 0.0, 1.0);
-    let falloff = window * window / (1.0 + dist * dist);
-    return max(dot(n, d / max(dist, 1e-4)), 0.0) * falloff;
+    return vec4<f32>(d / max(dist, 1e-4), window * window / (1.0 + dist * dist));
+}
+
+// Share of the light of a lamp that arrives at `world` on a surface facing `n`, without shadows.
+fn scene_point_share(pos_range: vec4<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
+    let reach = scene_point_reach(pos_range, world);
+    return max(dot(n, reach.xyz), 0.0) * reach.w;
+}
+
+// What the lights give a surface: `diffuse` is what its own colour is multiplied with,
+// `specular` the highlights that are added on top (times how much it mirrors).
+struct SceneLit {
+    diffuse: vec3<f32>,
+    specular: vec3<f32>,
+};
+
+// What `light` from the unit direction `l` gives a surface facing `n` that is seen from the
+// unit direction `v`, both towards the surface's outside. `shininess` is the Blinn-Phong
+// exponent of the highlight; 0 is a matt surface, without one.
+fn scene_shade(light: vec3<f32>, l: vec3<f32>, n: vec3<f32>, v: vec3<f32>, shininess: f32) -> SceneLit {
+    var lit = SceneLit(light * max(dot(n, l), 0.0), vec3<f32>(0.0));
+    if shininess > 0.0 {
+        lit.specular = light * pow(max(dot(n, normalize(l + v)), 0.0), shininess);
+    }
+    return lit;
 }
 
 // Where texel `i` of a cluster texture is.
@@ -167,13 +191,14 @@ fn scene_cluster_texel(i: u32) -> vec2<u32> {
     return vec2<u32>(i % SCENE_CLUSTER_ROW, i / SCENE_CLUSTER_ROW);
 }
 
-// The light of the point lights beyond `scene.points`. Only those that reach the cluster of
-// `world` are looked at. Places out of view take a cluster at the edge of it, which may not have
-// all their lights. Those beside or behind the eye have no place in the picture, hence `max`.
-fn scene_clustered_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    var light = vec3<f32>(0.0);
+// What the point lights beyond `scene.points` give a surface at `world` facing `n`, seen from
+// `v`. Only those that reach the cluster of `world` are looked at. Places out of view take a
+// cluster at the edge of it, which may not have all their lights. Those beside or behind the eye
+// have no place in the picture, hence `max`.
+fn scene_clustered_lit(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, shininess: f32) -> SceneLit {
+    var lit = SceneLit(vec3<f32>(0.0), vec3<f32>(0.0));
     if scene.cluster_params.z == 0.0 {
-        return light;
+        return lit;
     }
     let p = scene.cluster_view * vec4<f32>(world, 1.0);
     let first = scene.cluster_params.x;
@@ -187,36 +212,67 @@ fn scene_clustered_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     for (var i = begin; i < end; i++) {
         let number = textureLoad(scene_cluster_lists, scene_cluster_texel(i), 0).r;
         let pos_range = textureLoad(scene_cluster_lights, scene_cluster_texel(number * 2u), 0);
-        let received = scene_point_share(pos_range, world, n);
-        if received > 0.0 {
-            light += received * textureLoad(scene_cluster_lights, scene_cluster_texel(number * 2u + 1u), 0).rgb;
+        let reach = scene_point_reach(pos_range, world);
+        if reach.w > 0.0 && dot(n, reach.xyz) > 0.0 {
+            let color = textureLoad(scene_cluster_lights, scene_cluster_texel(number * 2u + 1u), 0).rgb;
+            let one = scene_shade(color * reach.w, reach.xyz, n, v, shininess);
+            lit.diffuse += one.diffuse;
+            lit.specular += one.specular;
         }
     }
-    return light;
+    return lit;
 }
 
-// The light of all point lights at `world` on a surface facing `n` (unit length), with shadows.
-fn scene_points_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    var light = scene_clustered_light(world, n);
+// What all point lights give a surface at `world` facing `n` (unit length), seen from `v`, with
+// shadows.
+fn scene_points_lit(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, shininess: f32) -> SceneLit {
+    var lit = scene_clustered_lit(world, n, v, shininess);
     for (var i = 0u; i < min(scene.counts.x, 8u); i++) {
         let p = scene.points[i];
-        let share = scene_point_share(p.pos_range, world, n);
-        if share > 0.0 {
-            light += p.color.rgb * share * scene_point_lit(p, world, n);
+        let reach = scene_point_reach(p.pos_range, world);
+        if reach.w > 0.0 && dot(n, reach.xyz) > 0.0 {
+            let light = p.color.rgb * reach.w * scene_point_lit(p, world, n);
+            let one = scene_shade(light, reach.xyz, n, v, shininess);
+            lit.diffuse += one.diffuse;
+            lit.specular += one.specular;
         }
     }
-    return light;
+    return lit;
+}
+
+// The light of the point lights beyond `scene.points`, diffuse only.
+fn scene_clustered_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    return scene_clustered_lit(world, n, vec3<f32>(0.0), 0.0).diffuse;
+}
+
+// The light of all point lights at `world` on a surface facing `n` (unit length), with shadows,
+// diffuse only.
+fn scene_points_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    return scene_points_lit(world, n, vec3<f32>(0.0), 0.0).diffuse;
+}
+
+// What the scene's lights give the point `world` on a surface facing `n` (unit length):
+// ambient, the directional light and the point lights, with their shadows, each looked up
+// once. `shininess` is the Blinn-Phong exponent of the highlights: around 8 for a dull sheen,
+// 64 for plastic, 500 for polished metal or water; 0 leaves them out. Use it as
+// `color * lit.diffuse + mirrors * lit.specular`.
+fn scene_lit(world: vec3<f32>, n: vec3<f32>, shininess: f32) -> SceneLit {
+    let v = normalize(scene.eye_time.xyz - world);
+    var lit = scene_points_lit(world, n, v, shininess);
+    lit.diffuse += scene.ambient.rgb;
+    if dot(n, scene.dir_direction.xyz) > 0.0 {
+        let light = scene.dir_color.rgb * scene_dir_lit(world, n);
+        let one = scene_shade(light, scene.dir_direction.xyz, n, v, shininess);
+        lit.diffuse += one.diffuse;
+        lit.specular += one.specular;
+    }
+    return lit;
 }
 
 // Light arriving at the point `world` on a surface facing `n` (unit length), diffuse only:
 // ambient, the directional light and the point lights, with their shadows.
 fn scene_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    var light = scene.ambient.rgb;
-    let facing = max(dot(n, scene.dir_direction.xyz), 0.0);
-    if facing > 0.0 {
-        light += scene.dir_color.rgb * facing * scene_dir_lit(world, n);
-    }
-    return light + scene_points_light(world, n);
+    return scene_lit(world, n, 0.0).diffuse;
 }
 
 // How much of the view from the eye to `world` the fog hides, 0..1: uniform haze plus the

@@ -432,7 +432,10 @@ Lighting: `ctx.gfx.lights` (`Lights`) holds `ambient` + `ambient_intensity`, an 
 is the classic look: a white light from the upper right plus 25% ambient, no fog. Your own
 shaders get the same lighting by prepending `SCENE_WGSL` and binding
 `ctx.gfx.scene_bind_group()` at group 1: `scene_light(world, normal)` and
-`scene_fog(world, color)`. There may be hundreds of `points`: only the first
+`scene_fog(world, color)`. For highlights (wet stone, metal, water) use
+`let lit = scene_lit(world, normal, shininess);` and `color * lit.diffuse + mirrors * lit.specular`
+(Blinn-Phong: 8 is a dull sheen, 64 plastic, 500 polished; shadowed lights give none). There may
+be hundreds of `points`: only the first
 `MAX_POINT_LIGHTS` (8) cost something in every pixel and may cast shadows, all others are sorted
 by the part of `camera3d`'s view they reach. Keep their `range` small.
 

@@ -1796,6 +1796,69 @@ fn lights_in_clusters_shine_like_the_first_ones() {
     }
 }
 
+/// `scene_lit` adds the highlight of a light where the surface mirrors it to the eye, and none
+/// where the light is shadowed; with a shininess of 0 there is none at all.
+#[test]
+fn shiny_material_shows_the_highlight_of_an_unshadowed_light() {
+    use crate::{DirectionalLight, DirectionalShadow, Lights};
+
+    // Only the highlights show.
+    const SHINY: &str = "
+        @fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+            return vec4<f32>(scene_lit(in.world, normalize(in.normal), 3000.0).specular, 1.0);
+        }";
+    const MATT: &str = "
+        @fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+            return vec4<f32>(scene_lit(in.world, normalize(in.normal), 0.0).specular, 1.0);
+        }";
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    // The light is straight behind the eye, so the ground mirrors it where the eye looks
+    // straight at it: in the middle columns, not at the right edge.
+    let lights = |shadow| Lights {
+        ambient_intensity: 0.0,
+        directional: Some(DirectionalLight {
+            direction: [0.0, 0.0, -1.0],
+            color: Color::WHITE,
+            intensity: 1.0,
+            shadow,
+        }),
+        ..Lights::default()
+    };
+    let ground = |material| Quad {
+        x: [-1.0, 1.0],
+        z: 0.5,
+        normal: [0.0, 0.0, -1.0],
+        tint: [1.0; 4],
+        material: Some((material, crate::MaterialBlend::Opaque)),
+    };
+    let eye = [0.0, 0.0, -5.0];
+    let shiny = draw_quads(&device, &queue, &lights(None), eye, &[ground(SHINY)]);
+    let (middle, edge) = (column(&shiny, 4), column(&shiny, 7));
+    assert!(
+        middle > 200 && edge < 10,
+        "highlight {middle}, beside it {edge}"
+    );
+    let matt = draw_quads(&device, &queue, &lights(None), eye, &[ground(MATT)]);
+    assert_eq!(column(&matt, 4), 0, "no highlight on a matt surface");
+
+    // A strip between the light and the middle of the ground takes the highlight away.
+    let shadow = Some(DirectionalShadow {
+        center: [0.0; 3],
+        radius: 2.0,
+    });
+    let cast = Some(Cast::Strip([-0.5, 0.5]));
+    let lights = (&lights(shadow), &[][..]);
+    let quads = [ground(SHINY)];
+    let shaded = draw_quads_and_cast(&device, &queue, lights, eye, &quads, None, cast);
+    assert!(
+        column(&shaded, 4) < 10,
+        "in the shadow: {}",
+        column(&shaded, 4)
+    );
+}
+
 /// A point light behind a strip shadows the ground behind it, through the cube map.
 #[test]
 fn point_light_casts_mesh_shadows() {
