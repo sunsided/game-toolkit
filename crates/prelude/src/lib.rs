@@ -43,7 +43,7 @@ pub mod prelude {
         MAX_DIRECTIONAL_SHADOWS, MAX_POINT_LIGHTS, MAX_POINT_SHADOWS, MESH_WGSL, Mat4,
         MaterialBlend, MaterialDesc, MaterialId, MeshBuffers, MeshId, MeshIndex, MeshInstance,
         MeshVertex, Painter, PassTiming, PointLight, PointShadow, PostEffect, PostEffectId,
-        PostPass, PostStage, SCENE_WGSL, ScaleFilter, ScaleMode, SceneCamera, ScenePainter,
+        PostPass, PostStage, Ray, SCENE_WGSL, ScaleFilter, ScaleMode, SceneCamera, ScenePainter,
         SceneView, ShaderEffect, ShadowCast, SpriteInstance, TextureId, TextureWrap, Tilemap,
         Tonemap, transform, wgpu,
     };

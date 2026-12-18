@@ -33,6 +33,10 @@ All notable changes to this project are documented here. The format is based on
   or sprite shows. `resize_scene_view`, `scene_view_size` and `remove_scene_view` manage it. A
   view uses the frame's lights and shadow maps, casts no shadows, and takes no custom passes
   yet.
+- Picking and labels in 3D: `Camera3D::screen_ray(at, size)` gives the `Ray` into the scene under
+  a pixel, with `Ray::hits_plane` (the place on the ground under the mouse), `hits_sphere` and
+  `at`; `Camera3D::world_to_screen(world, size)` gives the pixel a place shows at. `Graphics`
+  has both for its own camera and size: `gfx.screen_ray(x, y)`, `gfx.world_to_screen(world)`.
 - Instance sets: `Graphics::create_instance_set(mesh, material, &instances)` (and
   `_textured`) keeps mesh instances on the GPU, and `Painter::instances(set)` /
   `ScenePainter::instances(set)` draws them all without queueing, sorting and uploading each

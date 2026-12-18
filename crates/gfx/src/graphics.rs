@@ -8,7 +8,7 @@ use winit::window::Window;
 
 use crate::bitmap_font::BitmapFont;
 use crate::camera::{Camera2D, CameraUniform};
-use crate::camera3d::{Camera, Camera3D};
+use crate::camera3d::{Camera, Camera3D, Ray};
 use crate::canvas::{self, Blit, Canvas, CanvasRect, RenderTexture, ScaleFilter, ScaleMode};
 use crate::clusters::Clusters;
 use crate::color::Color;
@@ -1403,6 +1403,22 @@ impl Graphics {
     fn scaled(&self, size: [u32; 2]) -> [u32; 2] {
         let max_side = self.device.limits().max_texture_dimension_2d;
         size.map(|side| ((side as f32 * self.scene_scale).round() as u32).clamp(1, max_side))
+    }
+
+    /// The ray into the scene under a pixel of the painter's target, e.g.
+    /// `ctx.input.mouse_pos()`, for [`Self::camera3d`]: see [`Camera3D::screen_ray`].
+    pub fn screen_ray(&self, x: f32, y: f32) -> Ray {
+        let (width, height) = self.size();
+        self.camera3d
+            .screen_ray([x, y], [width as f32, height as f32])
+    }
+
+    /// Where a place in the scene shows on the painter's target, in pixels from the top left
+    /// corner, for [`Self::camera3d`]: see [`Camera3D::world_to_screen`].
+    pub fn world_to_screen(&self, world: [f32; 3]) -> Option<[f32; 2]> {
+        let (width, height) = self.size();
+        self.camera3d
+            .world_to_screen(world, [width as f32, height as f32])
     }
 
     /// Whether the 3D scene draws into the HDR target (`GraphicsConfig::hdr`, if the adapter

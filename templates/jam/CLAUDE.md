@@ -370,6 +370,10 @@ ctx.gfx.camera3d.eye = [2.5, 2.0, 3.5];               // perspective Camera3D (3
 // ctx.gfx.camera3d.ortho_height = Some(6.0);         // orthographic instead: 6 world units tall
 // ctx.gfx.camera3d.shift = [0.0, 0.2];               // lens shift: look up, verticals stay vertical
 // ctx.gfx.camera3d.design_aspect = Some(16.0 / 9.0); // keep a 16:9 width on narrower windows
+let (x, y) = ctx.input.mouse_pos();
+let ray = ctx.gfx.screen_ray(x, y);                   // Ray { origin, direction } under the mouse
+let ground = ray.hits_plane([0.0; 3], [0.0, 1.0, 0.0]); // Option<[f32; 3]>; hits_sphere(center, r) -> distance
+let label = ctx.gfx.world_to_screen([0.0, 2.0, 0.0]); // Option<[f32; 2]>: pixels, None behind the camera
 ctx.gfx.request_screenshot("shot.png");               // saves the next presented frame (native only)
 let rt = ctx.gfx.register_texture(texture, view, Some("rt")); // your own wgpu::Texture + view -> TextureId
 // ctx.gfx.camera is the 2D Camera2D.
