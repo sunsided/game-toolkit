@@ -1024,6 +1024,7 @@ fn draw_quads_and_cast(
         scene: &scene_uniform_bg,
         state,
         eye,
+        view_proj,
         timer: &PassTimer::default(),
     };
     batcher.draw_shadows(device, queue, registries, &mut encoder, shadow_binds);
@@ -1038,6 +1039,7 @@ fn draw_quads_and_cast(
             camera: &camera_bg,
             scene: &scene_bg,
             eye,
+            view_proj,
             timer: &PassTimer::default(),
         },
     );

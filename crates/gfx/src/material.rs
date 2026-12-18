@@ -7,10 +7,12 @@
 use std::ops::Range;
 
 use crate::casters::{self, ShadowArea};
-use crate::mesh::{MeshId, MeshInstance, MeshRegistry, MeshVertex};
+use crate::frustum::Frustum;
+use crate::mesh::{Bounds, MeshId, MeshInstance, MeshRegistry, MeshVertex};
 use crate::target::Targets;
 use crate::texture::{TextureId, TextureRegistry};
 use crate::timing::PassTimer;
+use crate::transform::Mat4;
 
 /// WGSL every material is compiled with, ahead of its own source: the vertex and instance
 /// attributes (`MeshVertexIn`, `mesh_model`), the camera (`camera.view_proj`, group 0), the
@@ -70,9 +72,11 @@ pub struct MaterialDesc<'a> {
     /// ([`MATERIAL_TEXTURE_WGSL`]). `mesh_ex` draws it with a white texture.
     pub textured: bool,
     /// How far its own `vs_main` moves a vertex at most from where `mesh_vertex` puts it, in
-    /// world units. Along the light does not count while it draws shadow maps. With it, a
-    /// shadow area of the directional light skips the instances it doesn't need; `None`, the
-    /// default, draws them into every area. Not needed without an own `vs_main`.
+    /// world units and in any direction. (What it moves along the light only while it draws
+    /// shadow maps does not count.) With it, the scene pass skips the instances the camera
+    /// cannot see and a shadow area of the directional light those it doesn't need; `None`, the
+    /// default, draws every instance in both. Not needed without an own `vs_main`: those
+    /// instances are always sorted out by the box around their mesh.
     pub vertex_reach: Option<f32>,
     /// Which side of its triangles is not drawn: `None`, the default, draws both.
     /// `Some(wgpu::Face::Back)` skips the triangles seen from behind, which a closed mesh or a
@@ -152,6 +156,8 @@ pub(crate) struct MeshBinds<'a> {
     pub scene: &'a wgpu::BindGroup,
     /// The camera position.
     pub eye: [f32; 3],
+    /// World to the camera's clip space: instances it cannot see are not drawn.
+    pub view_proj: Mat4,
     pub timer: &'a PassTimer,
 }
 
@@ -168,6 +174,9 @@ pub(crate) struct ShadowBinds<'a> {
     pub state: crate::shadow::ShadowState,
     /// The camera position, for sorting transparent instances.
     pub eye: [f32; 3],
+    /// World to the scene camera's clip space, see [`MeshBinds::view_proj`]: the instances
+    /// are sorted out once for the shadow passes and the scene pass.
+    pub view_proj: Mat4,
     pub timer: &'a PassTimer,
 }
 
@@ -410,6 +419,50 @@ fn runs_of_area(runs: &[Run], areas: &[u8], bit: u8, flat: &mut Vec<MeshInstance
     picked
 }
 
+/// The `runs` that `view` may see any of, each with the instances it may see: the run as it
+/// is if that is all of them, else those appended to `flat` once more. `reach` gives the box
+/// around a run's mesh and how far its material's vertex stage moves a vertex; a run without
+/// them is kept whole.
+fn runs_in_view(
+    runs: &[Run],
+    reach: impl Fn(MaterialId, MeshId) -> Option<(Bounds, f32)>,
+    view: &Frustum,
+    flat: &mut Vec<MeshInstance>,
+) -> Vec<Run> {
+    let mut picked = Vec::with_capacity(runs.len());
+    for run in runs {
+        let (material, _, mesh) = run.key;
+        let Some((bounds, reach)) = reach(material, mesh) else {
+            picked.push(Run {
+                instances: run.instances.clone(),
+                ..*run
+            });
+            continue;
+        };
+        let range = run.instances.start as usize..run.instances.end as usize;
+        let sees = |instance: &MeshInstance| view.sees(&instance.model, &bounds, reach);
+        // Most runs are in view as a whole, or not at all: copy nothing until one differs.
+        let hidden = flat[range.clone()].iter().position(|i| !sees(i));
+        let instances = match hidden {
+            None => run.instances.clone(),
+            Some(first) => {
+                let start = flat.len();
+                flat.extend_from_within(range.start..range.start + first);
+                for i in range.start + first + 1..range.end {
+                    if sees(&flat[i]) {
+                        flat.push(flat[i]);
+                    }
+                }
+                start as u32..flat.len() as u32
+            }
+        };
+        if !instances.is_empty() {
+            picked.push(Run { instances, ..*run });
+        }
+    }
+    picked
+}
+
 /// The meshes and textures queued draws name.
 #[derive(Copy, Clone)]
 pub(crate) struct Registries<'a> {
@@ -434,6 +487,9 @@ pub(crate) struct MeshBatcher {
     runs: Vec<Run>,
     /// What each shadow area of the directional light draws of them, in `instance_vb` as well.
     area_runs: Vec<Vec<Run>>,
+    /// What the camera may see of them, which is what the scene pass draws; in `instance_vb`
+    /// as well.
+    view_runs: Vec<Run>,
     /// Whether the colour passes test depth, so that the order of opaque instances is free.
     depth_tested: bool,
 }
@@ -458,6 +514,7 @@ impl MeshBatcher {
             flat: Vec::new(),
             runs: Vec::new(),
             area_runs: Vec::new(),
+            view_runs: Vec::new(),
             depth_tested: setup.depth_format.is_some(),
         }
     }
@@ -494,6 +551,7 @@ impl MeshBatcher {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         eye: [f32; 3],
+        view_proj: &Mat4,
         meshes: &MeshRegistry,
         areas: &[ShadowArea],
     ) {
@@ -544,6 +602,22 @@ impl MeshBatcher {
                 runs
             })
             .collect();
+        let before = self.flat.len();
+        let materials = &self.materials;
+        // A vertex stage that moves vertices by an unknown distance may bring any instance
+        // into view.
+        let reach = |material: MaterialId, mesh: MeshId| {
+            let reach = materials[material.0 as usize].vertex_reach?;
+            Some((meshes.map.get(&mesh)?.bounds, reach))
+        };
+        let view = Frustum::new(view_proj);
+        self.view_runs = runs_in_view(&self.runs, reach, &view, &mut self.flat);
+        log::trace!(
+            "in view: {} of {} runs, {} instances copied",
+            self.view_runs.len(),
+            self.runs.len(),
+            self.flat.len() - before
+        );
         if self.flat.len() > self.capacity {
             self.capacity = self.flat.len().next_power_of_two();
             self.instance_vb = device.create_buffer(&wgpu::BufferDescriptor {
@@ -635,12 +709,13 @@ impl MeshBatcher {
             scene,
             state,
             eye,
+            view_proj,
             timer,
         } = binds;
         if self.is_empty() || passes.is_empty() {
             return;
         }
-        self.upload(device, queue, eye, registries.meshes, areas);
+        self.upload(device, queue, eye, &view_proj, registries.meshes, areas);
         for (i, target) in passes.iter().enumerate() {
             let load = state.load();
             let mut pass =
@@ -665,7 +740,8 @@ impl MeshBatcher {
         if self.is_empty() {
             return;
         }
-        self.upload(device, queue, binds.eye, registries.meshes, &[]);
+        let meshes = registries.meshes;
+        self.upload(device, queue, binds.eye, &binds.view_proj, meshes, &[]);
         let stage = Stage::Colour(binds.format);
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -678,7 +754,7 @@ impl MeshBatcher {
         });
         pass.set_bind_group(0, binds.camera, &[]);
         pass.set_bind_group(1, binds.scene, &[]);
-        self.record(&mut pass, registries, &self.runs, stage);
+        self.record(&mut pass, registries, &self.view_runs, stage);
     }
 
     /// Take the queued draws that sample `texture` out of the queue. Returns how many.
@@ -738,5 +814,46 @@ mod tests {
         // No material sorts: grouped, each in the order it was queued in.
         let queued = [(0, 9.0), (0, 4.0), (1, 3.0), (1, 1.0), (1, 2.0)];
         assert_eq!(order(99), queued);
+    }
+
+    #[test]
+    fn the_scene_pass_draws_only_the_instances_in_view() {
+        let bounds = Bounds {
+            center: [0.0; 3],
+            half: [0.5; 3],
+        };
+        let mut camera = crate::Camera3D::new(1.0);
+        (camera.eye, camera.target) = ([0.0; 3], [0.0, 0.0, -1.0]);
+        let view = Frustum::new(&crate::Camera::view_proj(&camera));
+
+        // Material 0 and 1 leave vertices where they are, 2 moves them by who knows how much;
+        // mesh 9 is not known.
+        let reach = |material: MaterialId, mesh: MeshId| {
+            (material.0 < 2 && mesh.0 < 9).then_some((bounds, 0.0))
+        };
+        let (ahead, behind) = (-10.0, 10.0);
+        let draws = [
+            draw(0, 7, ahead),
+            draw(0, 7, ahead),
+            draw(0, 8, behind),
+            draw(1, 7, ahead),
+            draw(1, 7, behind),
+            draw(1, 7, ahead),
+            draw(2, 7, behind),
+            draw(0, 9, behind),
+        ];
+        let mut flat = Vec::new();
+        let runs = collect_runs(draws.iter(), &mut flat);
+        let seen = runs_in_view(&runs, reach, &view, &mut flat);
+
+        let ranges: Vec<_> = seen
+            .iter()
+            .map(|run| (run.key.0.0, run.instances.clone()))
+            .collect();
+        // All in view: the run as it is. None: no run. Some: copies after what was there.
+        // Unknown reach or mesh: the run as it is.
+        assert_eq!(ranges, [(0, 0..2), (1, 8..10), (2, 6..7), (0, 7..8)]);
+        assert_eq!(flat.len(), 10);
+        assert!(flat[8..].iter().all(|i| i.model[3][2] == ahead));
     }
 }

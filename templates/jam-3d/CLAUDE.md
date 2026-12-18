@@ -463,6 +463,11 @@ complete ones far away, add larger areas around the first (cascades), smallest f
 radius: 60.0 }]`. Each is another pass; give materials with their own `vs_main`
 `.with_vertex_reach(metres)`, the most it moves a vertex, so areas can skip what they don't need.
 
+Meshes the camera cannot see are not drawn (the box around each instance against the camera's
+view), so queue the whole level if that is simpler. A material with its own `vs_main` is only
+sorted out with `.with_vertex_reach(metres)`: without it every instance is drawn, as the toolkit
+cannot know where the vertices end up.
+
 HDR: `AppConfig::hdr: true` draws meshes into a floating-point target, so lights may be
 brighter than white (`intensity` above 1), then blooms the bright parts and tonemaps it (ACES)
 before the 2D layers draw on top. The clear colour goes through the tonemap too, so fog of the
