@@ -482,7 +482,10 @@ frame is measured). Labels are the toolkit's (`shadow.pass`, `mesh.pass`, `paint
 `hdr.resolve`, `hdr.bloom`, `hdr.tonemap`, `post.pass`, `blit.pass`) and those you give
 `pass.begin_render_pass(label)`. A pass set up by hand joins in with
 `timestamp_writes: pass.pass_timestamps("name")`. Measure before optimising: a slow `mesh.pass`
-with few triangles is overdraw or a costly fragment shader, not the draw calls.
+with few triangles is overdraw or a costly fragment shader, not the draw calls. If the pixels of
+the 3D scene are what costs, `ctx.gfx.set_scene_scale(0.75)` (HDR only) draws the scene on 56 % of
+them and stretches it under the 2D content, which stays sharp; `ctx.gfx.scene_size()` is the
+size scene passes then draw at.
 
 ## AppConfig (in `main`)
 

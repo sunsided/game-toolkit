@@ -2603,3 +2603,147 @@ fn scene_view_clears_to_its_own_colour() {
     assert_pixel(presented(&gfx, [16, 16]), [0, 0, 255, 255]);
     assert_pixel(presented(&gfx, [30, 1]), [0, 0, 0, 255]);
 }
+
+/// A scaled HDR scene is drawn on fewer pixels, with a depth of its own, and stretched onto
+/// the painter's target, where 2D content keeps its size.
+#[test]
+fn scene_scale_draws_the_hdr_scene_smaller_and_stretches_it() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        msaa_samples: 4,
+        hdr: true,
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [64, 64], &config);
+    gfx.set_scene_scale(0.5);
+    assert_eq!(gfx.scene_size(), (32, 32));
+    assert_eq!(gfx.size(), (64, 64));
+    let quad = lit_quad(&mut gfx);
+
+    let mut frame = gfx.begin_frame().expect("a headless frame");
+    let mut size = [0; 2];
+    frame.custom(&mut gfx, |pass| size = pass.size());
+    assert_eq!(size, [32, 32], "a scene pass draws at the scene's size");
+    let mut painter = frame.painter(&mut gfx);
+    painter.mesh(quad, crate::transform::identity(), [0.0, 1.0, 0.0, 1.0]);
+    painter.rect([0.0, 0.0], [8.0, 8.0], [1.0, 0.0, 0.0, 1.0]);
+    drop(painter);
+    // After the 2D content the scene is closed: this mesh draws at full size, against the
+    // painter's own depth, which was cleared too.
+    let left = crate::transform::translation([-2.2, 0.0, 0.0]);
+    frame
+        .painter(&mut gfx)
+        .mesh(quad, left, [0.0, 0.0, 1.0, 1.0]);
+    gfx.present(frame);
+
+    let [r, g, b, _] = presented(&gfx, [32, 32]);
+    assert!(g > 150 && r < 60 && b < 60, "the mesh {:?}", [r, g, b]);
+    assert_pixel(presented(&gfx, [2, 2]), [255, 0, 0, 255]);
+    assert_pixel(presented(&gfx, [9, 32]), [0, 0, 255, 255]);
+    let [r, g, b, _] = presented(&gfx, [60, 3]);
+    assert!(
+        r < 30 && g < 30 && b < 30,
+        "the clear colour {:?}",
+        [r, g, b]
+    );
+
+    // Back at full size the scene shares the painter's depth again.
+    gfx.set_scene_scale(1.0);
+    assert_eq!(gfx.scene_size(), (64, 64));
+    let mut frame = gfx.begin_frame().expect("a headless frame");
+    frame
+        .painter(&mut gfx)
+        .mesh(quad, crate::transform::identity(), [0.0, 1.0, 0.0, 1.0]);
+    gfx.present(frame);
+    let [r, g, b, _] = presented(&gfx, [32, 32]);
+    assert!(g > 150 && r < 60 && b < 60, "the mesh {:?}", [r, g, b]);
+}
+
+/// Lighting does not depend on the size the scene is drawn at: point lights, those in
+/// clusters and one with a shadow, light the same places at half the scale.
+#[test]
+fn scene_scale_keeps_the_lights_where_they_are() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        msaa_samples: 4,
+        hdr: true,
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [128, 128], &config);
+    gfx.tonemap.bloom_strength = 0.0;
+    gfx.lights = crate::Lights {
+        ambient_intensity: 0.02,
+        directional: None,
+        // A grid of lights in front of a wall, more than light everything: the rest are
+        // looked up in their clusters.
+        points: (0..20_u8)
+            .map(|i| crate::PointLight {
+                position: [
+                    f32::from(i % 5) * 0.8 - 1.6,
+                    f32::from(i / 5) * 0.9 - 1.35,
+                    0.5,
+                ],
+                color: Color::hex([0xff_40_40, 0x40_ff_40, 0x40_40_ff][usize::from(i % 3)]),
+                intensity: 2.0,
+                range: 1.2,
+                shadow: (i == 7).then(crate::PointShadow::default),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    let vertices = corners.map(|[x, y]| crate::MeshVertex::new([x, y, 0.0], [0.0, 0.0, 1.0]));
+    let quad = gfx.create_mesh(&vertices, &[0_u16, 1, 2, 0, 2, 3]);
+    let wall = crate::transform::scale([3.0, 3.0, 1.0]);
+    // Something between the wall and the light with the shadow.
+    let post = crate::transform::mul(
+        &crate::transform::translation([0.3, 0.0, 0.25]),
+        &crate::transform::scale([0.1, 0.6, 1.0]),
+    );
+
+    // The mean colour of each 16 x 16 block of the picture at `scale`.
+    let mut picture = |scale: f32| {
+        gfx.set_scene_scale(scale);
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let mut painter = frame.painter(&mut gfx);
+        painter.mesh(quad, wall, [1.0; 4]);
+        painter.mesh(quad, post, [1.0; 4]);
+        drop(painter);
+        gfx.present(frame);
+        let pixels = gfx.read_output().expect("a headless Graphics");
+        let mut blocks = vec![[0_u32; 3]; 64];
+        for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            let block = (i / 128 / 16) * 8 + (i % 128) / 16;
+            for channel in 0..3 {
+                blocks[block][channel] += u32::from(pixel[channel]);
+            }
+        }
+        blocks
+            .iter()
+            .map(|sum| sum.map(|channel| channel / 256))
+            .collect::<Vec<_>>()
+    };
+    let full = picture(1.0);
+    let half = picture(0.5);
+    let lit = full.iter().filter(|b| b.iter().any(|c| *c > 60)).count();
+    assert!(lit > 20, "the lights reach the wall: {lit} blocks lit");
+    let distinct: std::collections::HashSet<_> = full.iter().collect();
+    assert!(
+        distinct.len() > 20,
+        "the lights differ: {} colours",
+        distinct.len()
+    );
+    for (i, (full, half)) in full.iter().zip(&half).enumerate() {
+        let apart = (0..3).map(|c| full[c].abs_diff(half[c])).max().unwrap_or(0);
+        assert!(
+            apart <= 12,
+            "block {i}: {full:?} at full size, {half:?} at half"
+        );
+    }
+}

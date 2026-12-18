@@ -33,6 +33,12 @@ All notable changes to this project are documented here. The format is based on
   or sprite shows. `resize_scene_view`, `scene_view_size` and `remove_scene_view` manage it. A
   view uses the frame's lights and shadow maps, casts no shadows, and takes no custom passes
   yet.
+- `Graphics::set_scene_scale(scale)`: draw the HDR scene at a fraction of the painter's size and
+  let the tonemap stretch it, with 2D content at full size on top. Meshes, scene passes and
+  scene effects then run on fewer pixels: at 0.75 the benchmark's mesh pass takes 19 to 27 % less
+  GPU time, the resolve 40 % and bloom about 40 %; shadow maps are not affected. `scene_size`
+  gives the scene's size, which `CustomPass::size` reports while the scene is open. Only with
+  HDR. `tools/bench` takes `--scene-scale`.
 - Example `21_noneuclidean`: a building that cannot be built, to walk through. A tunnel in a thin
   slab is 40 m long from the inside and 3 m on the way back, and stairs lead down from a balcony
   to a door onto the same balcony. Its doorways show the next place through scene views, and one

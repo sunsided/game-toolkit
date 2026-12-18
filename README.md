@@ -349,7 +349,8 @@ task bench -- --compare target/bench.tsv   # fails when a scene's GPU time grew 
 ```
 
 The numbers belong to one machine and window size, so a saved run is not committed. It needs a
-window (`xvfb-run -a task bench` on a headless machine with a GPU) and nothing else on the GPU.
+window (`xvfb-run -a task bench` on a headless machine with a GPU; in a Wayland session
+`env -u WAYLAND_DISPLAY xvfb-run -a task bench`, to keep it off the desktop) and nothing else on the GPU.
 
 ## 3D
 

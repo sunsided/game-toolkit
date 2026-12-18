@@ -9,7 +9,13 @@
 //! ```
 //!
 //! The numbers belong to one machine, window size and GPU load: compare runs of the same
-//! setup only, with nothing else on the GPU. A window is needed (`xvfb-run -a` does for one).
+//! setup only, with nothing else on the GPU. A window is needed; `xvfb-run -a` does for one,
+//! with `env -u WAYLAND_DISPLAY` in front of it in a Wayland session, where the window would
+//! else open on the desktop (and stand still while the screen is locked).
+//!
+//! A pass that does the same work can take longer in a scene that asks less of the machine:
+//! GPU and CPU clock down. Compare a scene with itself, and read a scene whose `cpu.render`
+//! moved without a change to its draw calls as measured in another power state.
 //!
 //! What decides a comparison is a scene's `gpu.passes` (15 % by default) and `cpu.render`
 //! (40 %: it varies that much between runs of one build on a laptop). The time of a single pass
@@ -59,6 +65,9 @@ struct Args {
     /// machine is and which core the process lands on.
     #[arg(long, default_value_t = 40.0)]
     cpu_tolerance: f32,
+    /// Draw the HDR scene at this fraction of the window's size (`Graphics::set_scene_scale`).
+    #[arg(long, default_value_t = 1.0)]
+    scene_scale: f32,
 }
 
 /// Scenes that share one `AppConfig`, run in one process.
@@ -155,17 +164,24 @@ impl Game for Bench {
         let suite = suite.expect("checked in main");
         let timed = ctx.gfx.set_pass_timing(true);
         let world = World::new(ctx, suite.name)?;
+        ctx.gfx.set_scene_scale(args.scene_scale);
+        let (scene_width, scene_height) = ctx.gfx.scene_size();
 
         let (width, height) = ctx.gfx.window_size();
         let info = ctx.gfx.adapter_info();
         // What the numbers depend on besides the code.
         let setup = format!(
-            "# {}: {} ({:?}), {width}x{height}, {} samples, hdr {}{}",
+            "# {}: {} ({:?}), {width}x{height}, {} samples, hdr {}{}{}",
             suite.name,
             info.name,
             info.backend,
             ctx.gfx.multisample().count,
             ctx.gfx.hdr_active(),
+            if (scene_width, scene_height) == (width, height) {
+                String::new()
+            } else {
+                format!(", scene {scene_width}x{scene_height}")
+            },
             if timed { "" } else { ", no GPU timestamps" },
         );
         let header = format!("{setup}, {} frames", args.frames);

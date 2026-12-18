@@ -192,6 +192,10 @@ pub struct Graphics {
     /// Depth attachment when `depth_format` is set, also bindable without MSAA or when
     /// [`Self::msaa_depth_bindable`]. Recreated on resize.
     depth_view: Option<wgpu::TextureView>,
+    /// How large the HDR scene is drawn, as a fraction of the painter's size.
+    scene_scale: f32,
+    /// The scene's own depth, when the scene is not as large as the painter's target.
+    scene_depth: Option<wgpu::TextureView>,
     /// Whether a multisampled depth buffer can be bound, to copy it for the scene effects, and
     /// whether the scene effects get depth at all: not on GL, which WebGL2 is.
     msaa_depth_bindable: bool,
@@ -679,6 +683,8 @@ impl Graphics {
             reversed_z,
             msaa_view,
             depth_view,
+            scene_scale: 1.0,
+            scene_depth: None,
             msaa_depth_bindable,
             depth_resolve: None,
             scene_camera: SceneCamera::new(&camera3d, reversed_z, None),
@@ -794,9 +800,18 @@ impl Graphics {
         );
         self.msaa_view = msaa_view;
         self.depth_view = depth_view;
+        let scene = self.scaled([width, height]);
         if let Some(hdr) = self.hdr.as_mut() {
-            hdr.resize(&self.device, [width, height]);
+            hdr.resize(&self.device, scene);
         }
+        // The painter's depth has the painter's size; a smaller scene needs its own.
+        self.scene_depth = self
+            .depth_format
+            .filter(|_| scene != [width, height])
+            .map(|format| {
+                let (count, bindable) = (self.sample_count, self.msaa_depth_bindable);
+                make_depth(&self.device, scene, format, count, bindable)
+            });
         self.camera.resize(width as f32, height as f32);
         self.camera3d.resize(width as f32, height as f32);
         self.text.resize(&self.queue, width, height);
@@ -1343,6 +1358,52 @@ impl Graphics {
         &self.camera3d_bg
     }
 
+    /// Draw the HDR scene at `scale` times the painter's size in each direction (0.1 to 2;
+    /// 1 by default): the meshes, the scene's custom passes and the scene effects run on fewer
+    /// pixels, and the tonemap stretches the result onto the painter's target, where 2D
+    /// content stays sharp. At 0.75 the scene has 56 % of the pixels. Only with HDR
+    /// ([`Self::hdr_active`]); without it there is no scene target to scale, and this does
+    /// nothing.
+    ///
+    /// The scene then has a depth buffer of its own, so meshes drawn after the scene is
+    /// closed (after the first 2D content of the frame) are not hidden by those in it.
+    /// [`CustomPass::size`] is the scene's size while it is open; see [`Self::scene_size`].
+    /// What a game derives from the size of the picture for the scene (levels of detail, the
+    /// size of its own targets) belongs to that size too, not to [`Self::size`].
+    pub fn set_scene_scale(&mut self, scale: f32) {
+        let scale = if scale.is_finite() {
+            scale.clamp(0.1, 2.0)
+        } else {
+            1.0
+        };
+        if self.hdr.is_none() || scale == self.scene_scale {
+            return;
+        }
+        self.scene_scale = scale;
+        let (width, height) = self.size();
+        self.resize_render_targets(width, height);
+    }
+
+    /// The scale set with [`Self::set_scene_scale`].
+    pub fn scene_scale(&self) -> f32 {
+        self.scene_scale
+    }
+
+    /// The size the 3D scene is drawn at, in pixels: [`Self::size`], times
+    /// [`Self::scene_scale`] with HDR. A scene view that a portal shows pixel for pixel needs
+    /// this size.
+    pub fn scene_size(&self) -> (u32, u32) {
+        let (width, height) = self.size();
+        let [width, height] = self.scaled([width, height]);
+        (width, height)
+    }
+
+    /// `size` times the scene scale, at least one pixel and at most what the device allows.
+    fn scaled(&self, size: [u32; 2]) -> [u32; 2] {
+        let max_side = self.device.limits().max_texture_dimension_2d;
+        size.map(|side| ((side as f32 * self.scene_scale).round() as u32).clamp(1, max_side))
+    }
+
     /// Whether the 3D scene draws into the HDR target (`GraphicsConfig::hdr`, if the adapter
     /// supports it). Frames with indexed colour skip it.
     pub fn hdr_active(&self) -> bool {
@@ -1697,7 +1758,7 @@ impl Graphics {
             return None;
         }
         let size = hdr.size();
-        let depth = match &self.depth_view {
+        let depth = match self.scene_depth.as_ref().or(self.depth_view.as_ref()) {
             // shortcut: on WebGL2 (ANGLE) the scene effects read the depth as its clear value,
             // so GL gets none; find out why before offering it there.
             _ if !self.msaa_depth_bindable => None,
@@ -2099,10 +2160,13 @@ impl Graphics {
             return;
         };
         let (targets, format) = self.scene_targets(frame);
-        let size = frame.canvas.as_ref().map_or(
-            [self.surface_config.width, self.surface_config.height],
-            |_| frame.canvas_size,
-        );
+        let size = match self.hdr.as_ref().filter(|_| frame.scene_open) {
+            Some(hdr) => hdr.size(),
+            None => frame.canvas.as_ref().map_or(
+                [self.surface_config.width, self.surface_config.height],
+                |_| frame.canvas_size,
+            ),
+        };
         f(&mut CustomPass {
             device: &self.device,
             queue: &self.queue,
@@ -2225,6 +2289,19 @@ impl Graphics {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            // The scene has a depth of its own: the painter's still needs its clear, for
+            // the meshes drawn after the scene is closed.
+            if frame.scene_open && self.scene_depth.is_some() {
+                let painter = self.painter_targets(frame);
+                drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("clear.depth"),
+                    timestamp_writes: self.pass_timer.writes("clear.depth"),
+                    depth_stencil_attachment: painter.depth_attachment(wgpu::LoadOp::Clear(
+                        crate::target::depth_clear(self.reversed_z),
+                    )),
+                    ..Default::default()
+                }));
+            }
         }
 
         // Shadow maps first, from the meshes of the frame's first flush that has any: later
@@ -2252,8 +2329,12 @@ impl Graphics {
 
         // 3D meshes draw first, depth-tested, so the 2D layers (which do not write depth)
         // composite on top of them.
+        // As `scene_targets`, borrowing only the fields: the batcher is borrowed below.
         let (scene, scene_format) = match self.hdr.as_ref().filter(|_| frame.scene_open) {
-            Some(hdr) => (hdr.targets(self.depth_view.as_ref()), HDR_FORMAT),
+            Some(hdr) => {
+                let depth = self.scene_depth.as_ref().or(self.depth_view.as_ref());
+                (hdr.targets(depth), HDR_FORMAT)
+            }
             None => (
                 painter_targets(frame, self.msaa_view.as_ref(), self.depth_view.as_ref()),
                 render_format(&self.surface_config),
@@ -2400,7 +2481,10 @@ impl Graphics {
     /// it is tonemapped, then the painter's.
     fn scene_targets<'a>(&'a self, frame: &'a Frame) -> (Targets<'a>, wgpu::TextureFormat) {
         match self.hdr.as_ref().filter(|_| frame.scene_open) {
-            Some(hdr) => (hdr.targets(self.depth_view.as_ref()), HDR_FORMAT),
+            Some(hdr) => {
+                let depth = self.scene_depth.as_ref().or(self.depth_view.as_ref());
+                (hdr.targets(depth), HDR_FORMAT)
+            }
             None => (self.painter_targets(frame), self.surface_format()),
         }
     }
@@ -2462,20 +2546,36 @@ pub(crate) fn make_attachments(
             .create_view(&wgpu::TextureViewDescriptor::default())
     });
     let depth_view = depth_format.map(|format| {
-        device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("depth"),
-                size,
-                mip_level_count: 1,
-                sample_count,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: depth_usage(sample_count, msaa_bindable),
-                view_formats: &[],
-            })
-            .create_view(&wgpu::TextureViewDescriptor::default())
+        let size = [size.width, size.height];
+        make_depth(device, size, format, sample_count, msaa_bindable)
     });
     (msaa_view, depth_view)
+}
+
+/// A depth target of `size` pixels; bindable as [`make_attachments`] says.
+fn make_depth(
+    device: &wgpu::Device,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    sample_count: u32,
+    msaa_bindable: bool,
+) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("depth"),
+            size: wgpu::Extent3d {
+                width: size[0].max(1),
+                height: size[1].max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: depth_usage(sample_count, msaa_bindable),
+            view_formats: &[],
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 /// Usages of the depth texture: a render attachment, and bindable when it has one sample or
