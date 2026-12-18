@@ -57,7 +57,7 @@ pub use vello;
 pub use accesskit::AccessKit;
 pub use bitmap_font::{BitmapFont, Glyph, GridLayout};
 pub use camera::Camera2D;
-pub use camera3d::{Camera, Camera3D};
+pub use camera3d::{Camera, Camera3D, Ray};
 pub use canvas::{CanvasRect, ScaleFilter, ScaleMode};
 pub use color::{Color, Layer};
 pub use config::{DeviceHook, DeviceRequirementsError, GraphicsConfig, MissingLimit};

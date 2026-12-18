@@ -3,7 +3,7 @@
 //! near plane, or 1 there with reversed Z ([`Camera3D::view_proj_reversed_z`]).
 
 use crate::camera::ortho;
-use crate::transform::{Mat4, mul};
+use crate::transform::{Mat4, inverse, mul};
 
 /// A camera with a `view_proj` matrix, implemented by both [`crate::Camera2D`] and
 /// [`Camera3D`] so a pipeline can be fed by either.
@@ -135,6 +135,104 @@ impl Camera3D {
         };
         mul(&proj, &look_at(self.eye, self.target, self.up))
     }
+
+    /// Where `world` shows in a picture of `size` pixels (`ctx.gfx.size()`, the same pixels
+    /// as `ctx.input.mouse_pos()`): `[x, y]` from the top left corner, which may be outside
+    /// the picture. `None` for a place behind a perspective camera. For a label over a thing
+    /// in the scene, or a marker at the edge of the screen.
+    pub fn world_to_screen(&self, world: [f32; 3], size: [f32; 2]) -> Option<[f32; 2]> {
+        let m = self.view_proj_with(true);
+        let [x, y, z] = world;
+        let row = |i: usize| m[0][i] * x + m[1][i] * y + m[2][i] * z + m[3][i];
+        let w = row(3);
+        (w > 0.0).then(|| {
+            [
+                (row(0) / w + 1.0) * 0.5 * size[0],
+                (1.0 - row(1) / w) * 0.5 * size[1],
+            ]
+        })
+    }
+
+    /// The ray into the scene under the pixel `at` of a picture of `size` pixels
+    /// (`ctx.input.mouse_pos()` and `ctx.gfx.size()`): everything along it shows at that
+    /// pixel. It starts on the near plane. For picking with the mouse: test it against your
+    /// things, or take [`Ray::hits_plane`] for the place on the ground.
+    pub fn screen_ray(&self, at: [f32; 2], size: [f32; 2]) -> Ray {
+        let forward = normalize(sub(self.target, self.eye));
+        let Some(unproject) = inverse(&self.view_proj_with(true)) else {
+            return Ray {
+                origin: self.eye,
+                direction: forward,
+            };
+        };
+        let x = at[0] / size[0].max(f32::MIN_POSITIVE) * 2.0 - 1.0;
+        let y = 1.0 - at[1] / size[1].max(f32::MIN_POSITIVE) * 2.0;
+        // Reversed depth: 1 on the near plane, and less behind it, also without a far plane.
+        let place = |depth: f32| {
+            let row = |i: usize| {
+                unproject[0][i] * x
+                    + unproject[1][i] * y
+                    + unproject[2][i] * depth
+                    + unproject[3][i]
+            };
+            let w = row(3);
+            [row(0) / w, row(1) / w, row(2) / w]
+        };
+        let origin = place(1.0);
+        let direction = sub(place(0.5), origin);
+        let is_usable = origin.iter().chain(&direction).all(|v| v.is_finite());
+        if is_usable && dot(direction, direction) > 0.0 {
+            Ray {
+                origin,
+                direction: normalize(direction),
+            }
+        } else {
+            Ray {
+                origin: self.eye,
+                direction: forward,
+            }
+        }
+    }
+}
+
+/// A half line in the world: from [`Camera3D::screen_ray`], for picking.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Ray {
+    pub origin: [f32; 3],
+    /// Of length 1.
+    pub direction: [f32; 3],
+}
+
+impl Ray {
+    /// The place `distance` along the ray.
+    pub fn at(&self, distance: f32) -> [f32; 3] {
+        [0, 1, 2].map(|i| self.origin[i] + self.direction[i] * distance)
+    }
+
+    /// Where the ray meets the plane through `point` with `normal` (of any length), e.g.
+    /// `ray.hits_plane([0.0; 3], [0.0, 1.0, 0.0])` for the ground under the mouse. `None` if
+    /// it runs along the plane or away from it.
+    pub fn hits_plane(&self, point: [f32; 3], normal: [f32; 3]) -> Option<[f32; 3]> {
+        let along = dot(self.direction, normal);
+        let distance = dot(sub(point, self.origin), normal) / along;
+        (along != 0.0 && distance >= 0.0 && distance.is_finite()).then(|| self.at(distance))
+    }
+
+    /// How far along the ray it enters the ball around `center`, e.g. the thing the mouse is
+    /// over: the smallest of these among your things is the one in front. `None` if it
+    /// misses; 0 if it starts inside.
+    pub fn hits_sphere(&self, center: [f32; 3], radius: f32) -> Option<f32> {
+        let to = sub(center, self.origin);
+        let along = dot(to, self.direction);
+        let apart = dot(to, to) - along * along;
+        let inside = radius * radius - apart;
+        if inside < 0.0 {
+            return None;
+        }
+        let enters = along - inside.sqrt();
+        let leaves = along + inside.sqrt();
+        (leaves >= 0.0).then_some(enters.max(0.0))
+    }
 }
 
 impl Camera for Camera3D {
@@ -222,6 +320,114 @@ mod tests {
 
     fn close(a: [f32; 3], b: [f32; 3]) -> bool {
         a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5)
+    }
+
+    /// Cameras of every kind: perspective, shifted, without a far plane, orthographic.
+    fn cameras() -> [Camera3D; 4] {
+        let mut camera = Camera3D::new(16.0 / 9.0);
+        (camera.eye, camera.target) = ([3.0, 4.0, 8.0], [0.0, 1.0, 0.0]);
+        [
+            camera,
+            Camera3D {
+                shift: [0.2, -0.1],
+                ..camera
+            },
+            Camera3D {
+                far: f32::INFINITY,
+                ..camera
+            },
+            Camera3D {
+                ortho_height: Some(6.0),
+                ..camera
+            },
+        ]
+    }
+
+    #[test]
+    fn the_ray_under_a_place_on_screen_goes_through_that_place() {
+        let size = [1280.0, 720.0];
+        for camera in cameras() {
+            for place in [[0.0, 1.0, 0.0], [1.5, 0.0, -2.0], [-2.0, 2.5, 1.0]] {
+                let at = camera.world_to_screen(place, size).expect("in front");
+                let ray = camera.screen_ray(at, size);
+                let to = sub(place, ray.origin);
+                let along = dot(to, ray.direction);
+                let off = sub(to, ray.direction.map(|d| d * along));
+                assert!(along > 0.0, "{camera:?}: {place:?} is ahead");
+                assert!(
+                    dot(off, off).sqrt() < 1e-3,
+                    "{camera:?}: {place:?} off by {off:?}"
+                );
+                assert!((dot(ray.direction, ray.direction) - 1.0).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn the_target_shows_in_the_middle_and_what_is_behind_nowhere() {
+        let [camera, ..] = cameras();
+        let size = [1280.0, 720.0];
+        let middle = camera
+            .world_to_screen(camera.target, size)
+            .expect("in view");
+        assert!((middle[0] - 640.0).abs() < 1e-2 && (middle[1] - 360.0).abs() < 1e-2);
+        // Up in the world is up on screen, which is less y.
+        let above = camera
+            .world_to_screen([0.0, 2.0, 0.0], size)
+            .expect("in view");
+        assert!(above[1] < middle[1]);
+        let behind = [6.0, 7.0, 16.0];
+        assert_eq!(camera.world_to_screen(behind, size), None);
+        let ray = camera.screen_ray([640.0, 360.0], size);
+        let forward = normalize(sub(camera.target, camera.eye));
+        assert!(dot(ray.direction, forward) > 0.9999);
+    }
+
+    #[test]
+    fn a_ray_finds_the_ground_and_the_ball_in_front() {
+        let [camera, ..] = cameras();
+        let size = [1280.0, 720.0];
+        let ground = [1.5, 0.0, -2.0];
+        let at = camera.world_to_screen(ground, size).expect("in view");
+        let ray = camera.screen_ray(at, size);
+        let hit = ray
+            .hits_plane([0.0; 3], [0.0, 1.0, 0.0])
+            .expect("it looks down");
+        assert!(close(hit, ground) || sub(hit, ground).iter().all(|d| d.abs() < 1e-2));
+        // Up into the sky: no ground there.
+        let up = Ray {
+            origin: [0.0, 1.0, 0.0],
+            direction: [0.0, 1.0, 0.0],
+        };
+        assert_eq!(up.hits_plane([0.0; 3], [0.0, 1.0, 0.0]), None);
+        let along = Ray {
+            direction: [1.0, 0.0, 0.0],
+            ..up
+        };
+        assert_eq!(along.hits_plane([0.0; 3], [0.0, 1.0, 0.0]), None);
+
+        assert_eq!(up.hits_sphere([0.0, 5.0, 0.0], 1.0), Some(3.0));
+        assert_eq!(
+            up.hits_sphere([0.0, 1.5, 0.0], 1.0),
+            Some(0.0),
+            "it starts inside"
+        );
+        assert_eq!(up.hits_sphere([0.0, -5.0, 0.0], 1.0), None, "behind it");
+        assert_eq!(up.hits_sphere([3.0, 5.0, 0.0], 1.0), None, "beside it");
+        assert_eq!(up.at(2.0), [0.0, 3.0, 0.0]);
+    }
+
+    #[test]
+    fn a_collapsed_camera_still_gives_a_ray() {
+        let mut camera = Camera3D::new(1.0);
+        camera.up = [0.0, 0.0, -1.0];
+        let ray = camera.screen_ray([10.0, 10.0], [0.0, 0.0]);
+        assert!(
+            ray.origin
+                .iter()
+                .chain(&ray.direction)
+                .all(|v| v.is_finite())
+        );
     }
 
     #[test]
