@@ -463,6 +463,16 @@ that draw into it (build their pipelines for `ctx.gfx.scene_format()`, or read
 `pass.format()`), while `p.custom` passes and anything after the first 2D draw go to the
 normal target.
 
+Where the frame time goes: with `preferred_features: wgpu::Features::TIMESTAMP_QUERY` in
+`AppConfig`, `ctx.gfx.set_pass_timing(true)` (returns `false` where the adapter can't) times every
+render pass on the GPU, and `ctx.gfx.take_pass_timings()` gives the latest measured frame as
+`Vec<PassTiming { label, start_ms, duration_ms }>` (`None` until a new one is back; not every
+frame is measured). Labels are the toolkit's (`shadow.pass`, `mesh.pass`, `painter.pass`,
+`hdr.resolve`, `hdr.bloom`, `hdr.tonemap`, `post.pass`, `blit.pass`) and those you give
+`pass.begin_render_pass(label)`. A pass set up by hand joins in with
+`timestamp_writes: pass.pass_timestamps("name")`. Measure before optimising: a slow `mesh.pass`
+with few triangles is overdraw or a costly fragment shader, not the draw calls.
+
 ## AppConfig (in `main`)
 
 ```rust

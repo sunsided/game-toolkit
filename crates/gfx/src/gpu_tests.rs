@@ -15,6 +15,7 @@ use crate::color::Color;
 use crate::sprite::{BlendMode, SpriteBatcher, SpriteInstance};
 use crate::target::Targets;
 use crate::texture::TextureRegistry;
+use crate::timing::PassTimer;
 
 /// The canvas format on every platform the toolkit renders to (an sRGB colour target).
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -59,6 +60,8 @@ fn create_device() -> Option<(wgpu::Device, wgpu::Queue)> {
 
     let device = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("test.device"),
+        // For the pass timer's test, where the adapter has it.
+        required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
         required_limits: test_limits().using_resolution(adapter.limits()),
         ..Default::default()
     }));
@@ -353,7 +356,7 @@ fn bitmap_text_tinted_with_an_index_writes_exactly_that_index() {
                 .with_color(Color::index(index)),
         );
         sprites.upload(&device, &queue);
-        let mut pass = targets.begin_load_pass(&mut encoder, "test.sprites");
+        let mut pass = targets.begin_load_pass(&mut encoder, "test.sprites", &PassTimer::default());
         sprites.draw_layer(0, &mut pass, &camera_bg, &textures);
         drop(pass);
         sprites.clear();
@@ -465,6 +468,7 @@ fn crt_index_mask_blooms_only_emissive_indices() {
         size,
         globals,
         textures: &textures,
+        timer: &PassTimer::default(),
     });
     let pixels = read_back(&device, &queue, encoder, &out, size);
     let beside = |p: [u32; 2]| pixels[at([p[0] + 1, p[1]])];
@@ -527,6 +531,7 @@ fn shader_effect_reads_its_source_texture() {
             size,
             globals,
             textures,
+            timer: &PassTimer::default(),
         });
         let pixels = read_back(&device, &queue, encoder, &out, size);
         [pixels[0], pixels[1], pixels[2]]
@@ -539,6 +544,52 @@ fn shader_effect_reads_its_source_texture() {
     assert_eq!(run(&mut effect, &textures), [0, 255, 0]);
     effect.set_source(None);
     assert_eq!(run(&mut effect, &textures), [0, 0, 255]);
+}
+
+/// An effect built for the frame's format also runs in a stage with another one, as the
+/// scene stage of an HDR frame has: it used to fail wgpu's validation there.
+#[test]
+fn shader_effect_follows_the_format_of_its_stage() {
+    use crate::canvas::CanvasRect;
+    use crate::post::{PostEffect, PostPass, PostStage, ShaderEffect};
+
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let size = [2u32, 2];
+    let red: Vec<u8> = [255u8, 0, 0, 255].repeat(4);
+    let input = texture_with(&device, &queue, size, &red);
+    let textures = TextureRegistry::new(&device, &queue);
+    let wgsl = "@fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+        return textureSample(input_tex, nearest_sampler, in.uv);
+    }";
+    let mut effect = ShaderEffect::build(&device, crate::HDR_FORMAT, "copy", wgsl, None);
+
+    let (out, out_view) = target(&device, size);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let rect = CanvasRect {
+        origin: [0.0, 0.0],
+        size: [2.0, 2.0],
+    };
+    effect.apply(&mut PostPass {
+        device: &device,
+        queue: &queue,
+        encoder: &mut encoder,
+        input: &input,
+        output: &out_view,
+        history: None,
+        indices: None,
+        format: FORMAT,
+        stage: PostStage::Scene,
+        depth: None,
+        camera: None,
+        size,
+        globals: crate::post::globals(size, size, rect, 0.0, 0),
+        textures: &textures,
+        timer: &PassTimer::default(),
+    });
+    let pixels = read_back(&device, &queue, encoder, &out, size);
+    assert_eq!(pixels[..3], [255, 0, 0]);
 }
 
 /// A `CrtEffect` with a [`CrtSource`] shows that texture inside its rectangle, with the beam
@@ -610,6 +661,7 @@ fn crt_source_is_filtered_into_its_rectangle() {
             size,
             globals,
             textures: &textures,
+            timer: &PassTimer::default(),
         });
         let pixels = read_back(&device, &queue, encoder, &out, size);
         move |x: u32, y: u32| {
@@ -927,19 +979,26 @@ fn draw_quads_and_cast(
                         "old",
                         &pass.view,
                         all,
+                        &PassTimer::default(),
                     ));
                 }
                 None
             }
         };
         let maps = (shadows.passes(), &scene_uniform_bg);
-        state = crate::shadow::cast((device, queue), &mut encoder, maps, state, |cast| {
-            if let Some(pipeline) = &pipeline {
-                let mut pass = cast.begin_render_pass("strip");
-                pass.set_pipeline(pipeline);
-                pass.draw(0..4, 0..1);
-            }
-        });
+        state = crate::shadow::cast(
+            (device, queue, &PassTimer::default()),
+            &mut encoder,
+            maps,
+            state,
+            |cast| {
+                if let Some(pipeline) = &pipeline {
+                    let mut pass = cast.begin_render_pass("strip");
+                    pass.set_pipeline(pipeline);
+                    pass.draw(0..4, 0..1);
+                }
+            },
+        );
         assert_eq!(state, ShadowState::Cast);
     }
     let shadow_binds = ShadowBinds {
@@ -948,6 +1007,7 @@ fn draw_quads_and_cast(
         scene: &scene_uniform_bg,
         state,
         eye,
+        timer: &PassTimer::default(),
     };
     batcher.draw_shadows(device, queue, registries, &mut encoder, shadow_binds);
     batcher.draw(
@@ -961,6 +1021,7 @@ fn draw_quads_and_cast(
             camera: &camera_bg,
             scene: &scene_bg,
             eye,
+            timer: &PassTimer::default(),
         },
     );
     read_back(device, queue, encoder, &tex, size)
@@ -1144,7 +1205,14 @@ fn hdr_resolve(
         resolve: None,
         depth: None,
     };
-    hdr.resolve((device, queue), &mut encoder, &out, settings, None);
+    hdr.resolve(
+        (device, queue),
+        &mut encoder,
+        &out,
+        settings,
+        None,
+        &PassTimer::default(),
+    );
     read_back(device, queue, encoder, &tex, size)
 }
 
@@ -1181,7 +1249,7 @@ fn multisampled_scene_is_resolved_once_for_the_tonemap() {
         color_attachments: &[Some(scene.color_attachment(wgpu::LoadOp::Clear(grey)))],
         ..Default::default()
     }));
-    hdr.resolve_samples(&mut encoder);
+    hdr.resolve_samples(&mut encoder, &PassTimer::default());
     // The tonemap writes into the painter's target, which has the scene's sample count.
     let (msaa, _) = crate::graphics::make_attachments(&device, size, FORMAT, 4, None, false);
     let out = Targets {
@@ -1189,7 +1257,8 @@ fn multisampled_scene_is_resolved_once_for_the_tonemap() {
         resolve: Some(&view),
         depth: None,
     };
-    hdr.resolve((&device, &queue), &mut encoder, &out, &no_bloom(), None);
+    let (gpu, off) = ((&device, &queue), &PassTimer::default());
+    hdr.resolve(gpu, &mut encoder, &out, &no_bloom(), None, off);
     let px = read_back(&device, &queue, encoder, &tex, size);
     assert!(px[0].abs_diff(aces_srgb(0.5)) <= 2, "{:?}", &px[..4]);
 }
@@ -1218,7 +1287,14 @@ fn tonemap_reads_the_scene_effects_output() {
     };
     let source = effects.create_view(&Default::default());
     let gpu = (&device, &queue);
-    hdr.resolve(gpu, &mut encoder, &out, &no_bloom(), Some(&source));
+    hdr.resolve(
+        gpu,
+        &mut encoder,
+        &out,
+        &no_bloom(),
+        Some(&source),
+        &PassTimer::default(),
+    );
     let px = read_back(&device, &queue, encoder, &tex, size);
     assert!(px[0].abs_diff(aces_srgb(0.5)) <= 2, "{:?}", &px[..4]);
 }
@@ -1496,9 +1572,15 @@ fn cast_shadows_is_ignored_after_the_meshes() {
     ] {
         let mut calls = 0;
         let binds = (maps.passes(), &scene);
-        let state = cast((&device, &queue), &mut encoder, binds, before, |_| {
-            calls += 1;
-        });
+        let state = cast(
+            (&device, &queue, &PassTimer::default()),
+            &mut encoder,
+            binds,
+            before,
+            |_| {
+                calls += 1;
+            },
+        );
         assert_eq!((state, calls), (after, want), "{before:?}");
     }
 }
@@ -2100,7 +2182,9 @@ fn multisampled_depth_resolves_for_the_scene_effects() {
             ..Default::default()
         }));
         let mut resolve = crate::scene_depth::DepthResolve::new(&device);
-        let copy = resolve.run(&device, &mut encoder, &depth, size).clone();
+        let copy = resolve
+            .run(&device, &mut encoder, &depth, size, &PassTimer::default())
+            .clone();
 
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
@@ -2183,7 +2267,13 @@ fn msaa_vector_composite_survives_a_later_resolve() {
         color_attachments: &[Some(targets.color_attachment(wgpu::LoadOp::Clear(blue)))],
         ..Default::default()
     });
-    vector.render_and_composite(&device, &queue, &mut encoder, &targets);
+    vector.render_and_composite(
+        &device,
+        &queue,
+        &mut encoder,
+        &targets,
+        &PassTimer::default(),
+    );
     // A later painter pass: loads the MSAA texture and resolves it over the target.
     let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         color_attachments: &[Some(targets.color_attachment(wgpu::LoadOp::Load))],
@@ -2197,4 +2287,58 @@ fn msaa_vector_composite_survives_a_later_resolve() {
     };
     assert_pixel(pixel(1, 4), [255, 0, 0, 255]);
     assert_pixel(pixel(6, 4), [0, 0, 255, 255]);
+}
+
+/// The pass timer hands out timestamp writes for the passes of a frame and reads them back
+/// in order, without measuring the frames in between.
+#[test]
+fn pass_timer_reads_back_the_passes_of_a_frame() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut timer = PassTimer::default();
+    if !timer.set_enabled(&device, true) {
+        // No timestamp queries on this adapter.
+        return;
+    }
+    let (_texture, view) = target(&device, [4, 4]);
+    timer.begin_frame();
+    let mut encoder = device.create_command_encoder(&Default::default());
+    for label in ["first", "second"] {
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations::default(),
+            })],
+            timestamp_writes: timer.writes(label),
+            ..Default::default()
+        }));
+    }
+    timer.end_frame(&mut encoder);
+    queue.submit([encoder.finish()]);
+
+    // While the readings are on their way, the next frame is not measured.
+    timer.begin_frame();
+    assert!(timer.writes("unmeasured").is_none());
+
+    let mut timings = None;
+    for _ in 0..2000 {
+        timer.collect(&device, &queue);
+        timings = timer.take();
+        if timings.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let timings = timings.expect("the readings come back");
+    let labels: Vec<_> = timings.iter().map(|t| t.label.as_str()).collect();
+    assert_eq!(labels, ["first", "second"]);
+    assert_eq!(timings[0].start_ms, 0.0);
+    assert!(timings[1].start_ms >= timings[0].duration_ms, "{timings:?}");
+
+    // And the frame after that is measured again.
+    timer.begin_frame();
+    assert!(timer.writes("measured").is_some());
 }

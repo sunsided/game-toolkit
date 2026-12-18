@@ -37,6 +37,7 @@ mod target;
 mod text;
 mod texture;
 mod tilemap;
+mod timing;
 pub mod transform;
 #[cfg(feature = "vector")]
 mod vector;
@@ -87,4 +88,5 @@ pub use sprite::{BlendMode, SpriteInstance};
 pub use text::Align;
 pub use texture::{Texture, TextureId, TextureWrap};
 pub use tilemap::Tilemap;
+pub use timing::PassTiming;
 pub use transform::Mat4;

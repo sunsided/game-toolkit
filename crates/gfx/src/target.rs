@@ -3,6 +3,8 @@
 //! Centralizing attachment construction keeps the MSAA resolve and optional depth handling
 //! in one place so every batcher's pass agrees on the targets.
 
+use crate::timing::PassTimer;
+
 /// Depth-stencil state for the built-in 2D pipelines: compatible with a depth attachment of
 /// `format` but never testing or writing depth, so enabling a depth buffer leaves the 2D
 /// painter's output unchanged. The 3D mesh pipelines use a real depth test instead.
@@ -87,6 +89,7 @@ impl<'a> Targets<'a> {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         label: &str,
+        timer: &PassTimer,
     ) -> wgpu::RenderPass<'static> {
         encoder
             .begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -94,7 +97,7 @@ impl<'a> Targets<'a> {
                 color_attachments: &[Some(self.color_attachment(wgpu::LoadOp::Load))],
                 depth_stencil_attachment: self.depth_attachment(wgpu::LoadOp::Load),
                 occlusion_query_set: None,
-                timestamp_writes: None,
+                timestamp_writes: timer.writes(label),
                 multiview_mask: None,
             })
             .forget_lifetime()

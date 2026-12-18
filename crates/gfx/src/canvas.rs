@@ -273,6 +273,7 @@ impl Blit {
         dst: &wgpu::TextureView,
         rect: CanvasRect,
         clear: wgpu::Color,
+        timer: &crate::timing::PassTimer,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("blit.pass"),
@@ -287,7 +288,7 @@ impl Blit {
             })],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
-            timestamp_writes: None,
+            timestamp_writes: timer.writes("blit.pass"),
             multiview_mask: None,
         });
         if rect.size[0] < 1.0 || rect.size[1] < 1.0 {

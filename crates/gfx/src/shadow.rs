@@ -8,6 +8,7 @@ use crate::camera::CameraUniform;
 use crate::casters::ShadowArea;
 use crate::clusters::Clusters;
 use crate::lights::{CUBE_SHADOW_SIZE, DIR_SHADOW_SIZE, MAX_POINT_SHADOWS, ShadowViews};
+use crate::timing::PassTimer;
 use crate::transform::{Mat4, identity};
 
 /// Format of every shadow map.
@@ -66,6 +67,7 @@ pub(crate) fn begin_pass<'a>(
     label: &str,
     view: &wgpu::TextureView,
     load: wgpu::LoadOp<f32>,
+    timer: &PassTimer,
 ) -> wgpu::RenderPass<'a> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
@@ -79,7 +81,7 @@ pub(crate) fn begin_pass<'a>(
             stencil_ops: None,
         }),
         occlusion_query_set: None,
-        timestamp_writes: None,
+        timestamp_writes: timer.writes(label),
         multiview_mask: None,
     })
 }
@@ -108,6 +110,7 @@ pub struct ShadowCast<'a> {
     pub(crate) scene: &'a wgpu::BindGroup,
     /// What the next pass loads: a clear while the map holds an earlier frame's shadows.
     load: wgpu::LoadOp<f32>,
+    timer: &'a PassTimer,
 }
 
 impl ShadowCast<'_> {
@@ -115,7 +118,7 @@ impl ShadowCast<'_> {
     /// light's view bound at group 0 and the scene uniform at group 1.
     pub fn begin_render_pass(&mut self, label: &str) -> wgpu::RenderPass<'_> {
         let load = std::mem::replace(&mut self.load, wgpu::LoadOp::Load);
-        let mut pass = begin_pass(self.encoder, label, self.view, load);
+        let mut pass = begin_pass(self.encoder, label, self.view, load, self.timer);
         pass.set_bind_group(0, self.camera, &[]);
         pass.set_bind_group(1, self.scene, &[]);
         pass
@@ -126,7 +129,7 @@ impl ShadowCast<'_> {
 /// begins, or after it if it begins none. Does nothing, and logs an error, once meshes have been
 /// shaded with them. Returns the maps' new state.
 pub(crate) fn cast(
-    (device, queue): (&wgpu::Device, &wgpu::Queue),
+    (device, queue, timer): (&wgpu::Device, &wgpu::Queue, &PassTimer),
     encoder: &mut wgpu::CommandEncoder,
     (passes, scene): (&[ShadowPass], &wgpu::BindGroup),
     state: ShadowState,
@@ -146,10 +149,11 @@ pub(crate) fn cast(
             camera: &pass.camera,
             scene,
             load: state.load(),
+            timer,
         };
         f(&mut cast);
         if let load @ wgpu::LoadOp::Clear(_) = cast.load {
-            drop(begin_pass(encoder, "shadow.clear", &pass.view, load));
+            drop(begin_pass(encoder, "shadow.clear", &pass.view, load, timer));
         }
     }
     ShadowState::Cast
