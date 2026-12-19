@@ -15,6 +15,11 @@
 //! The entrance leads into the long tunnel and the balcony opening into the short one, so the
 //! way in is long and the way back short. Both tunnels are level, yet the balcony is 3.6 m up.
 //! The stairs lead down from the balcony and arrive on it.
+//!
+//! A tunnel's far end arrives in an opening that leads into the other tunnel, so a player who
+//! walks backwards, eyes on the tunnel, would see it change at the moment of stepping out.
+//! Hence the doorway the player comes out of leads back the way they came for as long as it
+//! is in sight ([`Player::held`]), and where it always does once it has been out of sight.
 
 use std::f32::consts::PI;
 
@@ -118,6 +123,33 @@ impl Portal {
         [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]]
     }
 
+    /// The doorway this one arrives in, turned around to lead back into `from`, the cell this
+    /// one is in; and which of the doorways of [`Self::to`] it is.
+    fn back(&self, from: Cell) -> Option<(usize, Self)> {
+        let middle = 0.5 * (self.x[0] + self.x[1]);
+        let [x, y, z] = self.link.point([middle, self.y[0], self.z]);
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        let [sx, sy, sz] = self.link.direction(self.link.shift);
+        let link = Link {
+            turn: self.link.turn,
+            shift: [-sx, -sy, -sz],
+        };
+        portals(self.to)
+            .into_iter()
+            .enumerate()
+            .find(|(_, there)| {
+                near(there.z, z) && near(there.y[0], y) && (there.x[0]..=there.x[1]).contains(&x)
+            })
+            .map(|(at, there)| {
+                let back = Self {
+                    to: from,
+                    link,
+                    ..there
+                };
+                (at, back)
+            })
+    }
+
     /// What is left of the other cell when seen through this doorway: `[a, b, c, d]`, where
     /// the places with `a x + b y + c z + d >= 0` are beyond the doorway.
     pub fn beyond(&self) -> [f32; 4] {
@@ -142,7 +174,8 @@ const fn portal(x: f32, y: f32, [half, height]: [f32; 2], z: f32, side: f32) -> 
     }
 }
 
-/// The doorways of `cell`.
+/// The doorways of `cell`, as they lead when nobody has just come out of one; see
+/// [`Player::doorways`].
 pub fn portals(cell: Cell) -> Vec<Portal> {
     let to = |portal: Portal, to, turn, shift| Portal {
         to,
@@ -314,6 +347,9 @@ pub struct Player {
     pub yaw: f32,
     /// Looking up (positive) or down, in radians.
     pub pitch: f32,
+    /// The doorway the player came out of, leading back the way they came, and which of the
+    /// doorways of `cell` it is. Kept while it is in sight; see [`Self::watch`].
+    pub held: Option<(usize, Portal)>,
 }
 
 impl Player {
@@ -324,7 +360,27 @@ impl Player {
             pos: [0.0, 0.0, 9.0],
             yaw: 0.0,
             pitch: 0.0,
+            held: None,
         }
+    }
+
+    /// The doorways of `cell` as they lead now: those of [`portals`], but for the one the
+    /// player came out of and still sees.
+    pub fn doorways(&self, cell: Cell) -> Vec<Portal> {
+        let mut doorways = portals(cell);
+        if let Some((at, held)) = self.held.filter(|_| cell == self.cell) {
+            doorways[at] = held;
+        }
+        doorways
+    }
+
+    /// Let go of the doorway the player came out of unless the player `sees` it, which is
+    /// for the caller to say: it knows the picture. To be called after every move and turn.
+    pub fn watch(&mut self, sees: impl Fn(&Portal) -> bool) {
+        let eye = self.eye();
+        self.held = self
+            .held
+            .filter(|(_, doorway)| doorway.faces(eye) && sees(doorway));
     }
 
     /// Where the player looks: a unit vector.
@@ -346,7 +402,7 @@ impl Player {
         let dx = sin * ahead + cos * right;
         let dz = -cos * ahead + sin * right;
         let [x, y, z] = self.pos;
-        for portal in portals(self.cell) {
+        for portal in self.doorways(self.cell) {
             let to = [x + dx, y, z + dz];
             if portal.crossed(self.pos, to) {
                 let [x, y, z] = portal.link.point(to);
@@ -354,6 +410,7 @@ impl Player {
                 let y = floor_at(portal.to, x, z, y).unwrap_or(y);
                 self.pos = [x, y, z];
                 self.yaw = portal.link.yaw(self.yaw);
+                self.held = portal.back(self.cell);
                 self.cell = portal.to;
                 return;
             }
@@ -371,15 +428,15 @@ impl Player {
 mod tests {
     use super::*;
 
-    /// Walk straight ahead for `metres`. Returns the cells the player was in, each once in a
-    /// row, and how many metres were walked in each.
+    /// Walk straight ahead for `metres`, backwards if they are negative. Returns the cells the
+    /// player was in, each once in a row, and how many metres were walked in each.
     fn stroll(player: &mut Player, metres: f32) -> Vec<(Cell, f32)> {
-        let step = 0.1;
+        let step = 0.1_f32.copysign(metres);
         let mut seen = vec![(player.cell, 0.0)];
         for _ in 0..(metres / step) as u32 {
             player.walk(step, 0.0);
             match seen.last_mut() {
-                Some((cell, walked)) if *cell == player.cell => *walked += step,
+                Some((cell, walked)) if *cell == player.cell => *walked += step.abs(),
                 _ => seen.push((player.cell, 0.0)),
             }
         }
@@ -405,7 +462,9 @@ mod tests {
         assert!((player.pos[1] - BALCONY).abs() < 1e-3, "on the balcony");
         assert!(player.forward()[2] > 0.9, "looking out over the yard");
 
-        // Back: turn around, through the opening the player just came out of.
+        // Back: turn around, through the opening the player just came out of. It was behind
+        // the player's back until now.
+        player.watch(|_| false);
         player.yaw += PI;
         let seen = stroll(&mut player, SHORT + 3.0);
         assert_eq!(cells(&seen), [Cell::Yard, Cell::Short, Cell::Yard]);
@@ -416,6 +475,63 @@ mod tests {
         );
         assert!(player.pos[1].abs() < 1e-3, "back on the ground");
         assert!(player.pos[2] > 0.0, "in front of the entrance");
+    }
+
+    /// Walked backwards, eyes on it, a tunnel is still there when the player steps out: the
+    /// opening leads back into it until it has been out of sight.
+    #[test]
+    fn a_tunnel_walked_backwards_stays_while_it_is_watched() {
+        let mut player = Player {
+            yaw: PI,
+            ..Player::new()
+        };
+        let way = player.pos[2] + LONG + 1.0;
+        // In through the entrance, back first, and out onto the balcony.
+        let seen = stroll(&mut player, -way);
+        assert_eq!(cells(&seen), [Cell::Yard, Cell::Long, Cell::Yard]);
+        assert!((player.pos[1] - BALCONY).abs() < 1e-3, "on the balcony");
+        assert!(player.forward()[2] < -0.9, "looking into the opening");
+
+        // Watched all the while, the opening leads into the long tunnel: 40 m to the entrance.
+        player.watch(|_| true);
+        let seen = stroll(&mut player, LONG + 2.0);
+        assert_eq!(cells(&seen), [Cell::Yard, Cell::Long, Cell::Yard]);
+        assert!(
+            (seen[1].1 - LONG).abs() < 0.3,
+            "long tunnel: {} m",
+            seen[1].1
+        );
+        assert!(player.pos[1].abs() < 1e-3, "back on the ground");
+
+        // The same again, but out of sight for a moment: now it is the short tunnel.
+        let seen = stroll(&mut player, -LONG - 2.0);
+        assert_eq!(cells(&seen), [Cell::Yard, Cell::Long, Cell::Yard]);
+        player.watch(|_| false);
+        let seen = stroll(&mut player, SHORT + 2.0);
+        assert_eq!(cells(&seen), [Cell::Yard, Cell::Short, Cell::Yard]);
+        assert!(player.pos[1].abs() < 1e-3, "back on the ground");
+
+        // The short tunnel, back first from the balcony, stays short as well.
+        let mut player = Player {
+            pos: [0.0, BALCONY, 1.0],
+            yaw: PI,
+            ..Player::new()
+        };
+        let seen = stroll(&mut player, -SHORT - 2.0);
+        assert_eq!(cells(&seen), [Cell::Yard, Cell::Short, Cell::Yard]);
+        assert!(player.pos[1].abs() < 1e-3, "on the ground");
+        player.watch(|_| true);
+        let seen = stroll(&mut player, SHORT + 2.0);
+        assert_eq!(cells(&seen), [Cell::Yard, Cell::Short, Cell::Yard]);
+        assert!(
+            (seen[1].1 - SHORT).abs() < 0.3,
+            "short tunnel: {} m",
+            seen[1].1
+        );
+        assert!(
+            (player.pos[1] - BALCONY).abs() < 1e-3,
+            "on the balcony again"
+        );
     }
 
     #[test]
@@ -481,11 +597,20 @@ mod tests {
     }
 
     /// Every doorway leads onto a doorway of the cell it names, of the same size: there is
-    /// always an opening to arrive through, and a floor under it.
+    /// always an opening to arrive through, and a floor under it. So does the doorway that
+    /// leads back from there.
     #[test]
     fn every_doorway_arrives_in_a_doorway() {
         for cell in Cell::ALL {
-            for portal in portals(cell) {
+            let back = |portal: &Portal| portal.back(cell).map(|(_, back)| (portal.to, back));
+            let there: Vec<_> = portals(cell).iter().filter_map(back).collect();
+            assert_eq!(
+                there.len(),
+                portals(cell).len(),
+                "no way back into {cell:?}"
+            );
+            let here = portals(cell).into_iter().map(|portal| (cell, portal));
+            for (cell, portal) in here.chain(there) {
                 let [x0, y0, z] = portal.link.point([portal.x[0], portal.y[0], portal.z]);
                 let [x1, y1, _] = portal.link.point([portal.x[1], portal.y[1], portal.z]);
                 let fits = |there: &Portal| {

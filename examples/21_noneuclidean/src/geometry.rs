@@ -159,14 +159,20 @@ fn tunnel(length: f32) -> Shape {
 fn yard() -> Shape {
     let mut shape = Shape::default();
     let far = YARD + 20.0;
-    // A piece of a sheet without an edge: the ground fades into the paper of the sky.
+    let [half, deep, height] = SLAB;
+    // A piece of a sheet without an edge: the ground fades into the paper of the sky. Laid
+    // around the slab, not under it: the entrance shows the tunnel's floor at that height.
     let endless = Some([[-1e4, 1e4]; 2]);
-    shape.face(1, 0.0, [[-far, far], [-far, far]], endless, Sheet::Paper);
+    for z in [[-far, -deep], [0.0, far]] {
+        shape.face(1, 0.0, [[-far, far], z], endless, Sheet::Paper);
+    }
+    for x in [[-far, -half], [half, far]] {
+        shape.face(1, 0.0, [x, [-deep, 0.0]], endless, Sheet::Paper);
+    }
     // A little above the ground, so that the two do not share a plane.
     let path = [[-TUNNEL[0], TUNNEL[0]], [0.0, 30.0]];
     shape.face(1, 0.02, path, None, Sheet::Blueprint);
 
-    let [half, deep, height] = SLAB;
     let front = [[-half, half], [0.0, height]];
     let holes = openings(Cell::Yard, 0.0);
     shape.wall(0.0, front, &holes, Sheet::Paper);

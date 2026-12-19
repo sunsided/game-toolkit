@@ -8,6 +8,9 @@
 //! stands where the player would stand there, and the doorway shows the texel under each of
 //! its pixels. Doorways seen through doorways are drawn first, a few levels deep.
 //!
+//! The two tunnels share their openings, so the doorway the player steps out of keeps leading
+//! back the way they came while it is in the picture, and changes only when nobody looks.
+//!
 //! Everything is drawn as a technical drawing, off-white paper ruled in blue and blueprints
 //! ruled in white, by one shader that rules the faces by where they are in the world.
 //!
@@ -19,7 +22,7 @@ mod world;
 
 use game_toolkit::prelude::*;
 
-use world::{Cell, Player, Portal, portals};
+use world::{Cell, Player, Portal};
 
 /// How many scene views the doorways of one frame share. Each is as large as the window.
 const MAX_VIEWS: usize = 8;
@@ -177,18 +180,29 @@ struct Impossible {
 /// Where `portal` is on screen for a camera with `view_proj`: left, bottom, right and top in
 /// clip space. `None` when it is behind the camera or off screen.
 fn on_screen(view_proj: &Mat4, portal: &Portal) -> Option<[f32; 4]> {
+    /// How far in front of the eye a place must be to have a place on screen.
+    const AHEAD: f32 = 1e-6;
     let clip = portal.corners().map(|[x, y, z]| {
         let m = view_proj;
         [0, 1, 3].map(|row| m[0][row] * x + m[1][row] * y + m[2][row] * z + m[3][row])
     });
-    if clip.iter().all(|[_, _, w]| *w < 0.05) {
+    // The outline of the part in front of the eye, however near: on the step through a
+    // doorway all of it is nearer than the near plane, and yet it fills the picture.
+    let mut outline = Vec::with_capacity(8);
+    for (i, a) in clip.iter().enumerate() {
+        let b = clip[(i + 1) % clip.len()];
+        if a[2] > AHEAD {
+            outline.push(*a);
+        }
+        if (a[2] > AHEAD) != (b[2] > AHEAD) {
+            let t = (AHEAD - a[2]) / (b[2] - a[2]);
+            outline.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, AHEAD]);
+        }
+    }
+    if outline.is_empty() {
         return None;
     }
-    // Partly behind the camera: its outline on screen is unbounded, so take all of it.
-    if clip.iter().any(|[_, _, w]| *w < 0.05) {
-        return Some([-1.0, -1.0, 1.0, 1.0]);
-    }
-    let along = |axis: usize| clip.iter().map(move |c| c[axis] / c[2]);
+    let along = |axis: usize| outline.iter().map(move |c| c[axis] / c[2]);
     let rect = [
         along(0).fold(f32::MAX, f32::min),
         along(1).fold(f32::MAX, f32::min),
@@ -233,7 +247,7 @@ impl Impossible {
     ) {
         let view_proj = Camera::view_proj(&sight.camera);
         let mut doorways = Vec::new();
-        for portal in portals(sight.cell) {
+        for portal in self.player.doorways(sight.cell) {
             if !portal.faces(sight.camera.eye) {
                 continue;
             }
@@ -361,13 +375,17 @@ impl Impossible {
         }
     }
 
-    /// Put the camera of `gfx` where the player's eyes are. Before the frame begins: that
-    /// is when the camera is read.
-    fn look(&self, gfx: &mut Graphics) {
+    /// Put the camera of `gfx` where the player's eyes are, and let go of the doorway the
+    /// player came out of if it is not in the picture. Before the frame begins: that is when
+    /// the camera is read.
+    fn look(&mut self, gfx: &mut Graphics) {
         let eye = self.player.eye();
         let [x, y, z] = self.player.forward();
         gfx.camera3d.eye = eye;
         gfx.camera3d.target = [eye[0] + x, eye[1] + y, eye[2] + z];
+        let view_proj = Camera::view_proj(&gfx.camera3d);
+        self.player
+            .watch(|doorway| on_screen(&view_proj, doorway).is_some());
     }
 
     /// Draw what the player sees into `frame`.
@@ -533,6 +551,7 @@ mod tests {
             pos,
             yaw,
             pitch,
+            held: None,
         };
         // From the yard the entrance shows the long tunnel, blueprint blue, and far down it
         // the paper of the yard seen from the balcony. Beside the entrance the slab is paper.
@@ -544,6 +563,10 @@ mod tests {
         assert!(is_paper(end), "the far end of the tunnel: {end:?}");
         let slab = seen(&mut game, near, "entrance", [0.2, 0.4]);
         assert!(is_paper(slab), "the slab: {slab:?}");
+        // On the sill the tunnel's floor shows, not the ground of the yard under the slab.
+        let down = place(Cell::Yard, [0.0, 0.0, 2.0], 0.0, -0.5);
+        let sill = seen(&mut game, down, "sill", [0.53, 0.606]);
+        assert!(is_blueprint(sill), "the sill of the entrance: {sill:?}");
 
         // Inside the long tunnel, looking on: blue walls, the bright opening far ahead.
         let tunnel = place(Cell::Long, [0.0, 0.0, -6.0], 0.0, 0.0);
@@ -562,6 +585,33 @@ mod tests {
         );
         let wall = seen(&mut game, balcony, "balcony", [0.3, 0.5]);
         assert!(is_blueprint(wall), "the short tunnel's wall: {wall:?}");
+
+        // The same place, but stepped out of the long tunnel backwards: the opening shows
+        // the long tunnel still, its roof where the yard was, until the player looks away.
+        // Held from the first frame outside, when the opening is nearer than the near plane.
+        for step in [0.0667, 0.028] {
+            game.1.player = place(Cell::Long, [0.0, 0.0, 0.5 - world::LONG], PI, 0.0);
+            while game.1.player.cell == Cell::Long {
+                game.1.player.walk(-step, 0.0);
+                game.1.look(&mut game.0);
+            }
+            let held = game.1.player.held;
+            assert!(held.is_some(), "held on stepping out, {step} m a frame");
+        }
+        let backed = Player {
+            pos: balcony.pos,
+            ..game.1.player
+        };
+        let roof = seen(&mut game, backed, "backed_out", [0.5, 0.4264]);
+        assert!(is_blueprint(roof), "the long tunnel's roof: {roof:?}");
+        assert!(game.1.player.held.is_some(), "held while it is watched");
+        // A quarter turn is enough: the opening is out of the picture, if not behind.
+        let away = Player {
+            yaw: backed.yaw + 0.5 * PI,
+            ..backed
+        };
+        seen(&mut game, away, "looked_away", [0.5, 0.5]);
+        assert!(game.1.player.held.is_none(), "let go of when out of sight");
 
         // At the top of the stairs, looking down them: the blue landing.
         let top = place(Cell::Yard, [world::DOOR_X, world::BALCONY, 1.2], 0.0, -0.5);
