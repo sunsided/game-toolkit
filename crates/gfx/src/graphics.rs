@@ -1797,7 +1797,10 @@ impl Graphics {
                 view_proj: self.scene_camera.view_proj,
             }),
         );
-        let views = ShadowViews::new(&self.lights, &self.outer_shadows);
+        let mut views = ShadowViews::new(&self.lights, &self.outer_shadows);
+        let have_maps_grown =
+            self.shadows
+                .prepare(&self.device, &self.queue, &self.camera_bgl, &mut views);
         let points = &self.lights.points;
         let have_clusters_grown =
             self.clusters
@@ -1820,9 +1823,6 @@ impl Graphics {
         }
         self.queue
             .write_buffer(&self.scene_buf, 0, bytemuck::bytes_of(&self.scene_uniform));
-        let have_maps_grown =
-            self.shadows
-                .prepare(&self.device, &self.queue, &self.camera_bgl, &views);
         if have_maps_grown || have_clusters_grown {
             self.scene_bg = self.shadows.bind_group(
                 &self.device,
@@ -1883,6 +1883,9 @@ impl Graphics {
         }
         self.close_scene(&mut frame);
         self.composite(&mut frame);
+        if frame.shadows == ShadowState::Stale {
+            self.shadows.forget_undrawn();
+        }
 
         if let Some(mut encoder) = frame.encoder.take() {
             self.pass_timer.end_frame(&mut encoder);

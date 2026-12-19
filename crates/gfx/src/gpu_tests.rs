@@ -877,7 +877,9 @@ fn draw_quads_and_cast(
         label: None,
         entries: &entries,
     });
-    let views = ShadowViews::new(lights, outer);
+    let mut views = ShadowViews::new(lights, outer);
+    let mut shadows = ShadowMaps::new(device);
+    shadows.prepare(device, queue, &camera_bgl, &mut views);
     let mut clusters = Clusters::new(device);
     clusters.prepare(device, queue, &lights.points, &camera);
     // `eye` only feeds the fog.
@@ -891,8 +893,6 @@ fn draw_quads_and_cast(
         )),
         usage: wgpu::BufferUsages::UNIFORM,
     });
-    let mut shadows = ShadowMaps::new(device);
-    shadows.prepare(device, queue, &camera_bgl, &views);
     let scene_bg = shadows.bind_group(device, &scene_bgl, &scene_buf, &clusters);
     let scene_uniform_bgl = uniform_layout(device, wgpu::ShaderStages::VERTEX_FRAGMENT);
     let scene_uniform_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1581,9 +1581,9 @@ fn cast_shadows_is_ignored_after_the_meshes() {
         }),
         ..Default::default()
     };
-    let views = crate::lights::ShadowViews::new(&lights, &[]);
+    let mut views = crate::lights::ShadowViews::new(&lights, &[]);
     let mut maps = ShadowMaps::new(&device);
-    maps.prepare(&device, &queue, &camera_bgl, &views);
+    maps.prepare(&device, &queue, &camera_bgl, &mut views);
     let mut encoder = device.create_command_encoder(&Default::default());
     for (before, after, want) in [
         (ShadowState::Stale, ShadowState::Cast, 1),
@@ -1974,6 +1974,144 @@ fn point_light_casts_mesh_shadows() {
         "no cube left: {}",
         column(&unshaded, 3)
     );
+}
+
+/// A lamp at `x` (by default -1) 0.8 in front of the ground, keeping its shadow cube with
+/// `keep`, as in `point_light_casts_mesh_shadows`.
+fn keeping_lamp(keep: Option<u64>, x: f32) -> crate::PointLight {
+    crate::PointLight {
+        position: [x, 0.0, 0.8],
+        intensity: 4.0,
+        shadow: Some(crate::PointShadow {
+            keep,
+            ..crate::PointShadow::default()
+        }),
+        ..crate::PointLight::default()
+    }
+}
+
+/// A headless `Graphics` lit by `points` alone, looking at the ground from 2.5 in front, with
+/// the meshes of the ground (4 x 4 at z 0) and of a strip (x -0.8 to -0.5, at z 0.4); `None`
+/// without a GPU.
+fn lamp_scene(points: Vec<crate::PointLight>) -> Option<(crate::Graphics, [crate::MeshId; 2])> {
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu()?, [32, 32], &config);
+    gfx.camera3d.eye = [0.0, 0.0, 2.5];
+    gfx.lights = crate::Lights {
+        ambient_intensity: 0.0,
+        directional: None,
+        points,
+        ..crate::Lights::default()
+    };
+    let mut quad = |[x0, x1]: [f32; 2], z| {
+        let corners = [[x0, -2.0], [x1, -2.0], [x1, 2.0], [x0, 2.0]];
+        let vertices = corners.map(|[x, y]| crate::MeshVertex::new([x, y, z], [0.0, 0.0, 1.0]));
+        gfx.create_mesh(&vertices, &[0_u16, 1, 2, 0, 2, 3])
+    };
+    let meshes = [quad([-2.0, 2.0], 0.0), quad([-0.8, -0.5], 0.4)];
+    Some((gfx, meshes))
+}
+
+/// Draw a frame of [`lamp_scene`], with the strip or without, after casters of its own if
+/// `cast`. Returns how many shadow maps `Frame::cast_shadows` gave the closure, and how bright
+/// the ground is where the strip shades it (x -0.3) and in the open (x 0.6).
+fn draw_lamp_frame(
+    gfx: &mut crate::Graphics,
+    [ground, strip]: [crate::MeshId; 2],
+    (with_strip, cast): (bool, bool),
+) -> (usize, [u8; 2]) {
+    let mut frame = gfx.begin_frame().expect("a headless frame");
+    let mut casts = 0;
+    if cast {
+        frame.cast_shadows(gfx, |_| casts += 1);
+    }
+    let mut painter = frame.painter(gfx);
+    painter.mesh(ground, crate::transform::identity(), Color::WHITE);
+    if with_strip {
+        painter.mesh(strip, crate::transform::identity(), Color::WHITE);
+    }
+    drop(painter);
+    gfx.present(frame);
+    let brightness = |x| {
+        let [px, py] = gfx.world_to_screen([x, 0.0, 0.0]).expect("on screen");
+        presented(gfx, [px as u32, py as u32])[0]
+    };
+    (casts, [brightness(-0.3), brightness(0.6)])
+}
+
+/// A kept shadow cube is drawn once: later frames neither draw meshes nor run `cast_shadows`
+/// into it, and still shade with it, also when another shadowed light comes before its own.
+#[test]
+fn kept_point_shadow_is_not_redrawn() {
+    let Some((mut gfx, meshes)) = lamp_scene(vec![keeping_lamp(Some(1), -1.0)]) else {
+        return;
+    };
+    let (casts, [dark, open]) = draw_lamp_frame(&mut gfx, meshes, (true, true));
+    assert_eq!(casts, 6, "the first frame draws the cube");
+    assert!(dark < 10 && open > 30, "drawn: {dark} and {open}");
+    // Without the strip the kept cube still has its shadow: the meshes neither clear it
+    // (nothing was cast before them) nor draw into it, and nothing is cast into it.
+    for cast in [false, true] {
+        let (casts, [dark, open]) = draw_lamp_frame(&mut gfx, meshes, (false, cast));
+        assert_eq!(casts, 0, "a kept cube is not drawn");
+        assert!(
+            dark < 10 && open > 30,
+            "kept, cast {cast}: {dark} and {open}"
+        );
+    }
+    // A light that comes first and casts shadows gets another cube.
+    let other = crate::PointLight {
+        position: [100.0; 3],
+        range: 1.0,
+        ..keeping_lamp(None, 0.0)
+    };
+    gfx.lights.points.insert(0, other);
+    let (casts, [dark, open]) = draw_lamp_frame(&mut gfx, meshes, (false, true));
+    assert_eq!(casts, 6, "only the cube of the other light is drawn");
+    assert!(
+        dark < 10 && open > 30,
+        "kept behind another: {dark} and {open}"
+    );
+}
+
+/// A kept cube is drawn again when its key or the light's position changes, or when the frame
+/// it was to be drawn in drew no meshes; without a key it is drawn every frame.
+#[test]
+fn kept_point_shadow_is_redrawn_when_it_changes() {
+    // What changes: the lamp of the first frame, the lamp after it, and whether a frame
+    // without meshes comes in between.
+    let changes = [
+        ("key", Some(1), keeping_lamp(Some(2), -1.0), false),
+        ("position", Some(1), keeping_lamp(Some(1), -1.01), false),
+        ("no key", None, keeping_lamp(None, -1.0), false),
+        (
+            "frame without meshes",
+            Some(1),
+            keeping_lamp(Some(1), -1.01),
+            true,
+        ),
+    ];
+    for (change, keep, after, empty_frame) in changes {
+        let Some((mut gfx, meshes)) = lamp_scene(vec![keeping_lamp(keep, -1.0)]) else {
+            return;
+        };
+        let (_, [dark, _]) = draw_lamp_frame(&mut gfx, meshes, (true, true));
+        assert!(dark < 10, "{change}: drawn {dark}");
+        gfx.lights.points[0] = after;
+        if empty_frame {
+            let frame = gfx.begin_frame().expect("a headless frame");
+            gfx.present(frame);
+        }
+        let (casts, [lit, open]) = draw_lamp_frame(&mut gfx, meshes, (false, true));
+        assert_eq!(casts, 6, "{change}: the cube is drawn again");
+        assert!(
+            lit > 30 && open > 30,
+            "{change}: no strip left, {lit} and {open}"
+        );
+    }
 }
 
 /// An unlit material: the tint as is.
