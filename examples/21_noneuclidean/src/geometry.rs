@@ -1,12 +1,15 @@
-//! The four cells as meshes, built from boxes and flat faces.
+//! The cells as meshes, built from boxes and flat faces.
 //!
 //! Every face carries what the drawing-paper shader needs: its own coordinates in metres in
-//! `uv` (for its outline), its size in `data.xy`, and its [`Sheet`] in `data.z`.
+//! `uv` (for its outline), its size in `data.xy`, its [`Sheet`] in `data.z`, and in `data.w`
+//! whether it is ruled by `uv` rather than by where it is in the world: a face of a passage
+//! that bends, or of the model, which is ruled as the building is.
 
 use game_toolkit::prelude::*;
 
 use crate::world::{
-    BALCONY, Cell, DECK, DOOR, FLIGHT, LONG, SHORT, SLAB, STAIRWELL, TUNNEL, V3, YARD, portals,
+    BALCONY, Cell, DECK, DOOR, FLIGHT, GATE, HALL, HALL_LENGTH, KIOSK_X, LONG, Link, PASSAGE,
+    PILLAR, ROTUNDA, SHORT, SHRINK, SLAB, STAIRWELL, TABLE, TUNNEL, V3, YARD, model, portals,
 };
 
 /// The paper a face is drawn on.
@@ -61,6 +64,44 @@ impl Shape {
         }
         self.indices
             .extend([0, 1, 2, 0, 2, 3].map(|corner| first + corner));
+    }
+
+    /// A face with any four corners, for a surface that bends. `uv` is the place of each
+    /// corner on the surface in metres and `size` that of the whole surface: the shader rules
+    /// the face by them.
+    fn quad(
+        &mut self,
+        corners: [V3; 4],
+        uv: [[f32; 2]; 4],
+        size: [f32; 2],
+        normal: V3,
+        sheet: Sheet,
+    ) {
+        let first = self.vertices.len() as u32;
+        let data = [size[0], size[1], sheet as u32 as f32, 1.0];
+        for (corner, uv) in corners.into_iter().zip(uv) {
+            self.vertices
+                .push(MeshVertex::new(corner, normal).with_uv(uv).with_data(data));
+        }
+        self.indices
+            .extend([0, 1, 2, 0, 2, 3].map(|corner| first + corner));
+    }
+
+    /// The shape moved by `link` and ruled as it was before: a model of it.
+    fn placed(mut self, link: &Link) -> Self {
+        for vertex in &mut self.vertices {
+            vertex.pos = link.point(vertex.pos);
+            vertex.normal = link.direction(vertex.normal);
+            vertex.data[3] = 1.0;
+        }
+        self
+    }
+
+    fn add(&mut self, other: Self) {
+        let first = self.vertices.len() as u32;
+        self.vertices.extend(other.vertices);
+        self.indices
+            .extend(other.indices.into_iter().map(|index| first + index));
     }
 
     /// A box from `min` to `max`. `ends` leaves out the two faces across z, for a corridor.
@@ -154,18 +195,10 @@ fn tunnel(length: f32) -> Shape {
     shape
 }
 
-/// The yard: the ground, a path, the slab with its four doorways, the balcony and its
-/// railing, and pillars along the path to tell the distance by.
-fn yard() -> Shape {
+/// The slab with its doorways, and the balcony with its railing: what the model on the table
+/// is a model of.
+fn building() -> Shape {
     let mut shape = Shape::default();
-    let far = YARD + 20.0;
-    // A piece of a sheet without an edge: the ground fades into the paper of the sky.
-    let endless = Some([[-1e4, 1e4]; 2]);
-    shape.face(1, 0.0, [[-far, far], [-far, far]], endless, Sheet::Paper);
-    // A little above the ground, so that the two do not share a plane.
-    let path = [[-TUNNEL[0], TUNNEL[0]], [0.0, 30.0]];
-    shape.face(1, 0.02, path, None, Sheet::Blueprint);
-
     let [half, deep, height] = SLAB;
     let front = [[-half, half], [0.0, height]];
     let holes = openings(Cell::Yard, 0.0);
@@ -222,6 +255,67 @@ fn yard() -> Shape {
         );
         shape.cuboid(min, max, Sheet::Blueprint, true);
     }
+    shape
+}
+
+/// The table beside the path. On it, on a sheet ruled like the yard, the model of the
+/// building and the kiosk the passage that shrinks lets out of.
+fn table() -> Shape {
+    // What is on the table, in metres of its own, and then made small.
+    let [[left, right], [back, front]] = TABLE;
+    let mut small = building();
+    // The sheet begins at the front of the slab, as the ground of the yard does: behind it
+    // the doorways show floors at that height.
+    small.face(1, 0.0, [[left, right], [0.0, front]], None, Sheet::Paper);
+    let path = [[-TUNNEL[0], TUNNEL[0]], [0.0, front]];
+    small.face(1, 0.02, path, None, Sheet::Blueprint);
+
+    let [half, height] = DOOR;
+    let (x, top, deep) = ([KIOSK_X - 1.2, KIOSK_X + 1.2], height + 0.8, 2.4);
+    let hole = [[KIOSK_X - half, KIOSK_X + half], [0.0, height]];
+    small.wall(0.0, [x, [0.0, top]], &[hole], Sheet::Blueprint);
+    small.frame(0.0, hole, 0.06, Sheet::Section);
+    small.face(2, -deep, [x, [0.0, top]], None, Sheet::Blueprint);
+    for x in x {
+        small.face(0, x, [[-deep, 0.0], [0.0, top]], None, Sheet::Blueprint);
+    }
+    small.face(1, top, [x, [-deep, 0.0]], None, Sheet::Section);
+    let model = model();
+    let mut shape = small.placed(&model);
+
+    // The table itself, at full size: a top just under the sheet, and four legs.
+    let [x0, top, z0] = model.point([left, -0.08, back]);
+    let [x1, _, z1] = model.point([right, -0.08, front]);
+    let (thick, leg) = (0.07, 0.1);
+    shape.cuboid([x0, top - thick, z0], [x1, top, z1], Sheet::Paper, true);
+    for x in [x0, x1 - leg] {
+        for z in [z0, z1 - leg] {
+            let (min, max) = ([x, 0.0, z], [x + leg, top - thick, z + leg]);
+            shape.cuboid(min, max, Sheet::Section, true);
+        }
+    }
+    shape
+}
+
+/// The yard: the ground, a path, the building, pillars along the path to tell the distance
+/// by, and the table with the model.
+fn yard() -> Shape {
+    let mut shape = Shape::default();
+    let far = YARD + 20.0;
+    let [half, deep, _] = SLAB;
+    // A piece of a sheet without an edge: the ground fades into the paper of the sky. Laid
+    // around the slab, not under it: the entrance shows the tunnel's floor at that height.
+    let endless = Some([[-1e4, 1e4]; 2]);
+    for z in [[-far, -deep], [0.0, far]] {
+        shape.face(1, 0.0, [[-far, far], z], endless, Sheet::Paper);
+    }
+    for x in [[-far, -half], [half, far]] {
+        shape.face(1, 0.0, [x, [-deep, 0.0]], endless, Sheet::Paper);
+    }
+    // A little above the ground, so that the two do not share a plane.
+    let path = [[-TUNNEL[0], TUNNEL[0]], [0.0, 30.0]];
+    shape.face(1, 0.02, path, None, Sheet::Blueprint);
+    shape.add(building());
 
     for (i, z) in [6.0_f32, 12.0, 18.0, 24.0].into_iter().enumerate() {
         for x in [-4.0_f32, 4.0] {
@@ -232,6 +326,116 @@ fn yard() -> Shape {
             };
             let (min, max) = ([x - 0.4, 0.0, z - 0.4], [x + 0.4, 1.0 + i as f32, z + 0.4]);
             shape.cuboid(min, max, sheet, true);
+        }
+    }
+    shape.add(table());
+
+    // The gate: two posts and a lintel around its doorway, deep enough behind it to hide the
+    // box that shows the hall, and a little into the opening, so that they share no plane
+    // with that box.
+    let ([x, z], [half, height]) = (GATE, DOOR);
+    let (wide, inside) = (0.3, 0.02);
+    let (back, front) = (z - wide, z + inside);
+    let top = height + wide;
+    for (left, right) in [
+        (x - half - wide, x - half + inside),
+        (x + half - inside, x + half + wide),
+    ] {
+        shape.cuboid(
+            [left, 0.0, back],
+            [right, top, front],
+            Sheet::Blueprint,
+            true,
+        );
+    }
+    let (min, max) = ([x - half, height - inside, back], [x + half, top, front]);
+    shape.cuboid(min, max, Sheet::Blueprint, true);
+    shape
+}
+
+/// The rotunda on one of its sheets: a square room with a door, around a pillar. Sheet 0 is
+/// drawn on paper and sheet 1 as a blueprint, so that it shows which one a wall is on.
+fn rotunda(sheet: u8) -> Shape {
+    let mut shape = Shape::default();
+    let [half, height] = ROTUNDA;
+    let (room, post) = match sheet {
+        0 => (Sheet::Paper, Sheet::Section),
+        _ => (Sheet::Blueprint, Sheet::Paper),
+    };
+    shape.cuboid([-half, 0.0, -2.0 * half], [half, height, 0.0], room, false);
+    let section = [[-half, half], [0.0, height]];
+    shape.face(2, -2.0 * half, section, None, room);
+    let holes = openings(Cell::Rotunda(sheet), 0.0);
+    shape.wall(0.0, section, &holes, room);
+    for hole in &holes {
+        shape.frame(0.0, *hole, -0.06, Sheet::Section);
+    }
+    shape.cuboid(
+        [-PILLAR, 0.0, -half - PILLAR],
+        [PILLAR, height, -half + PILLAR],
+        post,
+        true,
+    );
+    shape
+}
+
+/// The hall as it was built: a square tube with the door in its front wall and its far end
+/// open. The floor is a blueprint and the other three sides paper, so that it shows from
+/// every one of them which was the floor.
+fn hall() -> Shape {
+    let mut shape = Shape::default();
+    let (side, length) = (2.0 * HALL, HALL_LENGTH);
+    let floor = [[-HALL, HALL], [-length, 0.0]];
+    shape.face(1, 0.0, floor, None, Sheet::Blueprint);
+    shape.face(1, side, floor, None, Sheet::Paper);
+    for x in [-HALL, HALL] {
+        shape.face(0, x, [[-length, 0.0], [0.0, side]], None, Sheet::Paper);
+    }
+    let section = [[-HALL, HALL], [0.0, side]];
+    let holes = openings(Cell::Hall(0), 0.0);
+    shape.wall(0.0, section, &holes, Sheet::Paper);
+    for hole in &holes {
+        shape.frame(0.0, *hole, -0.06, Sheet::Section);
+    }
+    shape
+}
+
+/// A corridor of `cell` that is straight on its plan, `half` wide to either side and `height`
+/// high, from z = 0 to -`length`: as it is seen, bent, in `rings` pieces along it.
+fn bent(cell: Cell, [half, height]: [f32; 2], length: f32, rings: u32, sheet: Sheet) -> Shape {
+    /// How many strips each side is made of: a side that rolls is no plane.
+    const STRIPS: u32 = 4;
+    let mut shape = Shape::default();
+    // The section on the plan, corner by corner, and which way each side faces.
+    let corners = [[-half, 0.0], [half, 0.0], [half, height], [-half, height]];
+    let inward = [[0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+    for side in 0..4 {
+        let ([ax, ay], [bx, by]) = (corners[side], corners[(side + 1) % 4]);
+        let wide = (bx - ax).abs() + (by - ay).abs();
+        let [nx, ny] = inward[side];
+        for (ring, strip) in (0..rings).flat_map(|ring| (0..STRIPS).map(move |strip| (ring, strip)))
+        {
+            let along = [ring, ring + 1].map(|ring| length * ring as f32 / rings as f32);
+            let across = [strip, strip + 1].map(|strip| strip as f32 / STRIPS as f32);
+            // The corner `across` the side and `along` the corridor, and where it is on the side.
+            let at = |across: f32, along: f32| {
+                let (x, y) = (ax + (bx - ax) * across, ay + (by - ay) * across);
+                (cell.seen([x, y, -along]), [wide * across, along])
+            };
+            let quad = [
+                at(across[0], along[0]),
+                at(across[1], along[0]),
+                at(across[1], along[1]),
+                at(across[0], along[1]),
+            ];
+            let middle = [0.0, 0.5 * height, -0.5 * (along[0] + along[1])];
+            shape.quad(
+                quad.map(|(corner, _)| corner),
+                quad.map(|(_, uv)| uv),
+                [wide, length],
+                cell.turned(middle, [nx, ny, 0.0]),
+                sheet,
+            );
         }
     }
     shape
@@ -279,13 +483,39 @@ fn stairs() -> Shape {
     shape
 }
 
-/// The mesh of `cell`.
-pub fn cell(cell: Cell) -> Shape {
+/// The meshes the cells are drawn with; [`mesh_of`] says which one a cell takes.
+pub fn meshes() -> Vec<Shape> {
+    vec![
+        yard(),
+        tunnel(LONG),
+        tunnel(SHORT),
+        stairs(),
+        rotunda(0),
+        rotunda(1),
+        hall(),
+        bent(
+            Cell::Twist(0),
+            [HALL, 2.0 * HALL],
+            PASSAGE,
+            48,
+            Sheet::Paper,
+        ),
+        bent(Cell::Shrink, DOOR, SHRINK, 64, Sheet::Blueprint),
+    ]
+}
+
+/// Which of [`meshes`] `cell` is drawn with, and by how many quarters about the hall's axis
+/// it is rolled.
+pub fn mesh_of(cell: Cell) -> (usize, u8) {
     match cell {
-        Cell::Yard => yard(),
-        Cell::Long => tunnel(LONG),
-        Cell::Short => tunnel(SHORT),
-        Cell::Stairs => stairs(),
+        Cell::Yard => (0, 0),
+        Cell::Long => (1, 0),
+        Cell::Short => (2, 0),
+        Cell::Stairs => (3, 0),
+        Cell::Rotunda(sheet) => (4 + usize::from(sheet % 2), 0),
+        Cell::Hall(quarter) => (6, quarter),
+        Cell::Twist(quarter) => (7, quarter),
+        Cell::Shrink => (8, 0),
     }
 }
 

@@ -113,8 +113,13 @@ All notable changes to this project are documented here. The format is based on
   HDR. `tools/bench` takes `--scene-scale`.
 - Example `21_noneuclidean`: a building that cannot be built, to walk through. A tunnel in a thin
   slab is 40 m long from the inside and 3 m on the way back, and stairs lead down from a balcony
-  to a door onto the same balcony. Its doorways show the next place through scene views, and one
-  shader draws everything as a ruled technical drawing.
+  to a door onto the same balcony. A room takes two laps around its pillar to be the same again,
+  a passage rolls a quarter and comes out on the wall of the hall it left, around a mandelbulb in
+  a jar, and another lets out an eighth the size on a table with a model of the building, whose
+  doorways lead into the building. A gate on the lawn leads into the hall from its front and is
+  an empty frame from behind. A tunnel walked backwards stays as it was while it is in the
+  picture. Its doorways show the next place through scene views, and one shader draws everything
+  as a ruled technical drawing.
 - `tools/bench` (`task bench`): draws fixed 2D and 3D scenes and reports the CPU time of their
   draw calls and the GPU time of each pass, with `--save` and `--compare` against an earlier run
   on the same machine. It draws without a window (`Graphics::headless`), so no display paces the
