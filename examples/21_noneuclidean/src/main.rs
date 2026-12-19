@@ -969,6 +969,14 @@ mod tests {
             "the stairwell in the model's door: {door:?}"
         );
 
+        // On the gate's threshold the floor of the hall shows, not the lawn under it.
+        let [x, z] = world::GATE;
+        let down = place(Cell::Yard, [x, 0.0, z + 1.5], 0.0, -0.6);
+        for at in [[0.42, 0.62], [0.5, 0.62], [0.45, 0.63]] {
+            let floor = seen(&mut game, down, "gate_floor", at);
+            assert!(is_blueprint(floor), "the gate's threshold: {floor:?}");
+        }
+
         tour(&mut game);
     }
 }
