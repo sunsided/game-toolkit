@@ -297,6 +297,9 @@ fn table() -> Shape {
     shape
 }
 
+/// How deep the gate's posts are behind its doorway: more than the box that shows the hall.
+const GATE_DEPTH: f32 = 0.3;
+
 /// The yard: the ground, a path, the building, pillars along the path to tell the distance
 /// by, and the table with the model.
 fn yard() -> Shape {
@@ -306,12 +309,29 @@ fn yard() -> Shape {
     // A piece of a sheet without an edge: the ground fades into the paper of the sky. Laid
     // around the slab, not under it: the entrance shows the tunnel's floor at that height.
     let endless = Some([[-1e4, 1e4]; 2]);
-    for z in [[-far, -deep], [0.0, far]] {
-        shape.face(1, 0.0, [[-far, far], z], endless, Sheet::Paper);
+    // Nor under the gate, where its doorway shows the floor of the hall: there it lies a
+    // little lower, for the eye that looks through the frame from behind.
+    let ([gate, front], [reach, _]) = (GATE, DOOR);
+    let (left, right, back) = (gate - reach, gate + reach, front - GATE_DEPTH);
+    let lawn = [
+        [[-far, far], [-far, -deep]],
+        [[-far, -half], [-deep, 0.0]],
+        [[half, far], [-deep, 0.0]],
+        [[-far, left], [0.0, far]],
+        [[right, far], [0.0, far]],
+        [[left, right], [0.0, back]],
+        [[left, right], [front, far]],
+    ];
+    for across in lawn {
+        shape.face(1, 0.0, across, endless, Sheet::Paper);
     }
-    for x in [[-far, -half], [half, far]] {
-        shape.face(1, 0.0, [x, [-deep, 0.0]], endless, Sheet::Paper);
-    }
+    shape.face(
+        1,
+        -0.01,
+        [[left, right], [back, front]],
+        endless,
+        Sheet::Paper,
+    );
     // A little above the ground, so that the two do not share a plane.
     let path = [[-TUNNEL[0], TUNNEL[0]], [0.0, 30.0]];
     shape.face(1, 0.02, path, None, Sheet::Blueprint);
@@ -335,7 +355,7 @@ fn yard() -> Shape {
     // with that box.
     let ([x, z], [half, height]) = (GATE, DOOR);
     let (wide, inside) = (0.3, 0.02);
-    let (back, front) = (z - wide, z + inside);
+    let (back, front) = (z - GATE_DEPTH, z + inside);
     let top = height + wide;
     for (left, right) in [
         (x - half - wide, x - half + inside),
@@ -522,9 +542,20 @@ pub fn mesh_of(cell: Cell) -> (usize, u8) {
 /// What a doorway shows the next cell on: the inside of a box behind it, one unit wide and
 /// high and one deep along -z, to be scaled to the doorway. A box rather than a flat face, so
 /// that nothing is cut off when the eye is about to go through.
-pub fn doorway() -> Shape {
+///
+/// It is drawn on `sheet` where it shows no cell: see [`sheet_of`].
+pub fn doorway(sheet: Sheet) -> Shape {
     let mut shape = Shape::default();
-    shape.cuboid([-0.5, 0.0, -1.0], [0.5, 1.0, 0.0], Sheet::Blueprint, false);
-    shape.face(2, -1.0, [[-0.5, 0.5], [0.0, 1.0]], None, Sheet::Blueprint);
+    shape.cuboid([-0.5, 0.0, -1.0], [0.5, 1.0, 0.0], sheet, false);
+    shape.face(2, -1.0, [[-0.5, 0.5], [0.0, 1.0]], None, sheet);
     shape
+}
+
+/// The sheet most of `cell` is drawn on. A doorway that is too small in the picture to be
+/// given a view of the cell behind it is drawn on that sheet, so that it looks like one.
+pub fn sheet_of(cell: Cell) -> Sheet {
+    match cell {
+        Cell::Long | Cell::Short | Cell::Shrink | Cell::Rotunda(1) => Sheet::Blueprint,
+        _ => Sheet::Paper,
+    }
 }
