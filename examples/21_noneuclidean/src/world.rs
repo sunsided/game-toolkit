@@ -15,6 +15,7 @@
 //!   hall, open end --> passage that rolls a quarter --> hall, open end, on the next wall
 //!   yard, right door <--> passage that shrinks <--> yard, kiosk on the table, an eighth the size
 //!   yard, a doorway of the model on the table --> where that doorway of the building leads
+//!   yard, gate on the lawn, from its front <--> hall, second door
 //! ```
 //!
 //! The entrance leads into the long tunnel and the balcony opening into the short one, so the
@@ -30,6 +31,9 @@
 //! it rolls by that quarter on its way ([`Cell::seen`]) and comes out of the end it left by.
 //! The passage that shrinks grows narrower by the same rule, and the player with it: on its
 //! plan it is a straight corridor.
+//!
+//! The gate on the lawn is a doorway in no wall: from its front it leads into the hall, and
+//! from behind it is a frame to walk through.
 //!
 //! On the table in the yard stands a model of the building, and it is the building: each of
 //! its doorways leads where the real one does, eight times the size.
@@ -86,6 +90,11 @@ pub const TABLE: [[f32; 2]; 2] = [[-7.2, 12.0], [-4.8, 14.4]];
 /// Where the kiosk stands beside the model, in the model's own metres: the passage that
 /// shrinks lets out of its door.
 pub const KIOSK_X: f32 = 9.2;
+
+/// Where the gate stands on the lawn: x and z. Its front looks along +z.
+pub const GATE: [f32; 2] = [-6.8, 1.8];
+/// Where the door is that the gate leads to, along the hall's front wall.
+pub const GATE_DOOR: f32 = 1.6;
 
 /// One of the places.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -430,6 +439,16 @@ fn building() -> Vec<Portal> {
     ]
 }
 
+/// The gate on the lawn: into the hall by its second door.
+fn gate() -> Portal {
+    let [x, z] = GATE;
+    Portal {
+        to: Cell::Hall(0),
+        link: Link::to(false, [GATE_DOOR - x, 0.0, -z]),
+        ..portal(x, 0.0, DOOR, z, 1.0)
+    }
+}
+
 /// Where a place of the yard is in its model on the table.
 pub fn model() -> Link {
     Link {
@@ -509,6 +528,7 @@ pub fn portals(cell: Cell) -> Vec<Portal> {
             let model: Vec<Portal> = all.iter().copied().map(modelled).collect();
             all.extend(model);
             all.push(kiosk());
+            all.push(gate());
             all
         }
         Cell::Long => vec![
@@ -578,6 +598,12 @@ pub fn portals(cell: Cell) -> Vec<Portal> {
                 true,
                 [0.0; 3],
             );
+            let out = to(
+                portal(GATE_DOOR, 0.0, DOOR, 0.0, -1.0),
+                Cell::Yard,
+                false,
+                [GATE[0] - GATE_DOOR, 0.0, GATE[1]],
+            );
             vec![
                 rolled(door, quarter),
                 to(
@@ -586,6 +612,7 @@ pub fn portals(cell: Cell) -> Vec<Portal> {
                     false,
                     [0.0, 0.0, HALL_LENGTH],
                 ),
+                rolled(out, quarter),
             ]
         }
         Cell::Twist(quarter) => vec![
@@ -766,8 +793,10 @@ fn floors(cell: Cell) -> Vec<Floor> {
         }
         Cell::Hall(quarter) => {
             let mut floors = vec![level([-hall, hall], [-HALL_LENGTH - THROUGH, -MARGIN], 0.0)];
-            // The door is at the foot of the wall only in the hall as it was built.
-            floors.extend((quarter == 0).then(|| sill(0.0, door, 0.0, -1.0)));
+            // The doors are at the foot of the wall only in the hall as it was built.
+            if quarter == 0 {
+                floors.extend([0.0, GATE_DOOR].map(|x| sill(x, door, 0.0, -1.0)));
+            }
             floors
         }
         Cell::Twist(_) => vec![level([-hall, hall], [-PASSAGE - THROUGH, THROUGH], 0.0)],
@@ -1256,6 +1285,42 @@ mod tests {
         assert!(player.pos[2] > z + 1.5, "stopped by the table");
     }
 
+    /// From its front the gate on the lawn leads into the hall and the hall's door back out of
+    /// it; from behind it is a frame to walk through.
+    #[test]
+    fn the_gate_leads_into_the_hall_from_its_front_only() {
+        let [x, z] = GATE;
+        let mut player = Player {
+            pos: [x, 0.0, z + 2.0],
+            ..Player::new()
+        };
+        let seen = stroll(&mut player, 4.0);
+        assert_eq!(cells(&seen), [Cell::Yard, Cell::Hall(0)]);
+        assert!(
+            (player.pos[0] - GATE_DOOR).abs() < 1e-3,
+            "by the second door"
+        );
+        // And out again, onto the lawn in front of the gate.
+        player.watch(|_| false);
+        player.yaw += PI;
+        let seen = stroll(&mut player, 4.0);
+        assert_eq!(cells(&seen), [Cell::Hall(0), Cell::Yard]);
+        assert!(
+            (player.pos[0] - x).abs() < 1e-3 && player.pos[2] > z,
+            "in front of it"
+        );
+
+        // From behind, through the frame: the lawn in front of it.
+        let mut player = Player {
+            pos: [x, 0.0, z - 1.2],
+            yaw: PI,
+            ..Player::new()
+        };
+        let seen = stroll(&mut player, 3.0);
+        assert_eq!(cells(&seen), [Cell::Yard], "only a frame from behind");
+        assert!(player.pos[2] > z + 1.0, "through it");
+    }
+
     /// A player standing at the middle of `portal` of `cell`, a step in front of it and
     /// facing it; `None` if there is no floor there, as under a door up a wall.
     fn before(cell: Cell, portal: &Portal) -> Option<Player> {
@@ -1315,9 +1380,9 @@ mod tests {
                 walked += 1;
             }
         }
-        // All but the hall's door where it is up a wall or on the ceiling.
+        // All but the hall's two doors where they are up a wall or on the ceiling.
         let doorways: usize = all().iter().map(|cell| portals(*cell).len()).sum();
-        assert_eq!(walked, doorways - 3);
+        assert_eq!(walked, doorways - 6);
     }
 
     /// Every doorway leads onto a doorway of the cell it names, of the same size as it is

@@ -8,7 +8,9 @@
 //! - that down stays where it is: a passage leads out of the hall and back into it, onto its
 //!   wall, then its ceiling, around the jar in its middle;
 //! - that size stays: a passage lets out an eighth the size, onto a table with a model of
-//!   the building, and the model is the building.
+//!   the building, and the model is the building;
+//! - that a door is in a wall: a gate on the lawn leads into the hall from its front and
+//!   nowhere from behind.
 //!
 //! Runs natively and in the browser (`task web WEB_DIR=examples/21_noneuclidean`).
 //!
@@ -887,6 +889,20 @@ mod tests {
         assert!(is_paper(end), "the far end of the model's tunnel: {end:?}");
         let slab = seen(&mut game, small, "model", [0.2, 0.4]);
         assert!(is_paper(slab), "the model's slab: {slab:?}");
+
+        // The gate on the lawn shows the hall from its front, and the lawn from behind.
+        let [x, z] = world::GATE;
+        let front = place(Cell::Yard, [x, 0.0, z + 3.0], 0.0, 0.0);
+        let floor = seen(&mut game, front, "gate", [0.49, 0.75]);
+        assert!(
+            is_blueprint(floor),
+            "the hall's floor in the gate: {floor:?}"
+        );
+        let behind = place(Cell::Yard, [x - 2.0, 0.0, z - 4.0], PI - 0.46, 0.0);
+        let lawn = seen(&mut game, behind, "gate_behind", [0.5, 0.7]);
+        assert!(is_paper(lawn), "the lawn through the frame: {lawn:?}");
+        let out = place(Cell::Hall(0), [0.5, 0.0, -4.0], PI - 0.27, 0.0);
+        seen(&mut game, out, "gate_from_hall", [0.5, 0.5]);
 
         tour(&mut game);
     }

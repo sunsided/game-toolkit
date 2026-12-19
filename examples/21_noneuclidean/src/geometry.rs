@@ -8,8 +8,8 @@
 use game_toolkit::prelude::*;
 
 use crate::world::{
-    BALCONY, Cell, DECK, DOOR, FLIGHT, HALL, HALL_LENGTH, KIOSK_X, LONG, Link, PASSAGE, PILLAR,
-    ROTUNDA, SHORT, SHRINK, SLAB, STAIRWELL, TABLE, TUNNEL, V3, YARD, model, portals,
+    BALCONY, Cell, DECK, DOOR, FLIGHT, GATE, HALL, HALL_LENGTH, KIOSK_X, LONG, Link, PASSAGE,
+    PILLAR, ROTUNDA, SHORT, SHRINK, SLAB, STAIRWELL, TABLE, TUNNEL, V3, YARD, model, portals,
 };
 
 /// The paper a face is drawn on.
@@ -329,6 +329,27 @@ fn yard() -> Shape {
         }
     }
     shape.add(table());
+
+    // The gate: two posts and a lintel around its doorway, deep enough behind it to hide the
+    // box that shows the hall, and a little into the opening, so that they share no plane
+    // with that box.
+    let ([x, z], [half, height]) = (GATE, DOOR);
+    let (wide, inside) = (0.3, 0.02);
+    let (back, front) = (z - wide, z + inside);
+    let top = height + wide;
+    for (left, right) in [
+        (x - half - wide, x - half + inside),
+        (x + half - inside, x + half + wide),
+    ] {
+        shape.cuboid(
+            [left, 0.0, back],
+            [right, top, front],
+            Sheet::Blueprint,
+            true,
+        );
+    }
+    let (min, max) = ([x - half, height - inside, back], [x + half, top, front]);
+    shape.cuboid(min, max, Sheet::Blueprint, true);
     shape
 }
 

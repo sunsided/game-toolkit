@@ -224,7 +224,7 @@ Run any example with `cargo run -p <package>`.
 | `18_post` | `ex_18_post` | Post-processing: the `crt` feature's CRT filter (presets, afterglow, curvature) and a custom WGSL posterize effect on the canvas. |
 | `19_palette` | `ex_19_palette` | Indexed colour: palette cycling, a day-night palette crossfade, an indexed sprite and Bayer-dithered shading. |
 | `20_lit_scene` | `ex_20_lit_scene` | Lit 3D scene in HDR: point lights brighter than white, ground mist, bloom and ACES tonemapping; native and web. |
-| `21_noneuclidean` | `ex_21_noneuclidean` | An impossible building to walk through, drawn as a blueprint: a tunnel that is 40 m long inside a thin slab and 3 m on the way back, stairs that lead down to where they began, a room that takes two laps around its pillar, a passage that puts the player on the wall of the hall it left (around a mandelbulb in a jar), and one that lets out an eighth the size beside a model of the building, which is the building. Doorways show the next place through scene views; native and web. |
+| `21_noneuclidean` | `ex_21_noneuclidean` | An impossible building to walk through, drawn as a blueprint: a tunnel that is 40 m long inside a thin slab and 3 m on the way back, stairs that lead down to where they began, a room that takes two laps around its pillar, a passage that puts the player on the wall of the hall it left (around a mandelbulb in a jar), one that lets out an eighth the size beside a model of the building, which is the building, and a gate on the lawn that leads somewhere from its front only. Doorways show the next place through scene views; native and web. |
 | `bouncing_ball` | `bouncing_ball` | A faux-3D tumbling beachball shaded through the sprite batcher. |
 
 ## Audio
