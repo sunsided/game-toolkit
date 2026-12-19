@@ -1,4 +1,4 @@
-//! The impossible building: four places and the doorways that join them, and walking through
+//! The impossible building: its places and the doorways that join them, and walking through
 //! them. No drawing here.
 //!
 //! Each [`Cell`] is ordinary geometry in coordinates of its own (metres, y up). A [`Portal`]
@@ -10,18 +10,36 @@
 //!   yard, entrance (ground) --> long tunnel, 40 m --> yard, opening on the balcony
 //!   yard, opening on the balcony --> short tunnel, 3 m --> yard, entrance
 //!   yard, stair doorway (balcony) <--> stairs, 3.6 m down <--> yard, door on the balcony
+//!   yard, left door <--> rotunda, sheet 0 <-- once around the pillar --> rotunda, sheet 1
+//!   rotunda, sheet 1, the same door <--> hall
+//!   hall, open end --> passage that rolls a quarter --> hall, open end, on the next wall
+//!   yard, right door <--> passage that shrinks <--> yard, kiosk on the table, an eighth the size
+//!   yard, a doorway of the model on the table --> where that doorway of the building leads
 //! ```
 //!
 //! The entrance leads into the long tunnel and the balcony opening into the short one, so the
 //! way in is long and the way back short. Both tunnels are level, yet the balcony is 3.6 m up.
 //! The stairs lead down from the balcony and arrive on it.
 //!
+//! The rotunda is two rooms in one place, its sheets, joined along a cut from the pillar to
+//! the east wall: a lap around the pillar ends in the other sheet, and only the second lap
+//! where the first began. The pillar hides where the sheets meet.
+//!
+//! The hall is one room in four cells, a quarter turn about its long axis apart, so that in
+//! each of them the player stands upright on what is a wall in the next. The passage behind
+//! it rolls by that quarter on its way ([`Cell::seen`]) and comes out of the end it left by.
+//! The passage that shrinks grows narrower by the same rule, and the player with it: on its
+//! plan it is a straight corridor.
+//!
+//! On the table in the yard stands a model of the building, and it is the building: each of
+//! its doorways leads where the real one does, eight times the size.
+//!
 //! A tunnel's far end arrives in an opening that leads into the other tunnel, so a player who
 //! walks backwards, eyes on the tunnel, would see it change at the moment of stepping out.
 //! Hence the doorway the player comes out of leads back the way they came for as long as it
 //! is in sight ([`Player::held`]), and where it always does once it has been out of sight.
 
-use std::f32::consts::PI;
+use std::f32::consts::{FRAC_PI_2, PI};
 
 /// A point or direction: x, y (up), z.
 pub type V3 = [f32; 3];
@@ -36,16 +54,40 @@ pub const SHORT: f32 = 3.0;
 pub const STAIRWELL: f32 = 10.0;
 /// Where the flight of stairs begins and ends, behind the top doorway.
 pub const FLIGHT: [f32; 2] = [-7.5, -1.5];
-/// Where the stair doorway and the door are on the balcony, left and right of its middle.
+/// Where the doors beside the entrance and the opening are, left and right of the middle.
 pub const DOOR_X: f32 = 3.1;
 /// Half the width of the tunnels, and their height.
 pub const TUNNEL: [f32; 2] = [1.1, 2.5];
-/// Half the width of the stairwell's doorways, and their height.
+/// Half the width of the doors, and their height.
 pub const DOOR: [f32; 2] = [0.7, 2.2];
-/// How far the eyes are above the feet.
+/// How far the eyes are above the feet of a player of full size.
 pub const EYE: f32 = 1.65;
+/// Half the side of the rotunda, and its height.
+pub const ROTUNDA: [f32; 2] = [5.0, 3.0];
+/// Half the side of the pillar in the rotunda's middle.
+pub const PILLAR: f32 = 1.0;
+/// Half the side of the hall's square section. The hall and the passage behind it roll about
+/// the middle of that section.
+pub const HALL: f32 = 2.5;
+/// Length of the hall.
+pub const HALL_LENGTH: f32 = 8.0;
+/// Length of the passage that rolls.
+pub const PASSAGE: f32 = 12.0;
+/// Length of the passage that shrinks, on its plan: as many strides as it takes.
+pub const SHRINK: f32 = 24.0;
+/// How many times smaller the model on the table is than the building, and the player who
+/// comes out of the passage that shrinks.
+pub const MODEL: f32 = 8.0;
+/// Where the middle of the foot of the slab's front is in the model.
+pub const MODEL_AT: V3 = [8.7, 1.0, 4.4];
+/// The top of the table the model stands on, in the model's own metres: from where to where
+/// along x and along z.
+pub const TABLE: [[f32; 2]; 2] = [[-7.2, 12.0], [-4.8, 14.4]];
+/// Where the kiosk stands beside the model, in the model's own metres: the passage that
+/// shrinks lets out of its door.
+pub const KIOSK_X: f32 = 9.2;
 
-/// One of the four places.
+/// One of the places.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Cell {
     /// Outside: the ground, the thin slab with the entrance, and the balcony on its front.
@@ -56,32 +98,198 @@ pub enum Cell {
     Short,
     /// The stairwell.
     Stairs,
+    /// The room around the pillar, on its sheet 0 or 1.
+    Rotunda(u8),
+    /// The hall, rolled by so many quarters.
+    Hall(u8),
+    /// The passage that rolls, from the hall of this quarter to that of the next.
+    Twist(u8),
+    /// The passage that shrinks.
+    Shrink,
+}
+
+/// 0 at 0 and below, 1 at 1 and above, and level at both.
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How steep [`smooth`] is at `t`.
+fn slope(t: f32) -> f32 {
+    6.0 * t.clamp(0.0, 1.0) * (1.0 - t.clamp(0.0, 1.0))
+}
+
+/// `[x, y]` turned by `angle` about the z axis.
+fn spun([x, y]: [f32; 2], angle: f32) -> [f32; 2] {
+    let (sin, cos) = angle.sin_cos();
+    [x * cos - y * sin, x * sin + y * cos]
+}
+
+fn unit([x, y, z]: V3) -> V3 {
+    let length = (x * x + y * y + z * z).sqrt().max(1e-9);
+    [x / length, y / length, z / length]
+}
+
+/// How deep into the passage that shrinks the place `s` metres into its plan is: the metres
+/// of the plan up to there, each as small as it is, added up.
+fn depth(s: f32) -> f32 {
+    const STEPS: u32 = 48;
+    let inside = s.clamp(0.0, SHRINK);
+    let step = inside / STEPS as f32;
+    let small = |s: f32| Cell::Shrink.small(-s);
+    let sum: f32 = (0..STEPS).map(|i| small((i as f32 + 0.5) * step)).sum();
+    sum * step + (s - inside) * small(s)
 }
 
 impl Cell {
-    pub const ALL: [Self; 4] = [Self::Yard, Self::Long, Self::Short, Self::Stairs];
+    /// How far the cell is rolled about the hall's axis at `z`, in radians, and by how much
+    /// more for every metre of z. Nothing, but in the passage that rolls.
+    fn roll(self, z: f32) -> [f32; 2] {
+        match self {
+            Self::Twist(_) => {
+                let t = -z / PASSAGE;
+                [-FRAC_PI_2 * smooth(t), FRAC_PI_2 * slope(t) / PASSAGE]
+            }
+            _ => [0.0; 2],
+        }
+    }
+
+    /// How small things are at `z` of the cell's plan: 1, but in the passage that shrinks.
+    pub fn small(self, z: f32) -> f32 {
+        match self {
+            Self::Shrink => MODEL.powf(-smooth(-z / SHRINK)),
+            _ => 1.0,
+        }
+    }
+
+    /// Where a place of the cell's plan is seen. The player walks the plan, where every floor
+    /// is level and every corridor straight; two passages are bent out of theirs.
+    pub fn seen(self, [x, y, z]: V3) -> V3 {
+        match self {
+            Self::Twist(_) => {
+                let [x, y] = spun([x, y - HALL], self.roll(z)[0]);
+                [x, y + HALL, z]
+            }
+            Self::Shrink => {
+                let small = self.small(z);
+                [x * small, y * small, -depth(-z)]
+            }
+            _ => [x, y, z],
+        }
+    }
+
+    /// The direction `[dx, dy, dz]` at a place of the plan, as it is seen.
+    pub fn turned(self, [x, y, z]: V3, [dx, dy, dz]: V3) -> V3 {
+        match self {
+            Self::Twist(_) => {
+                let [angle, rate] = self.roll(z);
+                // A place off the axis goes around it on the way along the passage.
+                let [ax, ay] = spun([x, y - HALL], angle + FRAC_PI_2);
+                let [bx, by] = spun([dx, dy], angle);
+                unit([bx + rate * dz * ax, by + rate * dz * ay, dz])
+            }
+            Self::Shrink => {
+                // And towards the axis where the passage narrows.
+                let narrows = MODEL.ln() * slope(-z / SHRINK) / SHRINK;
+                unit([dx + narrows * x * dz, dy + narrows * y * dz, dz])
+            }
+            _ => [dx, dy, dz],
+        }
+    }
+
+    /// The place of the plan that is seen at `[x, y, z]`: [`Self::seen`] undone, near the
+    /// ends of the cell, where the doorways are.
+    fn plan(self, [x, y, z]: V3) -> V3 {
+        match self {
+            Self::Twist(_) => {
+                let [x, y] = spun([x, y - HALL], -self.roll(z)[0]);
+                [x, y + HALL, z]
+            }
+            Self::Shrink if z < -0.5 * depth(SHRINK) => {
+                let z = (z + depth(SHRINK)) * MODEL - SHRINK;
+                [x * MODEL, y * MODEL, z]
+            }
+            _ => [x, y, z],
+        }
+    }
 }
 
-/// How a place in one cell becomes a place in another: a half turn about the y axis or none,
-/// then a shift.
+/// How a place in one cell becomes a place in another: so many quarter turns about the z
+/// axis, then a half turn about the y axis or none, then so many times the size, then a
+/// shift.
 #[derive(Copy, Clone, Debug)]
 pub struct Link {
     pub turn: bool,
+    pub roll: u8,
+    pub scale: f32,
     pub shift: V3,
 }
 
 impl Link {
+    /// A link that neither rolls nor scales.
+    const fn to(turn: bool, shift: V3) -> Self {
+        Self {
+            turn,
+            roll: 0,
+            scale: 1.0,
+            shift,
+        }
+    }
+
     pub fn point(&self, p: V3) -> V3 {
         let [x, y, z] = self.direction(p);
-        [x + self.shift[0], y + self.shift[1], z + self.shift[2]]
+        let [sx, sy, sz] = self.shift;
+        [
+            x * self.scale + sx,
+            y * self.scale + sy,
+            z * self.scale + sz,
+        ]
     }
 
     pub fn direction(&self, [x, y, z]: V3) -> V3 {
+        let [x, y] = match self.roll % 4 {
+            0 => [x, y],
+            1 => [-y, x],
+            2 => [-x, -y],
+            _ => [y, -x],
+        };
         if self.turn { [-x, y, -z] } else { [x, y, z] }
     }
 
     pub fn yaw(&self, yaw: f32) -> f32 {
         if self.turn { yaw + PI } else { yaw }
+    }
+
+    /// The link the other way.
+    fn inverse(&self) -> Self {
+        // A half turn about y makes a roll about z its own opposite.
+        let roll = if self.turn {
+            self.roll
+        } else {
+            (4 - self.roll) % 4
+        };
+        let back = Self {
+            turn: self.turn,
+            roll,
+            scale: 1.0 / self.scale,
+            shift: [0.0; 3],
+        };
+        let [x, y, z] = back.point(self.shift);
+        Self {
+            shift: [-x, -y, -z],
+            ..back
+        }
+    }
+
+    /// This link, taken from where `first` leads. `first` must not turn.
+    fn after(&self, first: &Self) -> Self {
+        debug_assert!(!first.turn, "only a link that does not turn can come first");
+        Self {
+            turn: self.turn,
+            roll: (self.roll + first.roll) % 4,
+            scale: self.scale * first.scale,
+            shift: self.point(first.shift),
+        }
     }
 }
 
@@ -105,7 +313,8 @@ impl Portal {
         (eye[2] - self.z) * self.side > 0.0
     }
 
-    /// Whether a step from `from` to `to`, both at the feet, goes through the doorway.
+    /// Whether a step from `from` to `to`, both at the feet and as they are seen, goes through
+    /// the doorway.
     fn crossed(&self, from: V3, to: V3) -> bool {
         let before = (from[2] - self.z) * self.side;
         let after = (to[2] - self.z) * self.side;
@@ -114,7 +323,7 @@ impl Portal {
         }
         let t = before / (before - after);
         let x = from[0] + (to[0] - from[0]) * t;
-        (self.x[0]..=self.x[1]).contains(&x) && (from[1] - self.y[0]).abs() < 0.6
+        (self.x[0]..=self.x[1]).contains(&x) && (self.y[0] - 0.1..=self.y[1]).contains(&from[1])
     }
 
     /// The four corners, for finding where the doorway is on screen.
@@ -126,32 +335,39 @@ impl Portal {
     /// The doorway this one arrives in, turned around to lead back into `from`, the cell this
     /// one is in; and which of the doorways of [`Self::to`] it is.
     fn back(&self, from: Cell) -> Option<(usize, Self)> {
-        let middle = 0.5 * (self.x[0] + self.x[1]);
-        let [x, y, z] = self.link.point([middle, self.y[0], self.z]);
-        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
-        let [sx, sy, sz] = self.link.direction(self.link.shift);
-        let link = Link {
-            turn: self.link.turn,
-            shift: [-sx, -sy, -sz],
+        let middle = [
+            0.5 * (self.x[0] + self.x[1]),
+            0.5 * (self.y[0] + self.y[1]),
+            self.z,
+        ];
+        let [x, y, z] = self.link.point(middle);
+        // The one on that plane that the cell behind this doorway is on the right side of.
+        let side = if self.link.turn {
+            self.side
+        } else {
+            -self.side
         };
         portals(self.to)
             .into_iter()
             .enumerate()
             .find(|(_, there)| {
-                near(there.z, z) && near(there.y[0], y) && (there.x[0]..=there.x[1]).contains(&x)
+                (there.z - z).abs() < 1e-3
+                    && there.side == side
+                    && (there.x[0]..=there.x[1]).contains(&x)
+                    && (there.y[0]..=there.y[1]).contains(&y)
             })
             .map(|(at, there)| {
                 let back = Self {
                     to: from,
-                    link,
+                    link: self.link.inverse(),
                     ..there
                 };
                 (at, back)
             })
     }
 
-    /// What is left of the other cell when seen through this doorway: `[a, b, c, d]`, where
-    /// the places with `a x + b y + c z + d >= 0` are beyond the doorway.
+    /// What is left of the other cell when seen through this doorway: `[0, 0, c, d]`, where
+    /// the places with `c z + d >= 0` are beyond the doorway.
     pub fn beyond(&self) -> [f32; 4] {
         let [_, _, z] = self.link.point([0.0, 0.0, self.z]);
         let [_, _, away] = self.link.direction([0.0, 0.0, -self.side]);
@@ -167,10 +383,109 @@ const fn portal(x: f32, y: f32, [half, height]: [f32; 2], z: f32, side: f32) -> 
         z,
         side,
         to: Cell::Yard,
+        link: Link::to(false, [0.0; 3]),
+    }
+}
+
+/// The six doorways in the front of the slab, which is the plane z = 0 of the yard.
+fn building() -> Vec<Portal> {
+    let to = |portal: Portal, to, turn, shift| Portal {
+        to,
+        link: Link::to(turn, shift),
+        ..portal
+    };
+    let front = |x, y, size| portal(x, y, size, 0.0, 1.0);
+    vec![
+        to(front(0.0, 0.0, TUNNEL), Cell::Long, false, [0.0; 3]),
+        to(
+            front(0.0, BALCONY, TUNNEL),
+            Cell::Short,
+            false,
+            [0.0, -BALCONY, 0.0],
+        ),
+        to(
+            front(DOOR_X, BALCONY, DOOR),
+            Cell::Stairs,
+            false,
+            [-DOOR_X, -BALCONY, 0.0],
+        ),
+        to(
+            front(-DOOR_X, BALCONY, DOOR),
+            Cell::Stairs,
+            true,
+            [-DOOR_X, -2.0 * BALCONY, -STAIRWELL],
+        ),
+        to(
+            front(-DOOR_X, 0.0, DOOR),
+            Cell::Rotunda(0),
+            false,
+            [DOOR_X, 0.0, 0.0],
+        ),
+        to(
+            front(DOOR_X, 0.0, DOOR),
+            Cell::Shrink,
+            false,
+            [-DOOR_X, 0.0, 0.0],
+        ),
+    ]
+}
+
+/// Where a place of the yard is in its model on the table.
+pub fn model() -> Link {
+    Link {
+        scale: 1.0 / MODEL,
+        ..Link::to(false, MODEL_AT)
+    }
+}
+
+/// A doorway of the yard as the model has it: as much smaller, and leading where it does.
+fn modelled(door: Portal) -> Portal {
+    let model = model();
+    let [x0, y0, z] = model.point([door.x[0], door.y[0], door.z]);
+    let [x1, y1, _] = model.point([door.x[1], door.y[1], door.z]);
+    Portal {
+        x: [x0, x1],
+        y: [y0, y1],
+        z,
+        link: door.link.after(&model.inverse()),
+        ..door
+    }
+}
+
+/// The door of the kiosk on the table: into the small end of the passage that shrinks.
+fn kiosk() -> Portal {
+    modelled(Portal {
+        to: Cell::Shrink,
         link: Link {
-            turn: false,
-            shift: [0.0; 3],
+            scale: 1.0 / MODEL,
+            ..Link::to(true, [KIOSK_X / MODEL, 0.0, -depth(SHRINK)])
         },
+        ..portal(KIOSK_X, 0.0, DOOR, 0.0, 1.0)
+    })
+}
+
+/// A doorway of the hall as it is in the hall rolled by `quarters`.
+fn rolled(door: Portal, quarters: u8) -> Portal {
+    // A quarter turn about the hall's axis, which is `HALL` above the floor.
+    let about_axis = |roll: u8| {
+        let turn = Link {
+            roll,
+            ..Link::to(false, [0.0; 3])
+        };
+        let [x, y, _] = turn.point([0.0, HALL, 0.0]);
+        Link {
+            shift: [-x, HALL - y, 0.0],
+            ..turn
+        }
+    };
+    let roll = about_axis(quarters);
+    let [x0, y0, _] = roll.point([door.x[0], door.y[0], door.z]);
+    let [x1, y1, _] = roll.point([door.x[1], door.y[1], door.z]);
+    Portal {
+        x: [x0.min(x1), x0.max(x1)],
+        y: [y0.min(y1), y0.max(y1)],
+        link: door.link.after(&about_axis((4 - quarters) % 4)),
+        ..door
     }
 }
 
@@ -179,37 +494,23 @@ const fn portal(x: f32, y: f32, [half, height]: [f32; 2], z: f32, side: f32) -> 
 pub fn portals(cell: Cell) -> Vec<Portal> {
     let to = |portal: Portal, to, turn, shift| Portal {
         to,
-        link: Link { turn, shift },
+        link: Link::to(turn, shift),
         ..portal
     };
+    // All of a square section, as the hall and the passage behind it have it.
+    let section = |z, side| Portal {
+        x: [-HALL, HALL],
+        y: [0.0, 2.0 * HALL],
+        ..portal(0.0, 0.0, DOOR, z, side)
+    };
     match cell {
-        // All four are in the front of the slab, which is the plane z = 0.
-        Cell::Yard => vec![
-            to(
-                portal(0.0, 0.0, TUNNEL, 0.0, 1.0),
-                Cell::Long,
-                false,
-                [0.0; 3],
-            ),
-            to(
-                portal(0.0, BALCONY, TUNNEL, 0.0, 1.0),
-                Cell::Short,
-                false,
-                [0.0, -BALCONY, 0.0],
-            ),
-            to(
-                portal(DOOR_X, BALCONY, DOOR, 0.0, 1.0),
-                Cell::Stairs,
-                false,
-                [-DOOR_X, -BALCONY, 0.0],
-            ),
-            to(
-                portal(-DOOR_X, BALCONY, DOOR, 0.0, 1.0),
-                Cell::Stairs,
-                true,
-                [-DOOR_X, -2.0 * BALCONY, -STAIRWELL],
-            ),
-        ],
+        Cell::Yard => {
+            let mut all = building();
+            let model: Vec<Portal> = all.iter().copied().map(modelled).collect();
+            all.extend(model);
+            all.push(kiosk());
+            all
+        }
         Cell::Long => vec![
             to(
                 portal(0.0, 0.0, TUNNEL, 0.0, -1.0),
@@ -252,7 +553,83 @@ pub fn portals(cell: Cell) -> Vec<Portal> {
                 [-DOOR_X, 2.0 * BALCONY, -STAIRWELL],
             ),
         ],
+        Cell::Rotunda(sheet) => {
+            let [half, height] = ROTUNDA;
+            let door = portal(0.0, 0.0, DOOR, 0.0, -1.0);
+            // The cut, from the pillar to the east wall: a doorway for each side of it.
+            let cut = |side| Portal {
+                x: [PILLAR, half],
+                y: [0.0, height],
+                z: -half,
+                side,
+                to: Cell::Rotunda(1 - sheet),
+                link: Link::to(false, [0.0; 3]),
+            };
+            let door = match sheet {
+                0 => to(door, Cell::Yard, false, [-DOOR_X, 0.0, 0.0]),
+                _ => to(door, Cell::Hall(0), true, [0.0; 3]),
+            };
+            vec![door, cut(1.0), cut(-1.0)]
+        }
+        Cell::Hall(quarter) => {
+            let door = to(
+                portal(0.0, 0.0, DOOR, 0.0, -1.0),
+                Cell::Rotunda(1),
+                true,
+                [0.0; 3],
+            );
+            vec![
+                rolled(door, quarter),
+                to(
+                    section(-HALL_LENGTH, 1.0),
+                    Cell::Twist(quarter),
+                    false,
+                    [0.0, 0.0, HALL_LENGTH],
+                ),
+            ]
+        }
+        Cell::Twist(quarter) => vec![
+            to(
+                section(0.0, -1.0),
+                Cell::Hall(quarter),
+                false,
+                [0.0, 0.0, -HALL_LENGTH],
+            ),
+            // Out of the end of the hall it left by, and rolled a quarter: the wall the
+            // passage has turned under the player's feet is the floor there.
+            Portal {
+                to: Cell::Hall((quarter + 1) % 4),
+                link: Link {
+                    roll: 1,
+                    ..Link::to(true, [-HALL, HALL, -HALL_LENGTH - PASSAGE])
+                },
+                ..section(-PASSAGE, 1.0)
+            },
+        ],
+        Cell::Shrink => {
+            let kiosk = kiosk();
+            let small = [DOOR[0] / MODEL, DOOR[1] / MODEL];
+            vec![
+                to(
+                    portal(0.0, 0.0, DOOR, 0.0, -1.0),
+                    Cell::Yard,
+                    false,
+                    [DOOR_X, 0.0, 0.0],
+                ),
+                Portal {
+                    to: Cell::Yard,
+                    link: kiosk.link.inverse(),
+                    ..portal(0.0, 0.0, small, -depth(SHRINK), 1.0)
+                },
+            ]
+        }
     }
+}
+
+/// The cut in `cell`, if it has one: from which x on, and on which plane across z. What the
+/// eye would see across it is another cell's.
+pub fn cut(cell: Cell) -> Option<[f32; 2]> {
+    matches!(cell, Cell::Rotunda(_)).then_some([PILLAR, -ROTUNDA[0]])
 }
 
 /// A patch the player can stand on: level, or rising along z.
@@ -272,6 +649,19 @@ impl Floor {
         let inside = (self.x[0]..=self.x[1]).contains(&x) && (self.z[0]..=self.z[1]).contains(&z);
         inside.then(|| self.y + self.rise * (z - self.z[0]))
     }
+
+    /// The floor as the model of the yard has it.
+    fn modelled(self) -> Self {
+        let model = model();
+        let [x0, y, z0] = model.point([self.x[0], self.y, self.z[0]]);
+        let [x1, _, z1] = model.point([self.x[1], self.y, self.z[1]]);
+        Self {
+            x: [x0, x1],
+            z: [z0, z1],
+            y,
+            ..self
+        }
+    }
 }
 
 const fn level(x: [f32; 2], z: [f32; 2], y: f32) -> Floor {
@@ -289,30 +679,67 @@ pub const DECK: [f32; 2] = [5.0, 2.6];
 /// How far the yard goes in every direction.
 pub const YARD: f32 = 40.0;
 
-/// Where the player can stand in `cell`.
+/// The part of a floor that reaches into a doorway in a wall on the plane z = 0, the room
+/// being on the side `side` of it.
+fn sill(x: f32, half: f32, y: f32, side: f32) -> Floor {
+    let reach = [-THROUGH * side, MARGIN * side];
+    let z = [reach[0].min(reach[1]), reach[0].max(reach[1])];
+    level([x - half, x + half], z, y)
+}
+
+/// Where the player can stand in the doorways of the slab and on its balcony.
+fn stoops() -> Vec<Floor> {
+    let (tunnel, door) = (TUNNEL[0] - MARGIN, DOOR[0] - MARGIN);
+    vec![
+        sill(0.0, tunnel, 0.0, 1.0),
+        sill(-DOOR_X, door, 0.0, 1.0),
+        sill(DOOR_X, door, 0.0, 1.0),
+        // The balcony, inside its railing.
+        level(
+            [-DECK[0] + MARGIN, DECK[0] - MARGIN],
+            [MARGIN, DECK[1] - MARGIN],
+            BALCONY,
+        ),
+        sill(0.0, tunnel, BALCONY, 1.0),
+        sill(DOOR_X, door, BALCONY, 1.0),
+        sill(-DOOR_X, door, BALCONY, 1.0),
+    ]
+}
+
+/// Where the player can stand in `cell`, on its plan.
 fn floors(cell: Cell) -> Vec<Floor> {
     let tunnel = TUNNEL[0] - MARGIN;
     let door = DOOR[0] - MARGIN;
-    // The part of a floor that reaches into a doorway in the slab's front.
-    let sill = |x: f32, half: f32, y: f32| level([x - half, x + half], [-THROUGH, MARGIN], y);
+    let hall = HALL - MARGIN;
     match cell {
-        Cell::Yard => vec![
-            // The ground, around the slab.
-            level([-YARD, YARD], [MARGIN, YARD], 0.0),
-            level([-YARD, YARD], [-YARD, -SLAB[1] - MARGIN], 0.0),
-            level([-YARD, -SLAB[0] - MARGIN], [-SLAB[1] - MARGIN, MARGIN], 0.0),
-            level([SLAB[0] + MARGIN, YARD], [-SLAB[1] - MARGIN, MARGIN], 0.0),
-            sill(0.0, tunnel, 0.0),
-            // The balcony, inside its railing.
-            level(
-                [-DECK[0] + MARGIN, DECK[0] - MARGIN],
-                [MARGIN, DECK[1] - MARGIN],
-                BALCONY,
-            ),
-            sill(0.0, tunnel, BALCONY),
-            sill(DOOR_X, door, BALCONY),
-            sill(-DOOR_X, door, BALCONY),
-        ],
+        Cell::Yard => {
+            // The table, in front of the model and the kiosk, and their doorways.
+            let [[left, right], [back, front]] = TABLE;
+            // Where the table stands on the ground.
+            let model = model();
+            let [x0, _, z0] = model.point([left, 0.0, back]);
+            let [x1, _, z1] = model.point([right, 0.0, front]);
+            let (x0, x1, z0, z1) = (x0 - MARGIN, x1 + MARGIN, z0 - MARGIN, z1 + MARGIN);
+            // The ground, around the slab and around the table.
+            let mut floors = vec![
+                level([-YARD, x0], [MARGIN, YARD], 0.0),
+                level([x1, YARD], [MARGIN, YARD], 0.0),
+                level([x0, x1], [MARGIN, z0], 0.0),
+                level([x0, x1], [z1, YARD], 0.0),
+                level([-YARD, YARD], [-YARD, -SLAB[1] - MARGIN], 0.0),
+                level([-YARD, -SLAB[0] - MARGIN], [-SLAB[1] - MARGIN, MARGIN], 0.0),
+                level([SLAB[0] + MARGIN, YARD], [-SLAB[1] - MARGIN, MARGIN], 0.0),
+            ];
+            floors.extend(stoops());
+            let top = level(
+                [left + MARGIN, right - MARGIN],
+                [MARGIN, front - MARGIN],
+                0.0,
+            );
+            let small = [top, sill(KIOSK_X, door, 0.0, 1.0)];
+            floors.extend(stoops().into_iter().chain(small).map(Floor::modelled));
+            floors
+        }
         Cell::Long => vec![level([-tunnel, tunnel], [-LONG - THROUGH, THROUGH], 0.0)],
         Cell::Short => vec![level([-tunnel, tunnel], [-SHORT - THROUGH, THROUGH], 0.0)],
         Cell::Stairs => vec![
@@ -325,15 +752,36 @@ fn floors(cell: Cell) -> Vec<Floor> {
             },
             level([-door, door], [-STAIRWELL - THROUGH, FLIGHT[0]], -BALCONY),
         ],
+        Cell::Rotunda(_) => {
+            let [half, _] = ROTUNDA;
+            let (wall, post) = (half - MARGIN, PILLAR + MARGIN);
+            // Four strips around the pillar.
+            vec![
+                level([-wall, wall], [-half + post, -MARGIN], 0.0),
+                level([-wall, wall], [-2.0 * half + MARGIN, -half - post], 0.0),
+                level([-wall, -post], [-half - post, -half + post], 0.0),
+                level([post, wall], [-half - post, -half + post], 0.0),
+                sill(0.0, door, 0.0, -1.0),
+            ]
+        }
+        Cell::Hall(quarter) => {
+            let mut floors = vec![level([-hall, hall], [-HALL_LENGTH - THROUGH, -MARGIN], 0.0)];
+            // The door is at the foot of the wall only in the hall as it was built.
+            floors.extend((quarter == 0).then(|| sill(0.0, door, 0.0, -1.0)));
+            floors
+        }
+        Cell::Twist(_) => vec![level([-hall, hall], [-PASSAGE - THROUGH, THROUGH], 0.0)],
+        Cell::Shrink => vec![level([-door, door], [-SHRINK - THROUGH, THROUGH], 0.0)],
     }
 }
 
-/// The floor of `cell` under `x`, `z` that feet at height `y` can step onto.
-fn floor_at(cell: Cell, x: f32, z: f32, y: f32) -> Option<f32> {
+/// The floor of `cell` under `x`, `z` that feet at height `y` can step onto, a step being
+/// `reach` high at most.
+fn floor_at(cell: Cell, x: f32, z: f32, y: f32, reach: f32) -> Option<f32> {
     floors(cell)
         .iter()
         .filter_map(|floor| floor.height(x, z))
-        .filter(|height| (height - y).abs() < 0.5)
+        .filter(|height| (height - y).abs() < reach)
         .min_by(|a, b| (a - y).abs().total_cmp(&(b - y).abs()))
 }
 
@@ -341,12 +789,15 @@ fn floor_at(cell: Cell, x: f32, z: f32, y: f32) -> Option<f32> {
 #[derive(Copy, Clone, Debug)]
 pub struct Player {
     pub cell: Cell,
-    /// The feet.
+    /// The feet, on the plan of the cell.
     pub pos: V3,
     /// Heading in radians: 0 looks along -z, a quarter turn along +x.
     pub yaw: f32,
     /// Looking up (positive) or down, in radians.
     pub pitch: f32,
+    /// How large the player is on the plan of the cell: 1 at full size, and so many metres a
+    /// stride.
+    pub size: f32,
     /// The doorway the player came out of, leading back the way they came, and which of the
     /// doorways of `cell` it is. Kept while it is in sight; see [`Self::watch`].
     pub held: Option<(usize, Portal)>,
@@ -360,6 +811,7 @@ impl Player {
             pos: [0.0, 0.0, 9.0],
             yaw: 0.0,
             pitch: 0.0,
+            size: 1.0,
             held: None,
         }
     }
@@ -383,32 +835,54 @@ impl Player {
             .filter(|(_, doorway)| doorway.faces(eye) && sees(doorway));
     }
 
-    /// Where the player looks: a unit vector.
+    /// Where the player looks on the plan of the cell: a unit vector.
     pub fn forward(&self) -> V3 {
         let (sin, cos) = self.yaw.sin_cos();
         let flat = self.pitch.cos();
         [sin * flat, self.pitch.sin(), -cos * flat]
     }
 
-    pub fn eye(&self) -> V3 {
-        let [x, y, z] = self.pos;
-        [x, y + EYE, z]
+    /// How large the player is as seen: `size`, and smaller the deeper into the passage that
+    /// shrinks.
+    pub fn scale(&self) -> f32 {
+        self.size * self.cell.small(self.pos[2])
     }
 
-    /// Walk `ahead` metres along the heading and `right` metres across it: through a doorway
-    /// if the step crosses one, else as far as the floor goes, sliding along walls.
+    /// The eye, where it looks and which way is up for it, as they are seen in the cell.
+    pub fn camera(&self) -> [V3; 3] {
+        let [x, y, z] = self.pos;
+        let eye = [x, y + EYE * self.size, z];
+        [
+            self.cell.seen(eye),
+            self.cell.turned(eye, self.forward()),
+            self.cell.turned(eye, [0.0, 1.0, 0.0]),
+        ]
+    }
+
+    pub fn eye(&self) -> V3 {
+        self.camera()[0]
+    }
+
+    /// Walk `ahead` metres along the heading and `right` metres across it, on the plan:
+    /// through a doorway if the step crosses one, else as far as the floor goes, sliding
+    /// along walls.
     pub fn walk(&mut self, ahead: f32, right: f32) {
         let (sin, cos) = self.yaw.sin_cos();
         let dx = sin * ahead + cos * right;
         let dz = -cos * ahead + sin * right;
         let [x, y, z] = self.pos;
+        let to = [x + dx, y, z + dz];
+        let (from, onto) = (self.cell.seen(self.pos), self.cell.seen(to));
         for portal in self.doorways(self.cell) {
-            let to = [x + dx, y, z + dz];
-            if portal.crossed(self.pos, to) {
-                let [x, y, z] = portal.link.point(to);
+            if portal.crossed(from, onto) {
+                let size = self.scale() * portal.link.scale;
+                let [x, y, z] = portal.to.plan(portal.link.point(onto));
+                self.size = size / portal.to.small(z);
                 // The doorways fit each other, so there is a floor; `y` if rounding says no.
-                let y = floor_at(portal.to, x, z, y).unwrap_or(y);
+                let y = floor_at(portal.to, x, z, y, 0.5 * self.size).unwrap_or(y);
                 self.pos = [x, y, z];
+                // A link that rolls leads out of a passage that has rolled as far the other
+                // way, so the heading on the plan turns only with a half turn.
                 self.yaw = portal.link.yaw(self.yaw);
                 self.held = portal.back(self.cell);
                 self.cell = portal.to;
@@ -416,7 +890,7 @@ impl Player {
             }
         }
         for [dx, dz] in [[dx, dz], [dx, 0.0], [0.0, dz]] {
-            if let Some(height) = floor_at(self.cell, x + dx, z + dz, y) {
+            if let Some(height) = floor_at(self.cell, x + dx, z + dz, y, 0.5 * self.size) {
                 self.pos = [x + dx, height, z + dz];
                 return;
             }
@@ -428,13 +902,29 @@ impl Player {
 mod tests {
     use super::*;
 
-    /// Walk straight ahead for `metres`, backwards if they are negative. Returns the cells the
-    /// player was in, each once in a row, and how many metres were walked in each.
-    fn stroll(player: &mut Player, metres: f32) -> Vec<(Cell, f32)> {
-        let step = 0.1_f32.copysign(metres);
+    /// Every cell.
+    fn all() -> Vec<Cell> {
+        let mut all = vec![
+            Cell::Yard,
+            Cell::Long,
+            Cell::Short,
+            Cell::Stairs,
+            Cell::Shrink,
+        ];
+        all.extend([0, 1].map(Cell::Rotunda));
+        all.extend([0, 1, 2, 3].map(Cell::Hall));
+        all.extend([0, 1, 2, 3].map(Cell::Twist));
+        all
+    }
+
+    /// Walk straight ahead for `strides` of the player's own metres, backwards if they are
+    /// negative. Returns the cells the player was in, each once in a row, and how many
+    /// strides were walked in each.
+    fn stroll(player: &mut Player, strides: f32) -> Vec<(Cell, f32)> {
+        let step = 0.1_f32.copysign(strides);
         let mut seen = vec![(player.cell, 0.0)];
-        for _ in 0..(metres / step) as u32 {
-            player.walk(step, 0.0);
+        for _ in 0..(strides / step).round() as u32 {
+            player.walk(step * player.size, 0.0);
             match seen.last_mut() {
                 Some((cell, walked)) if *cell == player.cell => *walked += step.abs(),
                 _ => seen.push((player.cell, 0.0)),
@@ -445,6 +935,13 @@ mod tests {
 
     fn cells(seen: &[(Cell, f32)]) -> Vec<Cell> {
         seen.iter().map(|(cell, _)| *cell).collect()
+    }
+
+    /// Turn towards `x`, `z` of the plan and walk as far as it is to there.
+    fn go(player: &mut Player, [x, z]: [f32; 2]) -> Vec<Cell> {
+        let (dx, dz) = (x - player.pos[0], z - player.pos[2]);
+        player.yaw = dx.atan2(-dz);
+        cells(&stroll(player, dx.hypot(dz) / player.size))
     }
 
     #[test]
@@ -579,7 +1076,7 @@ mod tests {
     #[test]
     fn the_slab_is_thin_and_can_be_walked_around() {
         let mut player = Player {
-            pos: [SLAB[0] + 2.0, 0.0, 9.0],
+            pos: [-SLAB[0] - 2.0, 0.0, 9.0],
             ..Player::new()
         };
         let seen = stroll(&mut player, 20.0);
@@ -596,12 +1093,239 @@ mod tests {
         assert!(player.pos[2] < -SLAB[1], "stopped by the back of the slab");
     }
 
-    /// Every doorway leads onto a doorway of the cell it names, of the same size: there is
-    /// always an opening to arrive through, and a floor under it. So does the doorway that
-    /// leads back from there.
+    /// One lap around the pillar and the rotunda is its other sheet, where the door leads
+    /// elsewhere; the second lap ends where the first began.
+    #[test]
+    fn the_rotunda_takes_two_laps() {
+        let lap = |player: &mut Player, corners: [[f32; 2]; 4]| {
+            for corner in corners.into_iter().chain([[0.0, -2.0]]) {
+                go(player, corner);
+            }
+        };
+        let east_first = [[3.0, -2.0], [3.0, -8.0], [-3.0, -8.0], [-3.0, -2.0]];
+        let west_first = [[-3.0, -2.0], [-3.0, -8.0], [3.0, -8.0], [3.0, -2.0]];
+        // Out of the door, wherever that leads now.
+        let out = |mut player: Player| {
+            go(&mut player, [0.0, 1.0]);
+            player.cell
+        };
+        let mut player = Player {
+            cell: Cell::Rotunda(0),
+            pos: [0.0, 0.0, -2.0],
+            ..Player::new()
+        };
+        assert_eq!(out(player), Cell::Yard);
+        lap(&mut player, east_first);
+        assert_eq!(player.cell, Cell::Rotunda(1), "one lap");
+        assert_eq!(out(player), Cell::Hall(0));
+        lap(&mut player, east_first);
+        assert_eq!(player.cell, Cell::Rotunda(0), "two laps");
+        assert_eq!(out(player), Cell::Yard);
+        // The other way around it is the same, and a lap each way cancel.
+        lap(&mut player, west_first);
+        assert_eq!(player.cell, Cell::Rotunda(1), "a lap the other way");
+        lap(&mut player, east_first);
+        assert_eq!(player.cell, Cell::Rotunda(0), "and back");
+    }
+
+    /// Out of the hall's open end and through the passage, the player is in the hall again,
+    /// on the next of its walls. Four times around is home.
+    #[test]
+    fn the_passage_rolls_the_hall_a_quarter_each_time() {
+        let mut player = Player {
+            cell: Cell::Hall(0),
+            pos: [0.5, 0.0, -1.0],
+            ..Player::new()
+        };
+        for quarter in 0..4 {
+            let seen = stroll(&mut player, HALL_LENGTH + PASSAGE + 1.0);
+            let next = (quarter + 1) % 4;
+            assert_eq!(
+                cells(&seen),
+                [Cell::Hall(quarter), Cell::Twist(quarter), Cell::Hall(next)]
+            );
+            assert!(
+                (seen[1].1 - PASSAGE).abs() < 0.3,
+                "passage: {} m",
+                seen[1].1
+            );
+            assert!(player.pos[1].abs() < 1e-3, "on the floor of the hall");
+            assert!(player.forward()[2] > 0.9, "out of the end it went in by");
+            // Around, and in again.
+            player.watch(|_| false);
+            player.yaw += PI;
+        }
+        assert_eq!(player.cell, Cell::Hall(0), "four quarters and home");
+
+        // Half way into the passage and back out: the quarter it was.
+        stroll(&mut player, HALL_LENGTH + 0.5 * PASSAGE);
+        assert_eq!(player.cell, Cell::Twist(0));
+        let [_, _, up] = player.camera();
+        assert!(up[0].abs() > 0.5 && up[1] > 0.5, "rolled half way: {up:?}");
+        player.yaw += PI;
+        stroll(&mut player, 0.5 * PASSAGE + 2.0);
+        assert_eq!(player.cell, Cell::Hall(0));
+
+        // Backwards through it, eyes on the hall: the open end leads back into the passage
+        // the player came out of, and so into the hall as it was.
+        let mut player = Player {
+            cell: Cell::Hall(0),
+            pos: [0.0, 0.0, -7.0],
+            yaw: PI,
+            ..Player::new()
+        };
+        let seen = stroll(&mut player, -PASSAGE - 2.0);
+        assert_eq!(cells(&seen), [Cell::Hall(0), Cell::Twist(0), Cell::Hall(1)]);
+        player.watch(|_| true);
+        let seen = stroll(&mut player, PASSAGE + 3.0);
+        assert_eq!(cells(&seen), [Cell::Hall(1), Cell::Twist(0), Cell::Hall(0)]);
+    }
+
+    /// The passage that shrinks lets the player out on the table, an eighth the size; the
+    /// model there is the building; and the passage back makes the player full size again.
+    #[test]
+    fn the_passage_that_shrinks_leads_to_the_model() {
+        let mut player = Player {
+            pos: [DOOR_X, 0.0, 2.0],
+            ..Player::new()
+        };
+        let seen = stroll(&mut player, 2.0 + SHRINK + 0.5);
+        assert_eq!(cells(&seen), [Cell::Yard, Cell::Shrink, Cell::Yard]);
+        assert!(
+            (seen[1].1 - SHRINK).abs() < 0.3,
+            "as many strides as its plan is long: {}",
+            seen[1].1
+        );
+        assert!(
+            (player.size - 1.0 / MODEL).abs() < 1e-4,
+            "small: {}",
+            player.size
+        );
+        assert!((player.pos[1] - MODEL_AT[1]).abs() < 1e-3, "on the table");
+        assert!(player.forward()[2] > 0.9, "out of the kiosk");
+        let small_eye = player.eye()[1] - player.pos[1];
+        assert!((small_eye - EYE / MODEL).abs() < 1e-3, "eyes: {small_eye}");
+
+        // Into the model's entrance: the long tunnel, and the player as large as it.
+        player.watch(|_| false);
+        let [x, _, z] = MODEL_AT;
+        go(&mut player, [x, z + 0.2]);
+        assert_eq!(player.cell, Cell::Yard, "still on the table");
+        go(&mut player, [x, z - 0.2]);
+        assert_eq!(player.cell, Cell::Long);
+        assert!((player.size - 1.0).abs() < 1e-3, "full size in the tunnel");
+        // Backwards out of it, eyes on the tunnel: the table again, and small.
+        stroll(&mut player, -3.0);
+        assert_eq!(player.cell, Cell::Yard);
+        assert!((player.size - 1.0 / MODEL).abs() < 1e-4, "small again");
+        assert!((player.pos[1] - MODEL_AT[1]).abs() < 1e-3, "on the table");
+
+        // Not up the model's balcony from the table, though it is only knee high.
+        let before = player.pos[1];
+        go(&mut player, [x + 0.3, z + 0.2]);
+        assert!(
+            (player.pos[1] - before).abs() < 1e-3,
+            "a floor up is a floor up"
+        );
+
+        // Back through the kiosk: full size, in front of the door in the slab.
+        let kiosk = model().point([KIOSK_X, 0.0, 0.0])[0];
+        go(&mut player, [kiosk, z + 0.2]);
+        go(&mut player, [kiosk, z - 0.2]);
+        assert_eq!(player.cell, Cell::Shrink);
+        // Straight along it: the few steps to the kiosk were not quite square to its door.
+        player.yaw = PI;
+        stroll(&mut player, SHRINK + 1.0);
+        assert_eq!(player.cell, Cell::Yard);
+        assert!(
+            (player.size - 1.0).abs() < 1e-3,
+            "full size: {}",
+            player.size
+        );
+        assert!(player.pos[1].abs() < 1e-3, "on the ground");
+        assert!((player.pos[0] - DOOR_X).abs() < 0.1, "at the right door");
+
+        // A player of full size does not get up on the table, nor through it.
+        let mut player = Player {
+            pos: [x, 0.0, z + 5.0],
+            ..Player::new()
+        };
+        stroll(&mut player, 6.0);
+        assert_eq!(player.cell, Cell::Yard);
+        assert!(player.pos[1].abs() < 1e-3, "on the ground");
+        assert!(player.pos[2] > z + 1.5, "stopped by the table");
+    }
+
+    /// A player standing at the middle of `portal` of `cell`, a step in front of it and
+    /// facing it; `None` if there is no floor there, as under a door up a wall.
+    fn before(cell: Cell, portal: &Portal) -> Option<Player> {
+        // As small as the doorway is.
+        let small = if portal.y[1] - portal.y[0] < 1.0 {
+            1.0 / MODEL
+        } else {
+            1.0
+        };
+        let middle = [
+            0.5 * (portal.x[0] + portal.x[1]),
+            0.5 * (portal.y[0] + portal.y[1]),
+            portal.z + 0.02 * small * portal.side,
+        ];
+        let [x, y, z] = cell.plan(middle);
+        let size = small / cell.small(z);
+        let y = floor_at(cell, x, z, y, 3.0 * size)?;
+        Some(Player {
+            cell,
+            pos: [x, y, z],
+            yaw: if portal.side > 0.0 { 0.0 } else { PI },
+            pitch: 0.2,
+            size,
+            held: None,
+        })
+    }
+
+    /// What the player sees does not jump on the step through a doorway: the eye, where it
+    /// looks and which way is up are what the doorway's link makes of them.
+    #[test]
+    fn the_view_does_not_jump_at_a_doorway() {
+        let mut walked = 0;
+        for cell in all() {
+            for portal in portals(cell) {
+                let Some(mut player) = before(cell, &portal) else {
+                    continue;
+                };
+                let [eye, forward, up] = player.camera();
+                let step = 0.04 * player.size;
+                player.walk(step, 0.0);
+                assert_eq!(player.cell, portal.to, "through {cell:?} at {}", portal.z);
+                let [eye_after, forward_after, up_after] = player.camera();
+                let far = |a: V3, b: V3| (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max);
+                let link = portal.link;
+                let name = format!("{cell:?} to {:?} at z = {}", portal.to, portal.z);
+                // The eye has gone on by the step.
+                let reach = 1.5 * player.scale() * 0.04;
+                assert!(far(eye_after, link.point(eye)) < reach, "eye, {name}");
+                assert!(
+                    far(forward_after, link.direction(forward)) < 2e-3,
+                    "forward, {name}: {forward_after:?}"
+                );
+                assert!(
+                    far(up_after, link.direction(up)) < 2e-3,
+                    "up, {name}: {up_after:?}"
+                );
+                walked += 1;
+            }
+        }
+        // All but the hall's door where it is up a wall or on the ceiling.
+        let doorways: usize = all().iter().map(|cell| portals(*cell).len()).sum();
+        assert_eq!(walked, doorways - 3);
+    }
+
+    /// Every doorway leads onto a doorway of the cell it names, of the same size as it is
+    /// there: there is always an opening to arrive through, and a floor under it. So does the
+    /// doorway that leads back from there.
     #[test]
     fn every_doorway_arrives_in_a_doorway() {
-        for cell in Cell::ALL {
+        for cell in all() {
             let back = |portal: &Portal| portal.back(cell).map(|(_, back)| (portal.to, back));
             let there: Vec<_> = portals(cell).iter().filter_map(back).collect();
             assert_eq!(
@@ -613,13 +1337,19 @@ mod tests {
             for (cell, portal) in here.chain(there) {
                 let [x0, y0, z] = portal.link.point([portal.x[0], portal.y[0], portal.z]);
                 let [x1, y1, _] = portal.link.point([portal.x[1], portal.y[1], portal.z]);
+                let side = if portal.link.turn {
+                    portal.side
+                } else {
+                    -portal.side
+                };
                 let fits = |there: &Portal| {
                     let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
                     near(there.z, z)
+                        && there.side == side
                         && near(there.x[0], x0.min(x1))
                         && near(there.x[1], x0.max(x1))
-                        && near(there.y[0], y0)
-                        && near(there.y[1], y1)
+                        && near(there.y[0], y0.min(y1))
+                        && near(there.y[1], y0.max(y1))
                 };
                 assert!(
                     portals(portal.to).iter().any(fits),
@@ -627,8 +1357,16 @@ mod tests {
                     portal.z,
                     portal.to
                 );
-                let mid = 0.5 * (x0 + x1);
-                assert!(floor_at(portal.to, mid, z, y0).is_some(), "no floor there");
+            }
+            // And a floor on the other side of every doorway that has one on this side.
+            for portal in portals(cell) {
+                let Some(mut player) = before(cell, &portal) else {
+                    continue;
+                };
+                player.walk(0.04 * player.size, 0.0);
+                let [x, y, z] = player.pos;
+                let floor = floor_at(player.cell, x, z, y, 1e-3);
+                assert!(floor.is_some(), "no floor beyond {cell:?} at {}", portal.z);
             }
         }
     }
