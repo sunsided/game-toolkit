@@ -39,12 +39,12 @@ use world::{Cell, Player, Portal};
 
 /// How many scene views the doorways of one frame share. Each is as large as the window.
 const MAX_VIEWS: usize = 12;
-/// How many doorways deep the player sees; a doorway beyond that is blank blueprint.
+/// How many doorways deep the player sees; a doorway beyond that is blank.
 const MAX_DEPTH: u32 = 3;
 /// How far a doorway's box reaches behind its wall, for every metre of its height.
 const DOORWAY_DEPTH: f32 = 0.12;
 /// The share of the picture a doorway must fill to show the place behind it; a smaller one is
-/// blank blueprint.
+/// blank.
 const MIN_SHARE: f32 = 0.0001;
 /// How near a player of full size sees.
 const NEAR: f32 = 0.05;
@@ -227,7 +227,8 @@ struct Impossible {
     player: Player,
     /// The meshes of [`geometry::meshes`].
     cells: Vec<MeshId>,
-    doorway: MeshId,
+    /// The box of a doorway, on paper and as a blueprint: see [`geometry::sheet_of`].
+    doorway: [MeshId; 2],
     jar: MeshId,
     sheet: MaterialId,
     window: MaterialId,
@@ -241,8 +242,9 @@ struct Impossible {
 /// Where `portal` is on screen for a camera with `view_proj`: left, bottom, right and top in
 /// clip space. `None` when it is behind the camera or off screen.
 fn on_screen(view_proj: &Mat4, portal: &Portal) -> Option<[f32; 4]> {
-    /// How far in front of the eye a place must be to have a place on screen.
-    const AHEAD: f32 = 1e-6;
+    /// What a place in the plane of the eye counts as being in front of it by: a doorway the
+    /// eye stands in fills the picture.
+    const AHEAD: f32 = 1e-20;
     let clip = portal.corners().map(|[x, y, z]| {
         let m = view_proj;
         [0, 1, 3].map(|row| m[0][row] * x + m[1][row] * y + m[2][row] * z + m[3][row])
@@ -252,18 +254,18 @@ fn on_screen(view_proj: &Mat4, portal: &Portal) -> Option<[f32; 4]> {
     let mut outline = Vec::with_capacity(8);
     for (i, a) in clip.iter().enumerate() {
         let b = clip[(i + 1) % clip.len()];
-        if a[2] > AHEAD {
+        if a[2] >= 0.0 {
             outline.push(*a);
         }
-        if (a[2] > AHEAD) != (b[2] > AHEAD) {
-            let t = (AHEAD - a[2]) / (b[2] - a[2]);
-            outline.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, AHEAD]);
+        if (a[2] >= 0.0) != (b[2] >= 0.0) {
+            let t = -a[2] / (b[2] - a[2]);
+            outline.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, 0.0]);
         }
     }
     if outline.is_empty() {
         return None;
     }
-    let along = |axis: usize| outline.iter().map(move |c| c[axis] / c[2]);
+    let along = |axis: usize| outline.iter().map(move |c| c[axis] / c[2].max(AHEAD));
     let rect = [
         along(0).fold(f32::MAX, f32::min),
         along(1).fold(f32::MAX, f32::min),
@@ -271,6 +273,18 @@ fn on_screen(view_proj: &Mat4, portal: &Portal) -> Option<[f32; 4]> {
         along(1).fold(f32::MIN, f32::max),
     ];
     overlap(rect, [-1.0, -1.0, 1.0, 1.0])
+}
+
+/// The order in which the doorways with these `sights` are given the views of a frame: those
+/// the player looks at before those seen through them, and among those the ones that fill
+/// most of the picture first.
+fn ranked(sights: &[Sight]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..sights.len()).collect();
+    order.sort_by(|a, b| {
+        let (a, b) = (&sights[*a], &sights[*b]);
+        (a.depth.cmp(&b.depth)).then(b.share().total_cmp(&a.share()))
+    });
+    order
 }
 
 /// The part two screen rectangles share, if any.
@@ -368,10 +382,12 @@ impl Impossible {
                 &transform::translation([middle, portal.y[0], portal.z]),
                 &transform::scale([width, height, DOORWAY_DEPTH * height * portal.side]),
             );
-            let (mesh, instance) = (self.doorway, instance(model, [0.0; 2]));
+            let instance = instance(model, [0.0; 2]);
+            // Without a view, a blank on the sheet of the cell behind it.
+            let (mesh, blank) = (self.doorway[0], geometry::sheet_of(portal.to) as usize);
             match view {
                 Some(view) => painter.textured(mesh, instance, self.window, view.texture()),
-                None => painter.plain(mesh, instance, self.sheet),
+                None => painter.plain(self.doorway[blank], instance, self.sheet),
             }
         }
     }
@@ -419,7 +435,8 @@ impl Impossible {
     fn new(gfx: &mut Graphics) -> Self {
         let mut mesh = |shape: &geometry::Shape| gfx.create_mesh(&shape.vertices, &shape.indices);
         let cells = geometry::meshes().iter().map(&mut mesh).collect();
-        let doorway = mesh(&geometry::doorway());
+        let doorway = [geometry::Sheet::Paper, geometry::Sheet::Blueprint]
+            .map(|sheet| mesh(&geometry::doorway(sheet)));
         let jar = mesh(&jar::mesh());
         let sheet = format!("{HIDDEN_WGSL}{SHEET_WGSL}");
         let window = format!("{HIDDEN_WGSL}{DOORWAY_WGSL}");
@@ -488,12 +505,10 @@ impl Impossible {
             }
             next += 1;
         }
-        // The views go to the doorways that fill most of the picture. One seen through a
-        // doorway that got none needs none.
-        let mut order: Vec<usize> = (0..seen.len()).collect();
-        order.sort_by(|a, b| seen[*b].sight.share().total_cmp(&seen[*a].sight.share()));
+        // One seen through a doorway that got no view needs none.
+        let sights: Vec<Sight> = seen.iter().map(|doorway| doorway.sight).collect();
         self.used = 0;
-        for at in order {
+        for at in ranked(&sights) {
             let shown = seen[at]
                 .within
                 .is_none_or(|within| seen[within].view.is_some());
@@ -658,6 +673,21 @@ mod tests {
             }
         }
         sum.map(|sum| (sum / 25) as u8)
+    }
+
+    /// A doorway the player looks at is given a view before any seen through another,
+    /// however small it is in the picture.
+    #[test]
+    fn the_doorways_looked_at_come_first() {
+        let sight = |depth, width: f32| Sight {
+            cell: Cell::Yard,
+            camera: Camera3D::new(1.0),
+            beyond: [0.0, 0.0, 0.0, 1.0],
+            screen: [0.0, 0.0, width, 1.0],
+            depth,
+        };
+        let sights = [sight(2, 0.9), sight(1, 0.01), sight(3, 1.0), sight(1, 0.3)];
+        assert_eq!(ranked(&sights), [3, 1, 0, 2]);
     }
 
     /// Walk `game`'s player towards `x`, `z` of the plan of its cell, as far as it is to there,
@@ -903,6 +933,41 @@ mod tests {
         assert!(is_paper(lawn), "the lawn through the frame: {lawn:?}");
         let out = place(Cell::Hall(0), [0.5, 0.0, -4.0], PI - 0.27, 0.0);
         seen(&mut game, out, "gate_from_hall", [0.5, 0.5]);
+
+        // With the eye in a doorway, at the end of the passage, the doorway fills the picture:
+        // the hall's floor ahead, not the bare sheet behind an opening nobody drew.
+        for z in [-1.341_104_5e-7, 0.0] {
+            let leaving = place(Cell::Twist(0), [0.6, 0.0, z], PI, 0.0);
+            let floor = seen(&mut game, leaving, "in_the_doorway", [0.5, 0.9]);
+            assert!(
+                is_blueprint(floor),
+                "the hall from its end, at {z}: {floor:?}"
+            );
+        }
+
+        // On the table the model has more doorways than there are views, with all that shows
+        // through them. The ones the player looks at come first: the door on the model's
+        // balcony shows the stairwell's paper, not a blank.
+        let model = world::model();
+        let pos = model.point([-0.5, 0.0, 10.0]);
+        let [x, y, z] = model.point([-world::DOOR_X, world::BALCONY + 1.1, 0.0]);
+        let (x, y, z) = (
+            x - pos[0],
+            y - pos[1] - world::EYE * model.scale,
+            z - pos[2],
+        );
+        let small = Player {
+            pos,
+            yaw: x.atan2(-z),
+            pitch: y.atan2(x.hypot(z)),
+            size: model.scale,
+            ..near
+        };
+        let door = seen(&mut game, small, "model_balcony", [0.5, 0.5]);
+        assert!(
+            is_paper(door),
+            "the stairwell in the model's door: {door:?}"
+        );
 
         tour(&mut game);
     }

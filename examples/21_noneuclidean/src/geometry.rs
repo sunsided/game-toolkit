@@ -522,9 +522,20 @@ pub fn mesh_of(cell: Cell) -> (usize, u8) {
 /// What a doorway shows the next cell on: the inside of a box behind it, one unit wide and
 /// high and one deep along -z, to be scaled to the doorway. A box rather than a flat face, so
 /// that nothing is cut off when the eye is about to go through.
-pub fn doorway() -> Shape {
+///
+/// It is drawn on `sheet` where it shows no cell: see [`sheet_of`].
+pub fn doorway(sheet: Sheet) -> Shape {
     let mut shape = Shape::default();
-    shape.cuboid([-0.5, 0.0, -1.0], [0.5, 1.0, 0.0], Sheet::Blueprint, false);
-    shape.face(2, -1.0, [[-0.5, 0.5], [0.0, 1.0]], None, Sheet::Blueprint);
+    shape.cuboid([-0.5, 0.0, -1.0], [0.5, 1.0, 0.0], sheet, false);
+    shape.face(2, -1.0, [[-0.5, 0.5], [0.0, 1.0]], None, sheet);
     shape
+}
+
+/// The sheet most of `cell` is drawn on. A doorway that is too small in the picture to be
+/// given a view of the cell behind it is drawn on that sheet, so that it looks like one.
+pub fn sheet_of(cell: Cell) -> Sheet {
+    match cell {
+        Cell::Long | Cell::Short | Cell::Shrink | Cell::Rotunda(1) => Sheet::Blueprint,
+        _ => Sheet::Paper,
+    }
 }
