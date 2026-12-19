@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `PointShadow::keep`: keep a point light's shadow cube from frame to frame. While it is the same
+  `Some` and the light's position, range and `near` stay the same, the cube is drawn once and
+  reused: neither meshes nor `Frame::cast_shadows` draw into it again. Count it up when the
+  casters near the light change. A light that keeps its shadow keeps its cube when other
+  shadowed lights come or go before it. `None`, the default, draws the cube every frame as
+  before. For street lamps and other lights that stand still among casters that do too.
+
+### Changed
+
+- `PointShadow` has a new field, `keep`: write `PointShadow { near, ..Default::default() }`
+  where a literal named only `near`.
+
 ## [0.19.0] - 2026-12-19
 
 ### Added

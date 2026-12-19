@@ -81,7 +81,8 @@ impl Frame {
 
     /// Draw your own shadow casters: `f` runs right away, once for each shadow map of
     /// [`Graphics::lights`] (one per area of the directional light, six per point light with a
-    /// shadow; never without any). Meshes drawn later this frame join them in the maps, and
+    /// shadow but none for a cube kept with [`PointShadow::keep`](crate::PointShadow::keep);
+    /// never without any). Meshes drawn later this frame join them in the maps, and
     /// everything drawn later is shaded with both.
     ///
     /// Call it before the frame's first meshes are drawn, that is before any painter that draws

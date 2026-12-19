@@ -492,8 +492,11 @@ lies beyond the portal into its view. Views cast no shadows and can't show thems
 Shadows: `shadow: Some(DirectionalShadow { center, radius })` on the directional light
 shadows meshes inside that ball (smaller is sharper; follow the player with `center`, and keep
 `radius` constant while it moves, so edges stay still), and
-`shadow: Some(PointShadow::default())` (or `PointShadow { near }`) on up to
-`MAX_POINT_SHADOWS` (4) point lights shadows within their `range`. Every mesh drawn with
+`shadow: Some(PointShadow::default())` (or `PointShadow { near, ..Default::default() }`) on up
+to `MAX_POINT_SHADOWS` (4) point lights shadows within their `range`. Each redraws a cube of six
+maps every frame; a light that stands still among still casters (a street lamp) can keep it with
+`keep: Some(n)`, drawn once and reused until `n`, its position, range or `near` change (bump `n`
+when casters near it move). Every mesh drawn with
 `p.mesh` casts and receives; meshes of the frame's first painter that draws any cast, later
 ones only receive. `scene_light` in your own shaders includes them. For crisp shadows nearby and
 complete ones far away, add larger areas around the first (cascades), smallest first, up to

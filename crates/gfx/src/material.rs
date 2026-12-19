@@ -1025,8 +1025,8 @@ impl MeshBatcher {
         }
     }
 
-    /// Draw the queued shadow casters into the shadow maps of `binds.passes`, clearing each
-    /// first unless it holds other casters of this frame.
+    /// Draw the queued shadow casters into the shadow maps of `binds.passes` but the kept ones,
+    /// clearing each first unless it holds other casters of this frame.
     pub fn draw_shadows(
         &mut self,
         device: &wgpu::Device,
@@ -1052,7 +1052,7 @@ impl MeshBatcher {
         let faces: Vec<Mat4> = faces.collect();
         let meshes = registries.meshes;
         self.upload(device, queue, (eye, &view_proj), meshes, (areas, &faces));
-        for (i, target) in passes.iter().enumerate() {
+        for (i, target) in passes.iter().enumerate().filter(|(_, pass)| !pass.kept) {
             let load = state.load();
             let mut pass =
                 crate::shadow::begin_pass(encoder, "shadow.pass", &target.view, load, timer);

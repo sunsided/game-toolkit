@@ -130,11 +130,21 @@ pub struct PointShadow {
     /// as you can: a lamp's own housing inside it doesn't block its light, and depth
     /// precision improves.
     pub near: f32,
+    /// Keep the shadow cube from frame to frame: while this is the same `Some` and the light's
+    /// position, range and [`Self::near`] stay the same, the cube is drawn once and reused, and
+    /// neither meshes nor [`Frame::cast_shadows`](crate::Frame::cast_shadows) draw into it
+    /// again. Change it, e.g. count it up, when the casters within the light's range move,
+    /// come or go. For lights that stand still among casters that do too, such as street
+    /// lamps. `None`, the default, draws the cube every frame.
+    pub keep: Option<u64>,
 }
 
 impl Default for PointShadow {
     fn default() -> Self {
-        Self { near: 0.05 }
+        Self {
+            near: 0.05,
+            keep: None,
+        }
     }
 }
 
@@ -313,7 +323,16 @@ pub(crate) struct ShadowViews {
     pub directional: Vec<ShadowArea>,
     /// Each shadowed point light's six cube-face view-projections.
     pub cubes: Vec<[Mat4; 6]>,
+    /// For each of `cubes` that may be kept from an earlier frame, what it is drawn for.
+    pub keys: Vec<Option<CubeKey>>,
+    /// The cube map each of `cubes` goes into, from
+    /// [`ShadowMaps::prepare`](crate::shadow::ShadowMaps::prepare); in order while empty.
+    pub slots: Vec<usize>,
 }
+
+/// What a kept shadow cube was drawn for: the light's position, the near and far plane, and
+/// [`PointShadow::keep`].
+pub(crate) type CubeKey = ([f32; 3], f32, f32, u64);
 
 /// The directional shadow map's view-projection: looking along `-direction` (unit length) at
 /// the ball, from `toward` before its centre to `away` behind it.
@@ -409,15 +428,18 @@ impl ShadowViews {
                 .collect();
             Some(directional_areas([x / len, y / len, z / len], &shadows))
         });
-        let cubes = shadowed_points(lights)
+        let (cubes, keys) = shadowed_points(lights)
             .map(|(p, s)| {
                 let (near, far) = cube_planes(p, s);
-                std::array::from_fn(|face| cube_face_view(p.position, face, near, far))
+                let faces = std::array::from_fn(|face| cube_face_view(p.position, face, near, far));
+                (faces, s.keep.map(|keep| (p.position, near, far, keep)))
             })
-            .collect();
+            .unzip();
         Self {
             directional: directional.unwrap_or_default(),
             cubes,
+            keys,
+            slots: Vec::new(),
         }
     }
 }
@@ -453,9 +475,10 @@ impl SceneUniform {
         Self::with_shadows(lights, (&shadows, &ClusterView::default()), eye, time)
     }
 
-    /// The uniform for `lights` seen from `eye`, taking the directional shadow matrices from
-    /// `shadows` (built from the same `lights`) so a frame builds [`ShadowViews`] only once. The
-    /// lights beyond the first [`MAX_POINT_LIGHTS`] are in `clusters`.
+    /// The uniform for `lights` seen from `eye`, taking the directional shadow matrices and the
+    /// cube of each shadowed point light from `shadows` (built from the same `lights`) so a frame
+    /// builds [`ShadowViews`] only once. The lights beyond the first [`MAX_POINT_LIGHTS`] are in
+    /// `clusters`.
     pub(crate) fn with_shadows(
         lights: &Lights,
         (shadows, clusters): (&ShadowViews, &ClusterView),
@@ -497,7 +520,8 @@ impl SceneUniform {
                 && cube < MAX_POINT_SHADOWS
             {
                 let (near, far) = cube_planes(p, s);
-                gpu.shadow = [cube as f32, near, far, fade];
+                let slot = shadows.slots.get(cube).copied().unwrap_or(cube);
+                gpu.shadow = [slot as f32, near, far, fade];
                 cube += 1;
             }
         }

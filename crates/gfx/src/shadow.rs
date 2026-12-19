@@ -7,7 +7,7 @@ use wgpu::util::DeviceExt;
 use crate::camera::CameraUniform;
 use crate::casters::ShadowArea;
 use crate::clusters::Clusters;
-use crate::lights::{CUBE_SHADOW_SIZE, DIR_SHADOW_SIZE, MAX_POINT_SHADOWS, ShadowViews};
+use crate::lights::{CUBE_SHADOW_SIZE, CubeKey, DIR_SHADOW_SIZE, MAX_POINT_SHADOWS, ShadowViews};
 use crate::timing::PassTimer;
 use crate::transform::{Mat4, identity};
 
@@ -21,6 +21,18 @@ pub(crate) struct ShadowPass {
     pub camera: wgpu::BindGroup,
     /// What `camera` holds this frame: world to the map's clip space.
     pub view_proj: Mat4,
+    /// A face of a cube kept from an earlier frame: nothing draws into it.
+    pub kept: bool,
+}
+
+impl ShadowPass {
+    /// Point the pass at `view_proj` this frame, or keep what it drew before.
+    fn aim(&mut self, queue: &wgpu::Queue, view_proj: Mat4, kept: bool) {
+        self.view_proj = view_proj;
+        self.kept = kept;
+        let uniform = CameraUniform { view_proj };
+        queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&uniform));
+    }
 }
 
 /// How far a frame's shadow maps are.
@@ -86,8 +98,8 @@ pub(crate) fn begin_pass<'a>(
     })
 }
 
-/// What a [`Frame::cast_shadows`](crate::Frame::cast_shadows) closure gets, once per shadow map:
-/// the frame's encoder and the map.
+/// What a [`Frame::cast_shadows`](crate::Frame::cast_shadows) closure gets, once per shadow map
+/// that is drawn this frame: the frame's encoder and the map.
 ///
 /// Draw with [`Self::begin_render_pass`], not with passes of your own onto `view`: it clears an
 /// earlier frame's shadows in the first pass, and the map is cleared after the closure if it
@@ -125,9 +137,9 @@ impl ShadowCast<'_> {
     }
 }
 
-/// Run `f` for each of `passes`, clearing the maps if they are stale: in the first pass `f`
-/// begins, or after it if it begins none. Does nothing, and logs an error, once meshes have been
-/// shaded with them. Returns the maps' new state.
+/// Run `f` for each of `passes` but the kept ones, clearing the maps if they are stale: in the
+/// first pass `f` begins, or after it if it begins none. Does nothing, and logs an error, once
+/// meshes have been shaded with them. Returns the maps' new state.
 pub(crate) fn cast(
     (device, queue, timer): (&wgpu::Device, &wgpu::Queue, &PassTimer),
     encoder: &mut wgpu::CommandEncoder,
@@ -139,7 +151,7 @@ pub(crate) fn cast(
         log::error!("cast_shadows ignored: meshes were already drawn this frame; call it before");
         return state;
     }
-    for pass in passes {
+    for pass in passes.iter().filter(|pass| !pass.kept) {
         let mut cast = ShadowCast {
             device,
             queue,
@@ -193,6 +205,8 @@ pub(crate) struct ShadowMaps {
     passes: Vec<ShadowPass>,
     /// What the passes were last built for: number of areas, number of cubes.
     shape: (usize, usize),
+    /// What each cube was last drawn for, if it may be kept.
+    held: [Option<CubeKey>; MAX_POINT_SHADOWS],
 }
 
 /// Where the shadow cubes are in the scene bind group. The third and fourth came later and
@@ -214,6 +228,7 @@ impl ShadowMaps {
             }),
             passes: Vec::new(),
             shape: (0, 0),
+            held: [None; MAX_POINT_SHADOWS],
         }
     }
 
@@ -302,14 +317,15 @@ impl ShadowMaps {
         })
     }
 
-    /// Make room for this frame's `views` and upload their cameras. Returns `true` when the
-    /// maps were reallocated, so the scene bind group must be rebuilt.
+    /// Make room for this frame's `views`, give each of their cubes a cube map (in
+    /// `views.slots`), and upload their cameras. Returns `true` when the maps were reallocated,
+    /// so the scene bind group must be rebuilt.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         camera_bgl: &wgpu::BindGroupLayout,
-        views: &ShadowViews,
+        views: &mut ShadowViews,
     ) -> bool {
         let shape = (views.directional.len(), views.cubes.len());
         self.areas.clone_from(&views.directional);
@@ -322,25 +338,66 @@ impl ShadowMaps {
                 self.directional = depth_texture(device, DIR_SHADOW_SIZE, layers);
                 reallocated = true;
             }
-            for cube in self.cubes.iter_mut().take(shape.1) {
+            for (cube, held) in self.cubes.iter_mut().zip(&mut self.held).take(shape.1) {
                 if cube.width() == 1 {
                     *cube = depth_texture(device, CUBE_SHADOW_SIZE, 6);
+                    *held = None;
                     reallocated = true;
                 }
             }
             self.passes = self.build_passes(device, camera_bgl, shape);
             self.shape = shape;
         }
-        let areas = views.directional.iter().map(|area| &area.view_proj);
-        let matrices = areas.chain(views.cubes.iter().flatten());
-        for (pass, view_proj) in self.passes.iter_mut().zip(matrices) {
-            pass.view_proj = *view_proj;
-            let uniform = CameraUniform {
-                view_proj: *view_proj,
-            };
-            queue.write_buffer(&pass.buffer, 0, bytemuck::bytes_of(&uniform));
+        views.slots = self.assign(&views.keys);
+        let (areas, faces) = self.passes.split_at_mut(shape.0);
+        for (pass, area) in areas.iter_mut().zip(&views.directional) {
+            pass.aim(queue, area.view_proj, false);
+        }
+        let cubes = views.cubes.iter().zip(&views.keys).zip(&views.slots);
+        for ((matrices, key), &slot) in cubes {
+            let kept = key.is_some() && self.held[slot] == *key;
+            self.held[slot] = *key;
+            for (pass, view_proj) in faces[slot * 6..][..6].iter_mut().zip(matrices) {
+                pass.aim(queue, *view_proj, kept);
+            }
         }
         reallocated
+    }
+
+    /// The cube map for each of `keys`: the one it was drawn into before if it may be kept and
+    /// that is still in use, else the first one left. Without keys, in order.
+    fn assign(&self, keys: &[Option<CubeKey>]) -> Vec<usize> {
+        let mut taken = [false; MAX_POINT_SHADOWS];
+        let found: Vec<_> = keys
+            .iter()
+            .map(|key| {
+                let held =
+                    (0..keys.len()).find(|&s| key.is_some() && !taken[s] && self.held[s] == *key);
+                if let Some(s) = held {
+                    taken[s] = true;
+                }
+                held
+            })
+            .collect();
+        let mut left = (0..keys.len()).filter(|&s| !taken[s]);
+        found
+            .into_iter()
+            .map(|slot| {
+                slot.or_else(|| left.next())
+                    .expect("a cube map for each shadowed light")
+            })
+            .collect()
+    }
+
+    /// Forget what the cubes not kept this frame were to be drawn for, when nothing drew into
+    /// the maps after all: they hold something else.
+    pub fn forget_undrawn(&mut self) {
+        let cubes = self.passes.get(self.areas.len()..).unwrap_or_default();
+        for (slot, held) in self.held.iter_mut().enumerate() {
+            if !cubes.get(slot * 6).is_some_and(|pass| pass.kept) {
+                *held = None;
+            }
+        }
     }
 
     fn build_passes(
@@ -376,6 +433,7 @@ impl ShadowMaps {
                 buffer,
                 camera,
                 view_proj: identity(),
+                kept: false,
             }
         };
         let layers = 0..areas as u32;

@@ -255,7 +255,10 @@ impl LitScene {
                     color: Color::hex(0xff9a40),
                     intensity: 12.0,
                     range: 7.0,
-                    shadow: Some(PointShadow { near: 0.1 }),
+                    shadow: Some(PointShadow {
+                        near: 0.1,
+                        ..PointShadow::default()
+                    }),
                     cone: None,
                 },
                 PointLight {
@@ -263,7 +266,10 @@ impl LitScene {
                     color: Color::hex(0x40c0ff),
                     intensity: 8.0,
                     range: 6.0,
-                    shadow: Some(PointShadow { near: 0.1 }),
+                    shadow: Some(PointShadow {
+                        near: 0.1,
+                        ..PointShadow::default()
+                    }),
                     cone: None,
                 },
             ],
