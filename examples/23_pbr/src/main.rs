@@ -14,8 +14,12 @@
 //! The exposure follows the scene's brightness (`Tonemap::auto_exposure`), so the three are
 //! equally bright on the whole; X fixes it.
 //!
-//! Keys: Space pauses the orbit, E switches the surroundings, X auto exposure, T the tonemap
-//! between AgX and ACES, Esc quits.
+//! Beside the grid, in the lamps' path, stand materials that light gets under
+//! (`MeshInstance::with_subsurface`): wax, jade and a thin leaf. Their shadow lines are soft,
+//! and they glow when a lamp passes behind them; S turns it off to compare.
+//!
+//! Keys: Space pauses the orbit, E switches the surroundings, S subsurface scattering, X auto
+//! exposure, T the tonemap between AgX and ACES, Esc quits.
 
 use game_toolkit::prelude::*;
 
@@ -41,6 +45,8 @@ struct Pbr {
     tiles: TextureId,
     studio: EnvironmentId,
     surroundings: Surroundings,
+    /// Whether the wax, jade and leaf let light under their surface.
+    scatter: bool,
     orbit: bool,
     angle: f32,
 }
@@ -140,6 +146,7 @@ impl Game for Pbr {
             tiles,
             studio,
             surroundings: Surroundings::Studio,
+            scatter: true,
             orbit: true,
             angle: 0.6,
         })
@@ -158,6 +165,9 @@ impl Game for Pbr {
                 Surroundings::Sky => Surroundings::Studio,
                 Surroundings::Studio => Surroundings::Ambient,
             };
+        }
+        if ctx.input.key_pressed(Key::KeyS) {
+            self.scatter = !self.scatter;
         }
         if ctx.input.key_pressed(Key::KeyX) {
             let tonemap = &mut ctx.gfx.tonemap;
@@ -198,6 +208,7 @@ impl Game for Pbr {
     fn render(&mut self, ctx: &mut Context, frame: &mut Frame) {
         let curve = ctx.gfx.tonemap.curve;
         let surroundings = self.surroundings;
+        let scatter = if self.scatter { "on" } else { "off" };
         let exposure = if ctx.gfx.tonemap.auto_exposure.is_some() {
             "auto"
         } else {
@@ -233,11 +244,31 @@ impl Game for Pbr {
             }
         }
 
+        // Wax, jade and a leaf (a sphere squashed to a disc) in the lamps' path.
+        let translucent = [
+            ([3.4, 0.5, 1.4], [0.5; 3], [0.95, 0.86, 0.7, 1.0], 0.35),
+            ([3.4, 0.5, 0.0], [0.5; 3], [0.35, 0.75, 0.45, 1.0], 0.2),
+            (
+                [3.4, 0.6, -1.4],
+                [0.06, 1.0, 0.8],
+                [0.35, 0.7, 0.12, 1.0],
+                0.1,
+            ),
+        ];
+        for (at, size, tint, distance) in translucent {
+            let model = transform::mul(&transform::translation(at), &transform::scale(size));
+            let distance = if self.scatter { distance } else { 0.0 };
+            let instance = MeshInstance::new(model, tint)
+                .with_pbr(0.0, 0.35)
+                .with_subsurface(distance);
+            p.mesh_ex(self.sphere, instance, self.material);
+        }
+
         let status = if hdr { "HDR" } else { "HDR unavailable" };
         p.text(
             [16.0, 16.0],
             &format!(
-                "23_pbr ({status}, {curve:?}, {surroundings:?}, {exposure} exposure): metallic 0 to 1 along -z, roughness 0 to 1 along +x. Space orbit, E surroundings, X exposure, T tonemap"
+                "23_pbr ({status}, {curve:?}, {surroundings:?}, {exposure} exposure, scatter {scatter}): metallic 0 to 1 along -z, roughness 0 to 1 along +x. Space orbit, E surroundings, S scatter, X exposure, T tonemap"
             ),
             18.0,
             [0.9, 0.9, 0.95, 1.0],

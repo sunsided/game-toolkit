@@ -203,12 +203,16 @@ struct SceneLit {
 
 // How a surface answers light, for the light loops: seen from the unit direction `v` (towards
 // the eye), either Blinn-Phong with `shininess` (`roughness` below 0), or physically based
-// with the reflectance `f0` head-on and the perceptual `roughness` (0 to 1).
+// with the reflectance `f0` head-on and the perceptual `roughness` (0 to 1). A physically
+// based surface with `scatter.a` above 0 lets light under its skin (`scene_pbr_subsurface`):
+// diffuse light wraps past the terminator, by `scatter.rgb` per channel, and light from behind
+// comes through where the surface is lit `scatter.a` world units deep.
 struct SceneSurface {
     v: vec3<f32>,
     shininess: f32,
     f0: vec3<f32>,
     roughness: f32,
+    scatter: vec4<f32>,
 };
 
 // GGX microfacets with Smith's height-correlated visibility and Schlick's Fresnel, for
@@ -228,7 +232,31 @@ fn scene_shade_pbr(light: vec3<f32>, l: vec3<f32>, n: vec3<f32>, s: SceneSurface
     let visibility = 0.5 / max(nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2), 1e-5);
     let fresnel = s.f0 + (vec3<f32>(1.0) - s.f0) * pow(1.0 - max(dot(h, s.v), 0.0), 5.0);
     let arriving = light * nl;
-    return SceneLit(arriving * (vec3<f32>(1.0) - fresnel), arriving * fresnel * distribution * visibility);
+    var diffuse = arriving;
+    if s.scatter.a > 0.0 {
+        // Wrapped diffuse: light scattered under the skin reaches past the terminator, the
+        // further the more a channel scatters. The lit side keeps its full light.
+        let w = s.scatter.rgb;
+        diffuse = light * clamp((vec3<f32>(dot(n, l)) + w) / (1.0 + w), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return SceneLit(diffuse * (vec3<f32>(1.0) - fresnel), arriving * fresnel * distribution * visibility);
+}
+
+// The light from `l` that comes through a scattering surface (`SceneSurface::scatter`) facing
+// `n` from behind: brightest looking into the light through it, a little from all around.
+// `light` is what arrives on the far side, shadowed there.
+fn scene_transmitted(light: vec3<f32>, l: vec3<f32>, n: vec3<f32>, s: SceneSurface) -> vec3<f32> {
+    let h = normalize(l + n * 0.3);
+    let forward = pow(clamp(dot(s.v, -h), 0.0, 1.0), 4.0);
+    return light * (forward + 0.2 * max(-dot(n, l), 0.0));
+}
+
+// Which way the shadow lookup for light from `l` moves off a surface facing `n`: along the
+// normal, except where a scattering surface turns away from the light. There the normal points
+// into the surface's own shadow and would take the light that wraps past the terminator; it
+// moves towards the light instead.
+fn scene_shadow_normal(n: vec3<f32>, l: vec3<f32>, s: SceneSurface) -> vec3<f32> {
+    return select(n, l, s.scatter.a > 0.0 && dot(n, l) < 0.0);
 }
 
 // `scene_shade` or `scene_shade_pbr`, as `s` asks.
@@ -241,7 +269,7 @@ fn scene_shade_surface(light: vec3<f32>, l: vec3<f32>, n: vec3<f32>, s: SceneSur
 
 // A Blinn-Phong surface for the light loops.
 fn scene_phong(v: vec3<f32>, shininess: f32) -> SceneSurface {
-    return SceneSurface(v, shininess, vec3<f32>(0.0), -1.0);
+    return SceneSurface(v, shininess, vec3<f32>(0.0), -1.0, vec4<f32>(0.0));
 }
 
 // What `light` from the unit direction `l` gives a surface facing `n` that is seen from the
@@ -287,7 +315,7 @@ fn scene_clustered_lit_surface(world: vec3<f32>, n: vec3<f32>, s: SceneSurface) 
         let number = textureLoad(scene_cluster_lists, scene_cluster_texel(i), 0).r;
         let pos_range = textureLoad(scene_cluster_lights, scene_cluster_texel(number * 3u), 0);
         let reach = scene_point_reach(pos_range, world);
-        if reach.w > 0.0 && dot(n, reach.xyz) > 0.0 {
+        if reach.w > 0.0 && (dot(n, reach.xyz) > 0.0 || s.scatter.a > 0.0) {
             let color = textureLoad(scene_cluster_lights, scene_cluster_texel(number * 3u + 1u), 0);
             var share = reach.w;
             if color.a > 0.0 {
@@ -297,6 +325,9 @@ fn scene_clustered_lit_surface(world: vec3<f32>, n: vec3<f32>, s: SceneSurface) 
             let one = scene_shade_surface(color.rgb * share, reach.xyz, n, s);
             lit.diffuse += one.diffuse;
             lit.specular += one.specular;
+            if s.scatter.a > 0.0 {
+                lit.diffuse += scene_transmitted(color.rgb * share, reach.xyz, n, s);
+            }
         }
     }
     return lit;
@@ -315,11 +346,16 @@ fn scene_points_lit_surface(world: vec3<f32>, n: vec3<f32>, s: SceneSurface) -> 
         let p = scene.points[i];
         let reach = scene_point_reach(p.pos_range, world);
         let share = reach.w * scene_cone(p.cone, p.shadow.w, reach.xyz);
-        if share > 0.0 && dot(n, reach.xyz) > 0.0 {
-            let light = p.color.rgb * share * scene_point_lit(p, world, n);
+        if share > 0.0 && (dot(n, reach.xyz) > 0.0 || s.scatter.a > 0.0) {
+            let light = p.color.rgb * share * scene_point_lit(p, world, scene_shadow_normal(n, reach.xyz, s));
             let one = scene_shade_surface(light, reach.xyz, n, s);
             lit.diffuse += one.diffuse;
             lit.specular += one.specular;
+            if s.scatter.a > 0.0 {
+                // Shadowed where the light enters: on the far side, `scatter.a` deep.
+                let through = scene_point_lit(p, world - n * s.scatter.a, -n);
+                lit.diffuse += scene_transmitted(p.color.rgb * share * through, reach.xyz, n, s);
+            }
         }
     }
     return lit;
@@ -373,11 +409,16 @@ fn scene_reflected(d: vec3<f32>, roughness: f32) -> vec3<f32> {
 // their shadows; no ambient.
 fn scene_direct_lit(world: vec3<f32>, n: vec3<f32>, s: SceneSurface) -> SceneLit {
     var lit = scene_points_lit_surface(world, n, s);
-    if dot(n, scene.dir_direction.xyz) > 0.0 {
-        let light = scene.dir_color.rgb * scene_dir_lit(world, n);
-        let one = scene_shade_surface(light, scene.dir_direction.xyz, n, s);
+    let l = scene.dir_direction.xyz;
+    if dot(n, l) > 0.0 || s.scatter.a > 0.0 {
+        let light = scene.dir_color.rgb * scene_dir_lit(world, scene_shadow_normal(n, l, s));
+        let one = scene_shade_surface(light, l, n, s);
         lit.diffuse += one.diffuse;
         lit.specular += one.specular;
+    }
+    if s.scatter.a > 0.0 {
+        let through = scene_dir_lit(world - n * s.scatter.a, -n);
+        lit.diffuse += scene_transmitted(scene.dir_color.rgb * through, l, n, s);
     }
     return lit;
 }
@@ -398,9 +439,14 @@ fn scene_env_brdf(f0: vec3<f32>, roughness: f32, nv: f32) -> vec3<f32> {
 // so metals are not black. Use it as `base * (1 - metallic) * lit.diffuse + lit.specular`, or
 // call `scene_pbr`.
 fn scene_lit_pbr(world: vec3<f32>, n: vec3<f32>, f0: vec3<f32>, roughness: f32, occlusion: f32) -> SceneLit {
+    return scene_lit_pbr_surface(world, n, f0, roughness, occlusion, vec4<f32>(0.0));
+}
+
+// `scene_lit_pbr` for a surface that scatters light as `scatter` says (`SceneSurface::scatter`).
+fn scene_lit_pbr_surface(world: vec3<f32>, n: vec3<f32>, f0: vec3<f32>, roughness: f32, occlusion: f32, scatter: vec4<f32>) -> SceneLit {
     let v = normalize(scene.eye_time.xyz - world);
     // Below about 0.045 the highlight of a small light falls between the pixels.
-    let s = SceneSurface(v, 0.0, f0, clamp(roughness, 0.045, 1.0));
+    let s = SceneSurface(v, 0.0, f0, clamp(roughness, 0.045, 1.0), scatter);
     var lit = scene_direct_lit(world, n, s);
     let mirrored = scene_env_brdf(f0, s.roughness, max(dot(n, v), 1e-4));
     lit.diffuse += scene_ambient(n) * occlusion * (vec3<f32>(1.0) - mirrored);
@@ -412,8 +458,19 @@ fn scene_lit_pbr(world: vec3<f32>, n: vec3<f32>, f0: vec3<f32>, roughness: f32, 
 // facing `n`, before fog: `base` linear base colour, `metallic` and `roughness` 0 to 1,
 // `occlusion` 1 open to 0 shut in.
 fn scene_pbr(world: vec3<f32>, n: vec3<f32>, base: vec3<f32>, metallic: f32, roughness: f32, occlusion: f32) -> vec3<f32> {
+    return scene_pbr_subsurface(world, n, base, metallic, roughness, occlusion, 0.0);
+}
+
+// `scene_pbr` for a material that light gets under, as skin, wax, marble, jade or leaves:
+// `scatter` is how far it travels inside, in world units (0 for none). Diffuse light wraps
+// softly past the shadow line, tinted by the base colour, and thin parts glow lit from behind
+// where their far side, `scatter` deep, is in the light. Metals do not scatter.
+fn scene_pbr_subsurface(world: vec3<f32>, n: vec3<f32>, base: vec3<f32>, metallic: f32, roughness: f32, occlusion: f32, scatter: f32) -> vec3<f32> {
     let m = clamp(metallic, 0.0, 1.0);
-    let lit = scene_lit_pbr(world, n, mix(vec3<f32>(0.04), base, m), roughness, occlusion);
+    let deep = max(scatter, 0.0) * (1.0 - m);
+    // The base colour's own channels wrap furthest: red under skin, green in a leaf.
+    let wrap = 0.5 * base / max(max(base.r, max(base.g, base.b)), 1e-4);
+    let lit = scene_lit_pbr_surface(world, n, mix(vec3<f32>(0.04), base, m), roughness, occlusion, vec4<f32>(wrap, deep));
     return base * (1.0 - m) * lit.diffuse + lit.specular;
 }
 

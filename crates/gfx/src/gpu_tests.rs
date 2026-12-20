@@ -3608,6 +3608,101 @@ fn pbr_material_mirrors_metal_spreads_paint_and_reads_its_surface_map() {
     );
 }
 
+/// A physically based surface with subsurface scattering glows lit from behind where its far
+/// side is in the light, not behind something that shadows it, and its diffuse light wraps a
+/// little past the shadow line, as much under a shadow-casting light as under one without;
+/// without scattering it stays dark in both. Lit head-on it is as bright as without.
+#[test]
+fn subsurface_scattering_lets_light_through_and_around_the_shadow_line() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [32, 32], &config);
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    let vertices =
+        corners.map(|[x, y]: [f32; 2]| crate::MeshVertex::new([x, y, 0.0], [0.0, 0.0, 1.0]));
+    let quad = gfx.create_mesh(&vertices, &[0_u16, 1, 2, 0, 2, 3]);
+    let pbr = gfx.create_material(&crate::MaterialDesc::pbr());
+
+    // How bright the white quad facing the camera is under a directional light towards
+    // `direction`, casting shadows if `shadowed`, scattering `distance` deep, with a big card a
+    // unit behind it if `blocked`.
+    let lit = |gfx: &mut crate::Graphics,
+               (direction, shadowed): ([f32; 3], bool),
+               distance: f32,
+               blocked: bool| {
+        gfx.lights = crate::Lights {
+            ambient: Color::BLACK,
+            directional: Some(crate::DirectionalLight {
+                direction,
+                color: Color::WHITE,
+                intensity: 1.0,
+                shadow: shadowed.then_some(crate::DirectionalShadow {
+                    center: [0.0, 0.0, 0.0],
+                    radius: 4.0,
+                }),
+            }),
+            ..Default::default()
+        };
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let mut p = frame.painter(gfx);
+        // `with_pbr` after `with_subsurface` keeps the scattering.
+        let instance = crate::MeshInstance::new(crate::transform::identity(), [1.0; 4])
+            .with_subsurface(distance)
+            .with_pbr(0.0, 1.0);
+        p.mesh_ex(quad, instance, pbr);
+        if blocked {
+            let card = crate::transform::mul(
+                &crate::transform::translation([0.0, 0.0, -1.0]),
+                &crate::transform::scale([3.0, 3.0, 1.0]),
+            );
+            p.mesh_ex(
+                quad,
+                crate::MeshInstance::new(card, [1.0; 4]).with_pbr(0.0, 1.0),
+                pbr,
+            );
+        }
+        drop(p);
+        gfx.present(frame);
+        presented(gfx, [16, 16])[0]
+    };
+    let behind = ([0.0, 0.0, -1.0], true);
+    let [opaque, through, blocked] = [(0.0, false), (0.2, false), (0.2, true)]
+        .map(|(distance, card)| lit(&mut gfx, behind, distance, card));
+    assert!(
+        opaque < 5,
+        "without scattering no light comes through: {opaque}"
+    );
+    assert!(through > 150, "lit from behind, it glows: {through}");
+    assert!(blocked < 20, "not behind a card in the light: {blocked}");
+
+    // Just past the shadow line, from the side and a little behind. The surface's own shadow
+    // must not take the wrapped light.
+    let past = [1.0, 0.0, -0.2];
+    let [dark, wrapped] = [0.0, 0.2].map(|distance| lit(&mut gfx, (past, true), distance, false));
+    let unshadowed = lit(&mut gfx, (past, false), 0.2, false);
+    assert!(
+        dark < 5 && wrapped > 60,
+        "scattered light wraps past it: {dark} vs {wrapped}"
+    );
+    assert!(
+        wrapped.abs_diff(unshadowed) <= 6,
+        "as much under a shadow-casting light: {wrapped} vs {unshadowed}"
+    );
+
+    // Head-on, scattering takes nothing from the lit side.
+    let head_on = ([0.0, 0.0, 1.0], true);
+    let [plain, scattering] = [0.0, 0.2].map(|distance| lit(&mut gfx, head_on, distance, false));
+    assert!(
+        plain > 150 && plain.abs_diff(scattering) <= 3,
+        "lit head-on: {plain} without, {scattering} with scattering"
+    );
+}
+
 /// An environment lights the physically based material from where it is bright: a white one
 /// as an ambient light of its brightness does, a sky from above and not from below, and an
 /// image along the directions it shows, its middle along -z; a mirror reflects it.
