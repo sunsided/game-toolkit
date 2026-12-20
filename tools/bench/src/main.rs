@@ -475,14 +475,10 @@ fn main() -> Result<()> {
         let names: Vec<_> = SUITES.iter().map(|s| s.name).collect();
         anyhow::bail!("unknown suite {name:?}; there are {names:?}");
     };
-    let mut config = AppConfig {
-        title: format!("toolkit-bench {name}"),
-        width: 1280,
-        height: 720,
-        vsync: false,
-        preferred_features: wgpu::Features::TIMESTAMP_QUERY,
-        ..Default::default()
-    };
+    let mut config = AppConfig::new(format!("toolkit-bench {name}"))
+        .with_size(1280, 720)
+        .with_vsync(false)
+        .with_preferred_features(wgpu::Features::TIMESTAMP_QUERY);
     (suite.configure)(&mut config);
     if args.window {
         run::<Windowed>(config)?;
@@ -498,11 +494,7 @@ mod tests {
     use super::*;
 
     fn pass(label: &str, start_ms: f32, duration_ms: f32) -> PassTiming {
-        PassTiming {
-            label: label.to_owned(),
-            start_ms,
-            duration_ms,
-        }
+        PassTiming::new(label, start_ms, duration_ms)
     }
 
     #[test]

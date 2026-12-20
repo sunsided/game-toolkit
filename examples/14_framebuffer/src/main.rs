@@ -86,10 +86,8 @@ fn plasma(pixels: &mut [u8], t: f32) {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<Framebuffer>(AppConfig {
-        title: "14_framebuffer".into(),
-        width: (WIDTH as f32 * SCALE) as u32,
-        height: (HEIGHT as f32 * SCALE) as u32,
-        ..Default::default()
-    })
+    run::<Framebuffer>(AppConfig::new("14_framebuffer").with_size(
+        (WIDTH as f32 * SCALE) as u32,
+        (HEIGHT as f32 * SCALE) as u32,
+    ))
 }

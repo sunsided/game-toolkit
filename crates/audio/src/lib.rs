@@ -109,6 +109,7 @@ impl std::error::Error for AudioError {}
 /// How to play a sound: see [`Audio::play_with`]. The default plays once at the sound's own
 /// volume, and fails with [`AudioError::NotStarted`] before audio is available.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct PlayOptions {
     /// Loop the whole sound until stopped.
     pub looped: bool,

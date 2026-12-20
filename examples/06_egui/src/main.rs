@@ -60,10 +60,5 @@ impl Game for App {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<App>(AppConfig {
-        title: "06_egui".into(),
-        width: 1024,
-        height: 720,
-        ..Default::default()
-    })
+    run::<App>(AppConfig::new("06_egui").with_size(1024, 720))
 }

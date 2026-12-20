@@ -76,28 +76,15 @@ impl Game for Cubes {
             // Dim scene: faint ambient, no sun, an orbiting warm lamp and blue fog.
             let lights = &mut ctx.gfx.lights;
             *lights = if lights.directional.is_some() {
-                Lights {
-                    ambient: Color::hex(0x8090c0),
-                    ambient_intensity: 0.05,
-                    directional: None,
-                    points: vec![PointLight {
-                        position: [0.0, 1.0, 2.0],
-                        color: Color::hex(0xffb060),
-                        intensity: 6.0,
-                        range: 8.0,
-                        shadow: Some(PointShadow::default()),
-                        cone: None,
-                    }],
-                    fog: Some(Fog {
-                        color: Color::hex(0x0a0d14),
-                        density: 0.08,
-                        height: None,
-                    }),
-                    sky: None,
-                    environment: None,
-                    probes: None,
-                    occlusion: None,
-                }
+                Lights::default()
+                    .with_ambient(Color::hex(0x8090c0))
+                    .with_ambient_intensity(0.05)
+                    .with_directional(None)
+                    .with_points(vec![
+                        PointLight::new([0.0, 1.0, 2.0], Color::hex(0xffb060), 6.0, 8.0)
+                            .with_shadow(PointShadow::default()),
+                    ])
+                    .with_fog(Fog::new(Color::hex(0x0a0d14), 0.08))
             } else {
                 Lights::default()
             };
@@ -139,13 +126,11 @@ impl Game for Cubes {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<Cubes>(AppConfig {
-        title: "07_3d".into(),
-        width: 900,
-        height: 600,
-        // 3D needs a depth buffer; MSAA smooths the cube edges.
-        depth_format: Some(wgpu::TextureFormat::Depth32Float),
-        msaa_samples: 4,
-        ..Default::default()
-    })
+    run::<Cubes>(
+        AppConfig::new("07_3d")
+            .with_size(900, 600)
+            // 3D needs a depth buffer; MSAA smooths the cube edges.
+            .with_depth_format(wgpu::TextureFormat::Depth32Float)
+            .with_msaa_samples(4),
+    )
 }

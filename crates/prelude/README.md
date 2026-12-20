@@ -26,7 +26,7 @@ impl Game for Game1 {
 }
 
 fn main() -> Result<()> {
-    run::<Game1>(AppConfig { title: "my-jam".into(), ..Default::default() })
+    run::<Game1>(AppConfig::new("my-jam"))
 }
 ```
 

@@ -10,6 +10,7 @@ const MAX_PASSES: u32 = 128;
 
 /// The GPU time of one render pass, from [`crate::Graphics::take_pass_timings`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct PassTiming {
     /// The label of the pass: the toolkit's (`mesh.pass`, `shadow.pass`, `hdr.tonemap`, ...)
     /// or the one given to `CustomPass::begin_render_pass` and the like.
@@ -18,6 +19,17 @@ pub struct PassTiming {
     pub start_ms: f32,
     /// How long the pass took, in milliseconds. A multisample resolve at its end counts.
     pub duration_ms: f32,
+}
+
+impl PassTiming {
+    /// The timing of a pass `label` that began `start_ms` into the frame and took `duration_ms`.
+    pub fn new(label: impl Into<String>, start_ms: f32, duration_ms: f32) -> Self {
+        Self {
+            label: label.into(),
+            start_ms,
+            duration_ms,
+        }
+    }
 }
 
 /// How far the readings of the measured frame are.

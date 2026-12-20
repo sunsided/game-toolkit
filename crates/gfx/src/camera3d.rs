@@ -14,6 +14,7 @@ pub trait Camera {
 /// 3D camera: perspective by default, orthographic when [`Camera3D::ortho_height`] is set.
 /// Set [`Camera3D::eye`]/[`Camera3D::target`] to move it.
 #[derive(Copy, Clone, Debug)]
+#[non_exhaustive]
 pub struct Camera3D {
     pub eye: [f32; 3],
     /// The point the camera looks at. Must differ from [`Self::eye`], or the view collapses
@@ -48,6 +49,19 @@ pub struct Camera3D {
     /// view, which puts an infinite one at `f32::MAX` and loses its depth precision.
     pub far: f32,
 }
+
+crate::with_setters!(Camera3D {
+    with_eye(eye): [f32; 3],
+    with_target(target): [f32; 3],
+    with_up(up): [f32; 3],
+    with_fov_y(fov_y): f32,
+    with_ortho_height(ortho_height): Some(f32),
+    with_shift(shift): [f32; 2],
+    with_design_aspect(design_aspect): Some(f32),
+    with_aspect(aspect): f32,
+    with_near(near): f32,
+    with_far(far): f32,
+});
 
 impl Camera3D {
     pub fn new(aspect: f32) -> Self {
@@ -328,18 +342,9 @@ mod tests {
         (camera.eye, camera.target) = ([3.0, 4.0, 8.0], [0.0, 1.0, 0.0]);
         [
             camera,
-            Camera3D {
-                shift: [0.2, -0.1],
-                ..camera
-            },
-            Camera3D {
-                far: f32::INFINITY,
-                ..camera
-            },
-            Camera3D {
-                ortho_height: Some(6.0),
-                ..camera
-            },
+            camera.with_shift([0.2, -0.1]),
+            camera.with_far(f32::INFINITY),
+            camera.with_ortho_height(6.0),
         ]
     }
 

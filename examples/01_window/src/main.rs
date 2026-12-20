@@ -23,10 +23,5 @@ impl Game for App {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<App>(AppConfig {
-        title: "01_window — clear color".into(),
-        width: 800,
-        height: 600,
-        ..Default::default()
-    })
+    run::<App>(AppConfig::new("01_window — clear color").with_size(800, 600))
 }

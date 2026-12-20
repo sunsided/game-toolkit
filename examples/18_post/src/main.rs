@@ -139,12 +139,10 @@ impl Game for App {
 fn main() -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     env_logger::init();
-    run::<App>(AppConfig {
-        title: "18_post".into(),
-        width: 1280,
-        height: 720,
-        virtual_resolution: Some(CANVAS),
-        scale_mode: ScaleMode::Fit,
-        ..Default::default()
-    })
+    run::<App>(
+        AppConfig::new("18_post")
+            .with_size(1280, 720)
+            .with_virtual_resolution(CANVAS)
+            .with_scale_mode(ScaleMode::Fit),
+    )
 }

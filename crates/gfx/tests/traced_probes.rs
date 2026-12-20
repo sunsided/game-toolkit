@@ -5,8 +5,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(unsafe_code)]
 
-use std::sync::Arc;
-
 use game_toolkit_gfx::{
     Color, DirectionalLight, Graphics, GraphicsConfig, Lights, MeshId, MeshVertex, PROBE_TRACING,
     ProbeVolume, transform,
@@ -15,12 +13,14 @@ use game_toolkit_gfx::{
 /// A headless `Graphics` of 32 by 32 pixels whose device traces probes, or `None` (with a note)
 /// when the adapter cannot.
 fn tracing_graphics() -> Option<Graphics> {
-    let config = GraphicsConfig {
-        backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::all()),
-        depth_format: Some(wgpu::TextureFormat::Depth32Float),
-        msaa_samples: 4,
-        hdr: true,
-        device_factory: Some(Arc::new(|adapter, desc| {
+    let config = GraphicsConfig::default()
+        .with_backends(wgpu::Backends::from_env().unwrap_or(wgpu::Backends::all()))
+        .with_depth_format(wgpu::TextureFormat::Depth32Float)
+        .with_msaa_samples(4)
+        .with_hdr(true)
+        // SAFETY: the toolkit uses the experimental features only through wgpu's own
+        // validated ray-query API, which is what they are enabled for.
+        .with_device_factory(|adapter, desc| {
             anyhow::ensure!(
                 adapter.features().contains(PROBE_TRACING),
                 "{} cannot trace rays",
@@ -31,13 +31,9 @@ fn tracing_graphics() -> Option<Graphics> {
             desc.required_limits = desc
                 .required_limits
                 .using_minimum_supported_acceleration_structure_values();
-            // SAFETY: the toolkit uses the experimental features only through wgpu's own
-            // validated ray-query API, which is what they are enabled for.
             desc.experimental_features = unsafe { wgpu::ExperimentalFeatures::enabled() };
             Ok(pollster::block_on(adapter.request_device(&desc))?)
-        })),
-        ..Default::default()
-    };
+        });
     match pollster::block_on(Graphics::headless(32, 32, &config)) {
         Ok(gfx) => {
             assert!(gfx.traces_probes(), "the device has PROBE_TRACING");
@@ -79,17 +75,10 @@ fn middle(gfx: &Graphics) -> [u8; 3] {
 
 /// Light from straight above, without shadow maps: only traced rays see what blocks it.
 fn sun_above(probes: ProbeVolume) -> Lights {
-    Lights {
-        ambient: Color::BLACK,
-        directional: Some(DirectionalLight {
-            direction: [0.0, 1.0, 0.0],
-            color: Color::WHITE,
-            intensity: 1.0,
-            shadow: None,
-        }),
-        probes: Some(probes),
-        ..Default::default()
-    }
+    Lights::default()
+        .with_ambient(Color::BLACK)
+        .with_directional(DirectionalLight::new([0.0, 1.0, 0.0], Color::WHITE, 1.0))
+        .with_probes(probes)
 }
 
 /// Draw `meshes` (each with its tint) for two frames: the first traces the probes, the second

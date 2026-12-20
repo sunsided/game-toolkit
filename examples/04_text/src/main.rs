@@ -83,10 +83,5 @@ impl Game for App {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<App>(AppConfig {
-        title: "04_text".into(),
-        width: 800,
-        height: 600,
-        ..Default::default()
-    })
+    run::<App>(AppConfig::new("04_text").with_size(800, 600))
 }

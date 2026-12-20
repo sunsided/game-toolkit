@@ -39,6 +39,7 @@ const BINDING: u32 = 13;
 /// gfx.lights.occlusion = Some(Occlusion::new(0.5).with_contact_shadows(0.3));
 /// ```
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Occlusion {
     /// How far around a point other surfaces shut out its ambient light, in world units:
     /// about the size of the creases to darken.

@@ -852,7 +852,7 @@ dependencies = [
 
 [[package]]
 name = "game-toolkit"
-version = "0.19.1"
+version = "0.20.1"
 dependencies = [
  "anyhow",
  "game-toolkit-assets",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "game-toolkit-assets"
-version = "0.19.1"
+version = "0.20.1"
 dependencies = [
  "anyhow",
  "js-sys",
@@ -878,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "game-toolkit-audio"
-version = "0.19.1"
+version = "0.20.1"
 dependencies = [
  "anyhow",
  "kira",
@@ -887,7 +887,7 @@ dependencies = [
 
 [[package]]
 name = "game-toolkit-core"
-version = "0.19.1"
+version = "0.20.1"
 dependencies = [
  "anyhow",
  "game-toolkit-assets",
@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "game-toolkit-gfx"
-version = "0.19.1"
+version = "0.20.1"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "game-toolkit-input"
-version = "0.19.1"
+version = "0.20.1"
 dependencies = [
  "gilrs",
  "log",

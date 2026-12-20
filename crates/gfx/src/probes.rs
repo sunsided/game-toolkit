@@ -59,6 +59,7 @@ pub const PROBE_TRACING: wgpu::Features = wgpu::Features::EXPERIMENTAL_RAY_QUERY
 /// space; light can leak through a wall thinner than a cell. With [`PROBE_TRACING`] all of
 /// them look around each frame, and light keeps to its side of a wall.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ProbeVolume {
     pub center: [f32; 3],
     /// Extent of the box along each axis; the sign is ignored.
@@ -75,7 +76,7 @@ pub struct ProbeVolume {
 impl ProbeVolume {
     /// `counts` probes along each axis over the box `size` around `center`, one looking around
     /// again each frame.
-    pub fn new(center: [f32; 3], size: [f32; 3], counts: [u32; 3]) -> Self {
+    pub const fn new(center: [f32; 3], size: [f32; 3], counts: [u32; 3]) -> Self {
         Self {
             center,
             size,
@@ -86,13 +87,13 @@ impl ProbeVolume {
     }
 
     /// Scale the light the probes caught; see [`Self::intensity`].
-    pub fn with_intensity(mut self, intensity: f32) -> Self {
+    pub const fn with_intensity(mut self, intensity: f32) -> Self {
         self.intensity = intensity;
         self
     }
 
     /// How many probes look around each frame; see [`Self::per_frame`].
-    pub fn with_per_frame(mut self, per_frame: u32) -> Self {
+    pub const fn with_per_frame(mut self, per_frame: u32) -> Self {
         self.per_frame = per_frame;
         self
     }

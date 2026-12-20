@@ -31,6 +31,7 @@ pub const SCENE_WGSL: &str = include_str!("scene.wgsl");
 
 /// Light from one direction, like the sun.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct DirectionalLight {
     /// Direction from the scene towards the light; need not be unit length.
     pub direction: [f32; 3],
@@ -41,12 +42,32 @@ pub struct DirectionalLight {
     pub shadow: Option<DirectionalShadow>,
 }
 
+impl DirectionalLight {
+    /// Light along `direction` (from the light into the scene), without a shadow.
+    pub fn new(direction: [f32; 3], color: Color, intensity: f32) -> Self {
+        Self {
+            direction,
+            color,
+            intensity,
+            shadow: None,
+        }
+    }
+}
+
+crate::with_setters!(DirectionalLight {
+    with_direction(direction): [f32; 3],
+    with_color(color): Color,
+    with_intensity(intensity): f32,
+    with_shadow(shadow): Some(DirectionalShadow),
+});
+
 /// The region a [`DirectionalLight`] casts shadows in: a ball around a point, usually the
 /// part of the level around the player. The shadow map's resolution is spread over it, so a
 /// smaller ball gives sharper shadows; larger ones around it go into
 /// [`Graphics::outer_shadows`](crate::Graphics::outer_shadows). The map moves in steps of its
 /// texels, so shadows do not crawl while `center` moves and `radius` stays.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct DirectionalShadow {
     /// Centre of the shadowed region.
     pub center: [f32; 3],
@@ -55,8 +76,21 @@ pub struct DirectionalShadow {
     pub radius: f32,
 }
 
+impl DirectionalShadow {
+    /// Shadows within `radius` of `center`; see the fields.
+    pub fn new(center: [f32; 3], radius: f32) -> Self {
+        Self { center, radius }
+    }
+}
+
+crate::with_setters!(DirectionalShadow {
+    with_center(center): [f32; 3],
+    with_radius(radius): f32,
+});
+
 /// A light at a point, shining in all directions, e.g. a torch or a lamp.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct PointLight {
     pub position: [f32; 3],
     pub color: Color,
@@ -74,8 +108,31 @@ pub struct PointLight {
     pub cone: Option<SpotCone>,
 }
 
+impl PointLight {
+    /// A light at `position` that reaches `range`, without a shadow or a cone.
+    pub fn new(position: [f32; 3], color: Color, intensity: f32, range: f32) -> Self {
+        Self {
+            position,
+            color,
+            intensity,
+            range,
+            shadow: None,
+            cone: None,
+        }
+    }
+}
+
+crate::with_setters!(PointLight {
+    with_position(position): [f32; 3],
+    with_color(color): Color,
+    with_intensity(intensity): f32,
+    with_range(range): f32,
+    with_shadow(shadow): Some(PointShadow),
+    with_cone(cone): Some(SpotCone),
+});
+
 /// A white light at the origin that reaches 10 units, without shadows, in all directions:
-/// for `PointLight { position, ..Default::default() }`.
+/// for `PointLight::default().with_position(position)`.
 impl Default for PointLight {
     fn default() -> Self {
         Self {
@@ -91,6 +148,7 @@ impl Default for PointLight {
 
 /// The cone a [`PointLight`] shines into, which makes it a spot light.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct SpotCone {
     /// Where the light points, from its position; of any length. One without a length points
     /// nowhere, and the light shines in all directions.
@@ -102,6 +160,23 @@ pub struct SpotCone {
     /// the two it fades. A wide torch has about 0.3 and 0.5.
     pub outer: f32,
 }
+
+impl SpotCone {
+    /// A cone along `direction`, full inside `inner` and dark outside `outer` (radians).
+    pub fn new(direction: [f32; 3], inner: f32, outer: f32) -> Self {
+        Self {
+            direction,
+            inner,
+            outer,
+        }
+    }
+}
+
+crate::with_setters!(SpotCone {
+    with_direction(direction): [f32; 3],
+    with_inner(inner): f32,
+    with_outer(outer): f32,
+});
 
 /// The cone of `light` as `scene.wgsl` reads it: the unit direction it shines in with the
 /// cosine of its outer angle, and one over the span of cosines across which it fades. For a
@@ -126,6 +201,7 @@ pub(crate) fn cone(light: &PointLight) -> ([f32; 4], f32) {
 
 /// Shadows of a [`PointLight`].
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct PointShadow {
     /// Nearest distance from the light that casts a shadow, in world units. Keep it as large
     /// as you can: a lamp's own housing inside it doesn't block its light, and depth
@@ -140,6 +216,11 @@ pub struct PointShadow {
     pub keep: Option<u64>,
 }
 
+crate::with_setters!(PointShadow {
+    with_near(near): f32,
+    with_keep(keep): Some(u64),
+});
+
 impl Default for PointShadow {
     fn default() -> Self {
         Self {
@@ -151,6 +232,7 @@ impl Default for PointShadow {
 
 /// Distance fog, optionally with a layer of ground mist that thins out with height.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Fog {
     /// Colour distant things fade to.
     pub color: Color,
@@ -160,8 +242,26 @@ pub struct Fog {
     pub height: Option<HeightFog>,
 }
 
+impl Fog {
+    /// Fog of `color` and `density`, the same at every height.
+    pub fn new(color: Color, density: f32) -> Self {
+        Self {
+            color,
+            density,
+            height: None,
+        }
+    }
+}
+
+crate::with_setters!(Fog {
+    with_color(color): Color,
+    with_density(density): f32,
+    with_height(height): Some(HeightFog),
+});
+
 /// Mist whose density falls off exponentially with height.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct HeightFog {
     /// Height at which the mist has [`Self::density`].
     pub base: f32,
@@ -171,10 +271,28 @@ pub struct HeightFog {
     pub density: f32,
 }
 
+impl HeightFog {
+    /// Fog that thins out above `base`; see the fields.
+    pub fn new(base: f32, falloff: f32, density: f32) -> Self {
+        Self {
+            base,
+            falloff,
+            density,
+        }
+    }
+}
+
+crate::with_setters!(HeightFog {
+    with_base(base): f32,
+    with_falloff(falloff): f32,
+    with_density(density): f32,
+});
+
 /// The lights and fog of the 3D scene, read by the built-in mesh shader and by shaders that
 /// use [`SCENE_WGSL`]. The default is one white directional light from the upper right front
 /// plus ambient light, and no fog: the look the mesh path has always had.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Lights {
     /// Light arriving from everywhere. An [`Self::environment`] takes its place.
     pub ambient: Color,
@@ -203,12 +321,25 @@ pub struct Lights {
     pub occlusion: Option<crate::Occlusion>,
 }
 
+crate::with_setters!(Lights {
+    with_ambient(ambient): Color,
+    with_ambient_intensity(ambient_intensity): f32,
+    with_directional(directional): Some(DirectionalLight),
+    with_points(points): Vec<PointLight>,
+    with_fog(fog): Some(Fog),
+    with_sky(sky): Some(Sky),
+    with_environment(environment): Some(Environment),
+    with_probes(probes): Some(crate::ProbeVolume),
+    with_occlusion(occlusion): Some(crate::Occlusion),
+});
+
 /// A sky behind the 3D scene, in place of the clear colour: a gradient from the horizon up
 /// and down, with the sun where the directional light comes from. It is drawn wherever no
 /// mesh is, also in scene views, and leaves the depth buffer as cleared. Your own shaders
 /// read it with `scene_sky(direction)` from [`SCENE_WGSL`], e.g. for reflections. A
 /// [`Fog`] of the horizon's colour meets it without a seam.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Sky {
     /// Colour straight up.
     pub zenith: Color,
@@ -223,6 +354,14 @@ pub struct Sky {
     /// above 1 make it bloom.
     pub sun_intensity: f32,
 }
+
+crate::with_setters!(Sky {
+    with_zenith(zenith): Color,
+    with_horizon(horizon): Color,
+    with_ground(ground): Color,
+    with_sun_size(sun_size): f32,
+    with_sun_intensity(sun_intensity): f32,
+});
 
 /// A clear day.
 impl Default for Sky {
@@ -242,12 +381,7 @@ impl Default for Lights {
         Self {
             ambient: Color::WHITE,
             ambient_intensity: 0.25,
-            directional: Some(DirectionalLight {
-                direction: [0.4, 0.8, 0.6],
-                color: Color::WHITE,
-                intensity: 0.75,
-                shadow: None,
-            }),
+            directional: Some(DirectionalLight::new([0.4, 0.8, 0.6], Color::WHITE, 0.75)),
             points: Vec::new(),
             fog: None,
             sky: None,
@@ -378,16 +512,14 @@ fn directional_view(
     } else {
         [0.0, 1.0, 0.0]
     };
-    let camera = Camera3D {
-        eye: [cx + dx * toward, cy + dy * toward, cz + dz * toward],
-        target: shadow.center,
-        up,
-        ortho_height: Some(2.0 * shadow.radius),
-        aspect: 1.0,
-        near: 0.0,
-        far: toward + away,
-        ..Camera3D::new(1.0)
-    };
+    let camera = Camera3D::new(1.0)
+        .with_eye([cx + dx * toward, cy + dy * toward, cz + dz * toward])
+        .with_target(shadow.center)
+        .with_up(up)
+        .with_ortho_height(2.0 * shadow.radius)
+        .with_aspect(1.0)
+        .with_near(0.0)
+        .with_far(toward + away);
     let mut view = camera.view_proj();
     // The world's origin falls onto the corner of a texel, and with it everything that stands
     // still keeps its place among the texels wherever the ball goes.
@@ -422,16 +554,14 @@ fn directional_areas(direction: [f32; 3], shadows: &[DirectionalShadow]) -> Vec<
 /// left-handed; mirroring the image vertically makes the faces fit.
 fn cube_face_view(pos: [f32; 3], face: usize, near: f32, far: f32) -> Mat4 {
     let (dir, up) = CUBE_FACES[face];
-    let camera = Camera3D {
-        eye: pos,
-        target: [pos[0] + dir[0], pos[1] + dir[1], pos[2] + dir[2]],
-        up,
-        fov_y: std::f32::consts::FRAC_PI_2,
-        aspect: 1.0,
-        near,
-        far,
-        ..Camera3D::new(1.0)
-    };
+    let camera = Camera3D::new(1.0)
+        .with_eye(pos)
+        .with_target([pos[0] + dir[0], pos[1] + dir[1], pos[2] + dir[2]])
+        .with_up(up)
+        .with_fov_y(std::f32::consts::FRAC_PI_2)
+        .with_aspect(1.0)
+        .with_near(near)
+        .with_far(far);
     mul(&scale([1.0, -1.0, 1.0]), &camera.view_proj())
 }
 
@@ -450,10 +580,7 @@ impl ShadowViews {
             let shadows: Vec<_> = std::iter::once(d.shadow?)
                 .chain(outer.iter().copied())
                 .take(MAX_DIRECTIONAL_SHADOWS)
-                .map(|s| DirectionalShadow {
-                    radius: s.radius.max(1e-3),
-                    ..s
-                })
+                .map(|s| s.with_radius(s.radius.max(1e-3)))
                 .collect();
             Some(directional_areas([x / len, y / len, z / len], &shadows))
         });
@@ -715,12 +842,12 @@ mod tests {
         let u = SceneUniform::new(&lights, [0.0; 3], 0.0);
         // No sky: black, and a cosine no direction reaches.
         assert_eq!((u.sky_zenith, u.sky_horizon[3]), ([0.0; 4], 2.0));
-        lights.sky = Some(Sky {
-            zenith: Color::WHITE,
-            sun_size: std::f32::consts::FRAC_PI_3,
-            sun_intensity: 4.0,
-            ..Sky::default()
-        });
+        lights.sky = Some(
+            Sky::default()
+                .with_zenith(Color::WHITE)
+                .with_sun_size(std::f32::consts::FRAC_PI_3)
+                .with_sun_intensity(4.0),
+        );
         let u = SceneUniform::new(&lights, [0.0; 3], 0.0);
         assert_eq!(u.sky_zenith, [1.0; 4]);
         assert!((u.sky_horizon[3] - 0.5).abs() < 1e-6);
@@ -736,28 +863,18 @@ mod tests {
         let all_around = PointLight::default();
         // Nowhere is the cosine to the direction below -1: nothing is outside.
         assert_eq!(cone(&all_around), ([0.0, 0.0, 0.0, -1.0], 1.0));
-        let spot = PointLight {
-            cone: Some(SpotCone {
-                direction: [0.0, -2.0, 0.0],
-                inner: 0.0,
-                outer: std::f32::consts::FRAC_PI_3,
-            }),
-            ..all_around
-        };
+        let spot = all_around.with_cone(SpotCone::new(
+            [0.0, -2.0, 0.0],
+            0.0,
+            std::f32::consts::FRAC_PI_3,
+        ));
         let (packed, fade) = cone(&spot);
         assert_eq!(packed[..3], [0.0, -1.0, 0.0]);
         // From the cosine 0.5 at the edge to 1 on the axis.
         assert!((packed[3] - 0.5).abs() < 1e-6 && (fade - 2.0).abs() < 1e-5);
         // Pointing nowhere, the light shines all around.
-        let nowhere = SpotCone {
-            direction: [0.0; 3],
-            inner: 0.2,
-            outer: 0.4,
-        };
-        let lost = PointLight {
-            cone: Some(nowhere),
-            ..all_around
-        };
+        let nowhere = SpotCone::new([0.0; 3], 0.2, 0.4);
+        let lost = all_around.with_cone(nowhere);
         assert_eq!(cone(&lost), cone(&all_around));
     }
 
@@ -774,18 +891,9 @@ mod tests {
 
     #[test]
     fn extra_point_lights_are_dropped() {
-        let light = PointLight {
-            position: [0.0; 3],
-            color: Color::WHITE,
-            intensity: 1.0,
-            range: 5.0,
-            shadow: Some(PointShadow::default()),
-            cone: None,
-        };
-        let lights = Lights {
-            points: vec![light; MAX_POINT_LIGHTS + 3],
-            ..Lights::default()
-        };
+        let light =
+            PointLight::new([0.0; 3], Color::WHITE, 1.0, 5.0).with_shadow(PointShadow::default());
+        let lights = Lights::default().with_points(vec![light; MAX_POINT_LIGHTS + 3]);
         let u = SceneUniform::new(&lights, [0.0; 3], 0.0);
         assert_eq!(u.counts[0] as usize, MAX_POINT_LIGHTS);
         // Only the first lights with a shadow get a cube.
@@ -825,10 +933,7 @@ mod tests {
 
     #[test]
     fn the_directional_map_covers_its_ball() {
-        let shadow = DirectionalShadow {
-            center: [5.0, 0.0, -2.0],
-            radius: 4.0,
-        };
+        let shadow = DirectionalShadow::new([5.0, 0.0, -2.0], 4.0);
         let m = directional_view([0.0, 1.0, 0.0], shadow, [4.0, 4.0]);
         // The centre lands in the middle; the near (towards the light) and far ends of the
         // ball at the depth range's ends.
@@ -845,10 +950,7 @@ mod tests {
     #[test]
     fn what_stands_still_keeps_its_place_among_the_texels() {
         let texel = |center: [f32; 3]| {
-            let area = DirectionalShadow {
-                center,
-                radius: 30.0,
-            };
+            let area = DirectionalShadow::new(center, 30.0);
             let m = directional_areas(SUN, &[area])[0].view_proj;
             let [x, y, _] = project(&m, [3.0, 1.0, -2.0]);
             [x, y].map(|c| (c + 1.0) * 0.5 * DIR_SHADOW_SIZE as f32)
@@ -866,10 +968,7 @@ mod tests {
 
     #[test]
     fn small_areas_reach_as_far_towards_the_light_as_large_ones() {
-        let area = |radius| DirectionalShadow {
-            center: [0.0, 0.0, 0.0],
-            radius,
-        };
+        let area = |radius| DirectionalShadow::new([0.0, 0.0, 0.0], radius);
         let areas = directional_areas(SUN, &[area(5.0), area(80.0)]);
         // A roof far outside the small ball, right between its centre and the sun.
         let roof = SUN.map(|c| c * 70.0);
@@ -881,10 +980,7 @@ mod tests {
 
     #[test]
     fn extra_areas_are_dropped() {
-        let area = DirectionalShadow {
-            center: [0.0; 3],
-            radius: 1.0,
-        };
+        let area = DirectionalShadow::new([0.0; 3], 1.0);
         let mut lights = Lights::default();
         let outer = [area; MAX_DIRECTIONAL_SHADOWS + 2];
         // Without the first one there are none.

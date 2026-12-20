@@ -48,12 +48,7 @@ impl Game for Game1 {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<Game1>(AppConfig {
-        title: "my-jam".into(),
-        width: 800,
-        height: 600,
-        ..Default::default()
-    })
+    run::<Game1>(AppConfig::new("my-jam").with_size(800, 600))
 }
 ```
 

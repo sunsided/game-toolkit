@@ -182,10 +182,5 @@ fn normalize(v: [f32; 3]) -> [f32; 3] {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<BouncingBall>(AppConfig {
-        title: "bouncing_ball".into(),
-        width: 800,
-        height: 600,
-        ..Default::default()
-    })
+    run::<BouncingBall>(AppConfig::new("bouncing_ball").with_size(800, 600))
 }

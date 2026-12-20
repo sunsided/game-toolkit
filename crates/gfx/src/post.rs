@@ -157,6 +157,7 @@ impl<'a> PostPass<'a> {
 /// turn depth back into places: with `uv` from 0 to 1 (down is +y) and the depth `d`, the
 /// world position is `inv_view_proj * vec4(uv.x * 2 - 1, 1 - uv.y * 2, d, 1)`, divided by `w`.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct SceneCamera {
     /// World to clip space, as the meshes were drawn (with reversed Z when it is on).
     pub view_proj: Mat4,
@@ -193,6 +194,7 @@ impl SceneCamera {
 /// uniform.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Pod, Zeroable)]
+#[non_exhaustive]
 pub struct PostGlobals {
     /// Size of the image the effect works on.
     pub size: [f32; 2],

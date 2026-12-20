@@ -22,13 +22,8 @@ struct Probes {
 }
 
 /// The room's inside: 6 wide, 4 high and 6 deep, its floor at 0 and its open side at +z.
-const ROOM: ProbeVolume = ProbeVolume {
-    center: [0.0, 2.0, 0.0],
-    size: [6.0, 4.0, 6.0],
-    counts: [6, 4, 6],
-    intensity: 1.0,
-    per_frame: 4,
-};
+const ROOM: ProbeVolume =
+    ProbeVolume::new([0.0, 2.0, 0.0], [6.0, 4.0, 6.0], [6, 4, 6]).with_per_frame(4);
 
 impl Game for Probes {
     fn init(ctx: &mut Context) -> Result<Self> {
@@ -63,25 +58,21 @@ impl Game for Probes {
             self.angle += 0.4 * dt;
         }
         let (s, c) = self.angle.sin_cos();
-        ctx.gfx.lights = Lights {
-            ambient: Color::hex(0xb0b8c8),
-            ambient_intensity: 0.04,
-            directional: None,
-            points: vec![PointLight {
-                position: [2.0 * s, 3.3, 2.0 * c - 0.5],
-                color: Color::hex(0xfff2e0),
-                intensity: 6.0,
-                range: 12.0,
-                // Past the lamp's own housing.
-                shadow: Some(PointShadow {
-                    near: 0.2,
-                    ..Default::default()
-                }),
-                cone: None,
-            }],
-            probes: self.probes.then_some(ROOM),
-            ..Default::default()
-        };
+        ctx.gfx.lights = Lights::default()
+            .with_ambient(Color::hex(0xb0b8c8))
+            .with_ambient_intensity(0.04)
+            .with_directional(None)
+            // Past the lamp's own housing.
+            .with_points(vec![
+                PointLight::new(
+                    [2.0 * s, 3.3, 2.0 * c - 0.5],
+                    Color::hex(0xfff2e0),
+                    6.0,
+                    12.0,
+                )
+                .with_shadow(PointShadow::default().with_near(0.2)),
+            ])
+            .with_probes(self.probes.then_some(ROOM));
     }
 
     fn render(&mut self, ctx: &mut Context, frame: &mut Frame) {
@@ -164,18 +155,15 @@ fn unit_cube() -> (Vec<MeshVertex>, Vec<u16>) {
 fn main() -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     env_logger::init();
-    run::<Probes>(AppConfig {
-        title: "24_probes".into(),
-        width: 1280,
-        height: 720,
-        canvas_id: Some("game".into()),
-        depth_format: Some(wgpu::TextureFormat::Depth32Float),
-        msaa_samples: 4,
-        hdr: true,
-        #[cfg(not(target_arch = "wasm32"))]
-        device_factory: Some(std::sync::Arc::new(tracing_device)),
-        ..Default::default()
-    })
+    let config = AppConfig::new("24_probes")
+        .with_size(1280, 720)
+        .with_canvas_id("game")
+        .with_depth_format(wgpu::TextureFormat::Depth32Float)
+        .with_msaa_samples(4)
+        .with_hdr(true);
+    #[cfg(not(target_arch = "wasm32"))]
+    let config = config.with_device_factory(tracing_device);
+    run::<Probes>(config)
 }
 
 /// The device the toolkit would make, with `PROBE_TRACING` where the adapter has it, so the

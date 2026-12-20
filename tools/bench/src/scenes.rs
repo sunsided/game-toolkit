@@ -199,14 +199,9 @@ impl World {
         if let Some(grade) = self.grade {
             gfx.set_post_effect_enabled(grade, scene == Scene::Graded);
         }
-        let sun = |radius| DirectionalLight {
-            direction: [0.4, 1.0, 0.3],
-            color: Color::WHITE,
-            intensity: 1.0,
-            shadow: Some(DirectionalShadow {
-                center: [0.0, 0.0, 0.0],
-                radius,
-            }),
+        let sun = |radius| {
+            DirectionalLight::new([0.4, 1.0, 0.3], Color::WHITE, 1.0)
+                .with_shadow(DirectionalShadow::new([0.0, 0.0, 0.0], radius))
         };
         gfx.lights = Lights::default();
         let lights = &mut gfx.lights;
@@ -226,21 +221,22 @@ impl World {
             Scene::Lights => {
                 lights.directional = None;
                 lights.points = (0..256_u32)
-                    .map(|i| PointLight {
-                        position: [
-                            (i % 16) as f32 * 6.5 - 49.0,
-                            4.0,
-                            (i / 16) as f32 * 6.5 - 49.0,
-                        ],
-                        color: Color::hex(if i.is_multiple_of(2) {
-                            0xff_b0_60
-                        } else {
-                            0x60_a0_ff
-                        }),
-                        intensity: 6.0,
-                        range: 8.0,
-                        shadow: (i < 2).then(PointShadow::default),
-                        cone: None,
+                    .map(|i| {
+                        PointLight::new(
+                            [
+                                (i % 16) as f32 * 6.5 - 49.0,
+                                4.0,
+                                (i / 16) as f32 * 6.5 - 49.0,
+                            ],
+                            Color::hex(if i.is_multiple_of(2) {
+                                0xff_b0_60
+                            } else {
+                                0x60_a0_ff
+                            }),
+                            6.0,
+                            8.0,
+                        )
+                        .with_shadow((i < 2).then(PointShadow::default))
                     })
                     .collect();
             }

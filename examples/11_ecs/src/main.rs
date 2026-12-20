@@ -154,12 +154,10 @@ impl Game for EcsDemo {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<EcsDemo>(AppConfig {
-        title: "11_ecs".into(),
-        width: 800,
-        height: 600,
-        // The same cap the world's clock reset uses in `update`.
-        max_frame_time: MAX_FRAME_TIME,
-        ..Default::default()
-    })
+    run::<EcsDemo>(
+        AppConfig::new("11_ecs")
+            .with_size(800, 600)
+            // The same cap the world's clock reset uses in `update`.
+            .with_max_frame_time(MAX_FRAME_TIME),
+    )
 }

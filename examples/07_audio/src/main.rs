@@ -250,13 +250,11 @@ fn fanfare(synth: &mut Synth) -> Vec<f32> {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<AudioDemo>(AppConfig {
-        title: "07_audio".into(),
-        width: 680,
-        height: 360,
-        asset_root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets"),
-        ..Default::default()
-    })
+    run::<AudioDemo>(
+        AppConfig::new("07_audio")
+            .with_size(680, 360)
+            .with_asset_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets")),
+    )
 }
 
 #[cfg(test)]

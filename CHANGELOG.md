@@ -6,6 +6,27 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** the settings and data structs are `#[non_exhaustive]`, so that a field added
+  later is no longer a breaking change: `AppConfig`, `GraphicsConfig`, `MaterialDesc`,
+  `Camera3D`, `Lights`, `DirectionalLight`, `DirectionalShadow`, `PointLight`, `PointShadow`,
+  `SpotCone`, `Fog`, `HeightFog`, `Sky`, `Environment`, `ProbeVolume`, `Occlusion`, `Tonemap`,
+  `AutoExposure`, `CrtSettings`, `CrtBeam`, `CrtSource`, `MeshVertex`, `MeshInstance`,
+  `MeshBuffers`, `SpriteInstance`, `PlayOptions`, `PassTiming`, `MissingLimit`,
+  `DeviceRequirementsError`, `SceneCamera`, `PostGlobals`, `MotionPass`, gltf's `Part` and its
+  `*Data` types. Outside the toolkit, struct literals and `..Default::default()` no longer
+  compile for them; their fields stay public, to read and assign. Make them with `new` or
+  `Default` and chain `with_<field>` setters, which every settings field now has (an `Option`
+  field's setter takes the value or `None`):
+  `AppConfig::new("game").with_size(1280, 720).with_hdr(true)`,
+  `PointLight::new(position, color, intensity, range).with_shadow(PointShadow::default())`.
+  New constructors: `AppConfig::new(title)`, `DirectionalLight::new`, `DirectionalShadow::new`,
+  `PointLight::new`, `SpotCone::new`, `Fog::new`, `HeightFog::new`, `CrtBeam::new`,
+  `CrtSource::new` and `PassTiming::new`. The device hooks' setters
+  (`with_device_hook`, `with_instance_factory`, `with_device_factory`) take the closure itself.
+  `ProbeVolume::new` and its setters are `const fn`.
+
 ## [0.20.1] - 2026-12-20
 
 ### Added

@@ -72,10 +72,5 @@ impl Game for App {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<App>(AppConfig {
-        title: "05_tilemap".into(),
-        width: 800,
-        height: 608,
-        ..Default::default()
-    })
+    run::<App>(AppConfig::new("05_tilemap").with_size(800, 608))
 }

@@ -265,20 +265,13 @@ impl Game for Demo {
                 Err(e) => (None, format!("DLSS unavailable on {adapter}: {e}")),
             }
         };
-        ctx.gfx.lights = Lights {
-            ambient: Color::hex(0xa0b0d0),
-            ambient_intensity: 0.25,
-            directional: Some(DirectionalLight {
-                direction: [-0.4, 1.0, 0.3],
-                color: Color::hex(0xfff0dd),
-                intensity: 1.2,
-                shadow: Some(DirectionalShadow {
-                    center: [0.0, 1.0, 0.0],
-                    radius: 9.0,
-                }),
-            }),
-            ..Default::default()
-        };
+        ctx.gfx.lights = Lights::default()
+            .with_ambient(Color::hex(0xa0b0d0))
+            .with_ambient_intensity(0.25)
+            .with_directional(
+                DirectionalLight::new([-0.4, 1.0, 0.3], Color::hex(0xfff0dd), 1.2)
+                    .with_shadow(DirectionalShadow::new([0.0, 1.0, 0.0], 9.0)),
+            );
         Ok(Self {
             cube,
             on: dlaa.is_some(),
@@ -408,41 +401,39 @@ fn place(pos: [f32; 3], scale: [f32; 3]) -> Mat4 {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<Demo>(AppConfig {
-        title: "22_dlaa".into(),
-        width: 1280,
-        height: 720,
-        depth_format: Some(wgpu::TextureFormat::Depth32Float),
-        // DLAA replaces MSAA: one sample, jittered from frame to frame.
-        msaa_samples: 1,
-        hdr: true,
-        backends: wgpu::Backends::VULKAN,
-        instance_factory: Some(Arc::new(|desc| {
-            let mut support = FeatureSupport::default();
-            match dlss_wgpu::create_instance(PROJECT_ID, &desc, &mut support) {
-                Ok(instance) => {
-                    if !support.super_resolution_supported {
-                        DLSS_SUPPORTED.store(false, Ordering::Relaxed);
+    run::<Demo>(
+        AppConfig::new("22_dlaa")
+            .with_size(1280, 720)
+            .with_depth_format(wgpu::TextureFormat::Depth32Float)
+            // DLAA replaces MSAA: one sample, jittered from frame to frame.
+            .with_msaa_samples(1)
+            .with_hdr(true)
+            .with_backends(wgpu::Backends::VULKAN)
+            .with_instance_factory(|desc| {
+                let mut support = FeatureSupport::default();
+                match dlss_wgpu::create_instance(PROJECT_ID, &desc, &mut support) {
+                    Ok(instance) => {
+                        if !support.super_resolution_supported {
+                            DLSS_SUPPORTED.store(false, Ordering::Relaxed);
+                        }
+                        instance
                     }
-                    instance
+                    Err(e) => {
+                        log::warn!("no DLSS instance ({e}); running without DLAA");
+                        DLSS_SUPPORTED.store(false, Ordering::Relaxed);
+                        wgpu::Instance::new(desc)
+                    }
                 }
-                Err(e) => {
-                    log::warn!("no DLSS instance ({e}); running without DLAA");
+            })
+            .with_device_factory(|adapter, desc| {
+                let mut support = FeatureSupport::default();
+                let limits = Some(desc.required_limits.clone());
+                let device =
+                    dlss_wgpu::request_device(PROJECT_ID, adapter, desc, &mut support, limits)?;
+                if !support.super_resolution_supported {
                     DLSS_SUPPORTED.store(false, Ordering::Relaxed);
-                    wgpu::Instance::new(desc)
                 }
-            }
-        })),
-        device_factory: Some(Arc::new(|adapter, desc| {
-            let mut support = FeatureSupport::default();
-            let limits = Some(desc.required_limits.clone());
-            let device =
-                dlss_wgpu::request_device(PROJECT_ID, adapter, desc, &mut support, limits)?;
-            if !support.super_resolution_supported {
-                DLSS_SUPPORTED.store(false, Ordering::Relaxed);
-            }
-            Ok(device)
-        })),
-        ..Default::default()
-    })
+                Ok(device)
+            }),
+    )
 }

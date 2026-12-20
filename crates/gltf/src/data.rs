@@ -6,6 +6,7 @@ use game_toolkit_gfx::{Mat4, MeshVertex, TextureWrap};
 
 /// A glTF file, read: every list is indexed as in the file, except where noted.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct ModelData {
     pub nodes: Vec<NodeData>,
     /// The nodes of the default scene (the first one without a default) that have no parent.
@@ -22,6 +23,7 @@ pub struct ModelData {
 
 /// A node: a place in the hierarchy, and maybe a mesh there.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct NodeData {
     pub name: Option<String>,
     pub parent: Option<usize>,
@@ -79,6 +81,7 @@ pub(crate) fn trs(t: [f32; 3], [x, y, z, w]: [f32; 4], s: [f32; 3]) -> Mat4 {
 
 /// The triangles of a mesh that share a material.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct PrimitiveData {
     /// Vertex colours are sRGB here, as the toolkit's are.
     pub vertices: Vec<MeshVertex>,
@@ -104,6 +107,7 @@ pub enum AlphaMode {
 
 /// What is read of a glTF material.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct MaterialData {
     pub name: Option<String>,
     /// Linear RGBA, as in the file.
@@ -126,6 +130,7 @@ pub struct MaterialData {
 
 /// An image with how it is sampled.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct TextureData {
     pub width: u32,
     pub height: u32,
@@ -471,6 +476,7 @@ fn rgba8(image: &gltf::image::Data) -> Option<Vec<u8>> {
 
 /// The joints of a skinned mesh.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct SkinData {
     /// The nodes that are its joints.
     pub joints: Vec<usize>,
@@ -480,6 +486,7 @@ pub struct SkinData {
 
 /// An animation: values over time for the translation, rotation or scale of nodes.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct AnimationData {
     pub name: Option<String>,
     /// The time of its last key, in seconds.
@@ -489,6 +496,7 @@ pub struct AnimationData {
 
 /// What an animation does to one property of one node.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ChannelData {
     pub node: usize,
     /// The times of the keys, rising.

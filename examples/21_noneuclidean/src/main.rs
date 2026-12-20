@@ -446,10 +446,7 @@ impl Impossible {
         // Every pixel of the jar follows a ray: once, on the near side of its box.
         let bulb = MaterialDesc::new("jar", &bulb).with_cull_mode(Some(wgpu::Face::Back));
         // The drawing is its own light.
-        gfx.lights = Lights {
-            directional: None,
-            ..Lights::default()
-        };
+        gfx.lights = Lights::default().with_directional(None);
         gfx.camera3d.fov_y = 70.0_f32.to_radians();
         gfx.camera3d.near = NEAR;
         gfx.camera3d.far = 200.0;
@@ -590,19 +587,17 @@ impl Game for Impossible {
 fn main() -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     env_logger::init();
-    run::<Impossible>(AppConfig {
-        title: "21_noneuclidean".into(),
-        width: 1280,
-        height: 720,
-        canvas_id: Some("game".into()),
-        // Nothing to preload: no manifest needed on the web.
-        web_preload: Some(Vec::new()),
-        depth_format: Some(wgpu::TextureFormat::Depth32Float),
-        // A small player sees very near and as far as ever.
-        reversed_z: true,
-        msaa_samples: 4,
-        ..Default::default()
-    })
+    run::<Impossible>(
+        AppConfig::new("21_noneuclidean")
+            .with_size(1280, 720)
+            .with_canvas_id("game")
+            // Nothing to preload: no manifest needed on the web.
+            .with_web_preload(Vec::new())
+            .with_depth_format(wgpu::TextureFormat::Depth32Float)
+            // A small player sees very near and as far as ever.
+            .with_reversed_z(true)
+            .with_msaa_samples(4),
+    )
 }
 
 /// The picture itself, drawn without a window. These need a GPU and skip without one.
@@ -626,13 +621,11 @@ mod tests {
 
     /// The example on a device without a window, or `None` (the test skips) without a GPU.
     fn game() -> Option<(Graphics, Impossible)> {
-        let config = AppConfig {
-            depth_format: Some(wgpu::TextureFormat::Depth32Float),
-            reversed_z: true,
-            msaa_samples: 4,
-            ..Default::default()
-        }
-        .graphics_config();
+        let config = AppConfig::default()
+            .with_depth_format(wgpu::TextureFormat::Depth32Float)
+            .with_reversed_z(true)
+            .with_msaa_samples(4)
+            .graphics_config();
         let made = pollster::block_on(Graphics::headless(SIZE.0, SIZE.1, &config));
         let mut gfx = match made {
             Ok(gfx) => gfx,
