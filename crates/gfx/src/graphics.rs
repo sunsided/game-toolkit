@@ -260,6 +260,8 @@ pub struct Graphics {
     pub tonemap: Tonemap,
     meshes: MeshRegistry,
     mesh_batcher: MeshBatcher,
+    /// The scene's motion vectors, made when a scene effect first asks for them.
+    motion: Option<crate::motion::Motion>,
     /// Times the render passes of a frame, while [`Self::set_pass_timing`] is on.
     pass_timer: crate::timing::PassTimer,
     /// Vello vector backend; composites over the 2D layers each frame. `None` on adapters
@@ -729,6 +731,7 @@ impl Graphics {
             mesh_formats,
             meshes,
             mesh_batcher,
+            motion: None,
             pass_timer: crate::timing::PassTimer::default(),
             hdr,
             tonemap: Tonemap::default(),
@@ -1853,6 +1856,7 @@ impl Graphics {
                 view_proj: self.scene_camera.view_proj,
             }),
         );
+        self.prepare_motion();
         let mut views = ShadowViews::new(&self.lights, &self.outer_shadows);
         let have_maps_grown =
             self.shadows
@@ -2050,13 +2054,15 @@ impl Graphics {
             return None;
         }
         let size = hdr.size();
+        let wants_motion = self.post.wants_motion(PostStage::Scene);
         let depth = match self.scene_depth.as_ref().or(self.depth_view.as_ref()) {
             // shortcut: on WebGL2 (ANGLE) the scene effects read the depth as its clear value,
             // so GL gets none; find out why before offering it there.
             _ if !self.msaa_depth_bindable => None,
             Some(depth) if self.sample_count == 1 => Some(crate::scene_depth::depth_only(depth)),
-            // Copying costs a pass over the scene: only for an effect that reads the copy.
-            Some(depth) if self.post.wants_depth(PostStage::Scene) => Some(
+            // Copying costs a pass over the scene: only for an effect that reads the copy, or
+            // for the motion of what the motion pass does not draw.
+            Some(depth) if self.post.wants_depth(PostStage::Scene) || wants_motion => Some(
                 self.depth_resolve
                     .get_or_insert_with(|| crate::scene_depth::DepthResolve::new(&self.device))
                     .run(&self.device, encoder, depth, size, &self.pass_timer)
@@ -2064,6 +2070,11 @@ impl Graphics {
             ),
             _ => None,
         };
+        let motion = self
+            .motion
+            .as_ref()
+            .filter(|_| wants_motion)
+            .and_then(|m| m.finish(&self.device, encoder, depth.as_ref(), &self.pass_timer));
         let window = [self.surface_config.width, self.surface_config.height];
         let rect = self.canvas_rect().unwrap_or(CanvasRect {
             origin: [0.0, 0.0],
@@ -2085,6 +2096,7 @@ impl Graphics {
             textures: &self.textures,
             depth: depth.as_ref(),
             camera: Some(self.scene_camera),
+            motion,
             timer: &self.pass_timer,
         };
         let post = &mut self.post;
@@ -2165,6 +2177,7 @@ impl Graphics {
             textures: &self.textures,
             depth: None,
             camera: None,
+            motion: None,
             timer: &self.pass_timer,
         };
 
@@ -2351,6 +2364,25 @@ impl Graphics {
 
     /// Write the 3D camera and the eye of the scene uniform; they reach the GPU with the next
     /// submit.
+    /// Start the frame's motion vectors while a scene effect reads them; else pause them.
+    fn prepare_motion(&mut self) {
+        let size = self.hdr.as_ref().map(Hdr::size);
+        match size.filter(|_| self.post.wants_motion(PostStage::Scene)) {
+            Some(size) => {
+                let (device, reversed_z) = (&self.device, self.reversed_z);
+                let motion = self
+                    .motion
+                    .get_or_insert_with(|| crate::motion::Motion::new(device, reversed_z));
+                motion.prepare((&self.device, &self.queue), &self.camera3d, size);
+            }
+            None => {
+                if let Some(motion) = self.motion.as_mut() {
+                    motion.pause();
+                }
+            }
+        }
+    }
+
     fn write_scene_camera(&self, view_proj: Mat4, eye: [f32; 3]) {
         self.queue.write_buffer(
             &self.camera3d_buf,
@@ -2697,6 +2729,16 @@ impl Graphics {
                 timer: &self.pass_timer,
             },
         );
+        if let Some(motion) = self.motion.as_ref().filter(|_| frame.scene_open) {
+            let registries = Registries {
+                meshes: &self.meshes,
+                textures: &self.textures,
+            };
+            let gpu = &self.device;
+            let timer = &self.pass_timer;
+            self.mesh_batcher
+                .draw_motion(gpu, registries, &mut encoder, motion, timer);
+        }
         if let Some(lines) = self.lines.as_mut() {
             let gpu = (&self.device, &self.queue);
             let onto = (&scene, scene_format);

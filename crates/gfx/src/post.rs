@@ -66,6 +66,13 @@ pub trait PostEffect: 'static {
     fn uses_depth(&self) -> bool {
         true
     }
+
+    /// Return `true` to get [`PostPass::motion`] in the [`Scene`](PostStage::Scene) stage.
+    /// Drawing it costs a pass over the opaque meshes, so it is drawn only for an enabled
+    /// effect that asks.
+    fn uses_motion(&self) -> bool {
+        false
+    }
 }
 
 /// Everything a [`PostEffect`] gets for one run.
@@ -102,6 +109,20 @@ pub struct PostPass<'a> {
     /// In the [`Scene`](PostStage::Scene) stage, the 3D camera the scene was drawn with; else
     /// `None`.
     pub camera: Option<SceneCamera>,
+    /// In the [`Scene`](PostStage::Scene) stage, when an enabled effect asks for them
+    /// ([`PostEffect::uses_motion`]), the motion vectors of the scene: per pixel, where it was
+    /// on screen the frame before minus where it is now, in pixels (down is +y), in an
+    /// `Rg16Float` texture of `size`. Bind it as `texture_2d<f32>` and read
+    /// `textureLoad(..).xy`.
+    ///
+    /// Opaque meshes move by their instances'
+    /// [`MeshInstance::previous`](crate::MeshInstance::previous) and the camera; everything
+    /// else (the sky, cut-outs and transparent meshes, materials with a vertex stage of their
+    /// own, custom passes) by the camera only, from [`Self::depth`], or as if at the far plane
+    /// where there is none. Changes of [`Camera3D::shift`](crate::Camera3D::shift) are left
+    /// out, so a camera jittered for temporal anti-aliasing gives motion without the jitter.
+    /// `None` otherwise.
+    pub motion: Option<&'a wgpu::TextureView>,
     pub globals: PostGlobals,
     /// The painter's textures, for [`Self::texture`].
     pub(crate) textures: &'a TextureRegistry,
@@ -248,6 +269,12 @@ impl Stage {
             .any(|e| e.enabled && e.effect.uses_depth())
     }
 
+    fn wants_motion(&self) -> bool {
+        self.effects
+            .iter()
+            .any(|e| e.enabled && e.effect.uses_motion())
+    }
+
     fn ensure_targets(
         &mut self,
         device: &wgpu::Device,
@@ -293,6 +320,8 @@ pub(crate) struct StageRun<'a> {
     pub depth: Option<&'a wgpu::TextureView>,
     /// For the scene stage: see [`PostPass::camera`].
     pub camera: Option<SceneCamera>,
+    /// For the scene stage: see [`PostPass::motion`].
+    pub motion: Option<&'a wgpu::TextureView>,
     pub timer: &'a PassTimer,
 }
 
@@ -312,6 +341,11 @@ impl PostChain {
     /// Whether an enabled effect of `stage` reads the scene's depth.
     pub fn wants_depth(&self, stage: PostStage) -> bool {
         self.stages[stage.index()].wants_depth()
+    }
+
+    /// Whether an enabled effect of `stage` reads the scene's motion vectors.
+    pub fn wants_motion(&self, stage: PostStage) -> bool {
+        self.stages[stage.index()].wants_motion()
     }
 
     pub fn add(&mut self, stage: PostStage, effect: Box<dyn AnyPostEffect>) -> PostEffectId {
@@ -407,6 +441,7 @@ impl PostChain {
                 size,
                 depth: run.depth,
                 camera: run.camera,
+                motion: run.motion,
                 globals,
                 timer: run.timer,
             };

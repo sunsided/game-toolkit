@@ -2,9 +2,9 @@
 //!
 //! A field of thin poles and wires, the worst case for aliasing, seen from a slowly orbiting
 //! camera. With DLAA on, the camera is jittered by a sub-pixel amount each frame
-//! (`Camera3D::shift`), and a `PostStage::Scene` effect turns depth and the camera's motion
-//! into motion vectors, then hands colour, depth and motion to DLSS. Off, the same scene is
-//! drawn without anti-aliasing.
+//! (`Camera3D::shift`), and a `PostStage::Scene` effect hands colour, depth and the toolkit's
+//! motion vectors (`PostEffect::uses_motion`) to DLSS. Off, the same scene is drawn without
+//! anti-aliasing.
 //!
 //! DLSS must create the wgpu instance and device itself, with extra Vulkan extensions:
 //! `AppConfig::instance_factory` and `device_factory` let it.
@@ -27,8 +27,8 @@
 //! cp $DLSS_SDK/lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.* target/release/
 //! ```
 //!
-//! The motion vectors here only follow the camera: everything in the scene stands still. A
-//! game with moving things writes their motion in its own pass.
+//! The lattice tower turns: its rungs tell the motion vectors where they were the frame before
+//! (`MeshInstance::with_previous`), so DLSS follows them instead of smearing them.
 //!
 //! Keys: D toggles DLAA, Space pauses the orbit, P saves a screenshot, Esc quits.
 
@@ -47,144 +47,34 @@ const PROJECT_ID: uuid::Uuid = uuid::uuid!("6d1f2a52-3c1b-4f0e-9a57-22d1aa000022
 /// Whether the instance and device came up with the extensions DLSS Super Resolution needs.
 static DLSS_SUPPORTED: AtomicBool = AtomicBool::new(true);
 
-/// Turns the scene's depth and camera into motion vectors: per pixel, where it was on screen
-/// last frame minus where it is now, in pixels, without the jitter.
-const MOTION_WGSL: &str = "
-struct Motion {
-    inv_view_proj: mat4x4<f32>,
-    previous_view_proj: mat4x4<f32>,
-    size: vec2<f32>,
-    // This frame's jitter minus last frame's, in pixels.
-    jitter_delta: vec2<f32>,
-};
-@group(0) @binding(0) var<uniform> motion: Motion;
-@group(0) @binding(1) var depth: texture_2d<f32>;
-
-@vertex
-fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
-}
-
-@fragment
-fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
-    let d = textureLoad(depth, vec2<i32>(frag.xy), 0).x;
-    let uv = frag.xy / motion.size;
-    let world = motion.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
-    // Homogeneous all the way, so the far plane (w = 0 without one) reprojects too.
-    let clip = motion.previous_view_proj * world;
-    // Behind last frame's camera: no place on screen to come from.
-    if clip.w <= 0.0 {
-        return vec4<f32>(0.0);
-    }
-    let ndc = clip.xy / clip.w;
-    let previous = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    return vec4<f32>((previous - uv) * motion.size + motion.jitter_delta, 0.0, 0.0);
-}
-";
-
-/// Format of the motion-vector target.
-const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
-
-/// The textures of one size: motion vectors in, DLSS's output out.
+/// DLSS's output, of one size.
 struct Targets {
     size: [u32; 2],
-    motion: wgpu::TextureView,
     output: wgpu::Texture,
     output_view: wgpu::TextureView,
 }
 
-/// The scene-stage effect: motion vectors, then DLSS at native resolution.
+/// The scene-stage effect: DLSS at native resolution.
 struct Dlaa {
     adapter: wgpu::Adapter,
     sdk: Arc<Mutex<DlssSdk>>,
     /// The DLSS context for [`Targets::size`]; remade on a resize.
     dlss: Option<DlssSuperResolution>,
-    pipeline: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
-    uniforms: wgpu::Buffer,
     targets: Option<Targets>,
     /// The jitter the camera got this frame, in pixels (see [`jitter`]).
     jitter: [f32; 2],
-    previous_jitter: [f32; 2],
     /// Drop the history next run: after a resize, or DLAA was off.
     reset: bool,
 }
 
 impl Dlaa {
     fn new(gfx: &Graphics, sdk: Arc<Mutex<DlssSdk>>) -> Self {
-        let device = gfx.device();
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("dlaa.motion"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("dlaa.motion"),
-            source: wgpu::ShaderSource::Wgsl(MOTION_WGSL.into()),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("dlaa.motion"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("dlaa.motion"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(MOTION_FORMAT.into())],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("dlaa.motion"),
-            size: 36 * 4,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         Self {
             adapter: gfx.adapter().clone(),
             sdk,
             dlss: None,
-            pipeline,
-            layout,
-            uniforms,
             targets: None,
             jitter: [0.0; 2],
-            previous_jitter: [0.0; 2],
             reset: true,
         }
     }
@@ -211,11 +101,6 @@ impl Dlaa {
                 view_formats: &[],
             })
         };
-        let motion = texture(
-            "dlaa.motion",
-            MOTION_FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
         let output = texture(
             "dlaa.output",
             pass.format,
@@ -225,7 +110,6 @@ impl Dlaa {
         );
         self.targets = Some(Targets {
             size: pass.size,
-            motion: motion.create_view(&Default::default()),
             output_view: output.create_view(&Default::default()),
             output,
         });
@@ -247,70 +131,19 @@ impl Dlaa {
         self.reset = true;
     }
 
-    /// Write the motion vectors of this frame into the motion target.
-    fn motion_vectors(&self, pass: &mut PostPass<'_>, depth: &wgpu::TextureView) {
-        let (Some(camera), Some(targets)) = (pass.camera, &self.targets) else {
-            return;
-        };
-        let mut floats = Vec::with_capacity(36);
-        floats.extend(camera.inv_view_proj.iter().flatten());
-        floats.extend(camera.previous_view_proj.iter().flatten());
-        floats.extend([pass.size[0] as f32, pass.size[1] as f32]);
-        floats.extend([
-            self.jitter[0] - self.previous_jitter[0],
-            self.jitter[1] - self.previous_jitter[1],
-        ]);
-        let bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_ne_bytes()).collect();
-        pass.queue.write_buffer(&self.uniforms, 0, &bytes);
-        let bind_group = pass.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("dlaa.motion"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.uniforms.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(depth),
-                },
-            ],
-        });
-        let mut rp = pass.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("dlaa.motion"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &targets.motion,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        rp.set_pipeline(&self.pipeline);
-        rp.set_bind_group(0, &bind_group, &[]);
-        rp.draw(0..3, 0..1);
-    }
-
     /// Run DLSS on the pass; `false` when it could not, and the output is still unwritten.
     fn evaluate(&mut self, pass: &mut PostPass<'_>) -> bool {
-        let Some(depth) = pass.depth else {
+        let (Some(depth), Some(motion)) = (pass.depth, pass.motion) else {
             return false;
         };
         self.ensure(pass);
-        if self.dlss.is_none() {
-            return false;
-        }
-        self.motion_vectors(pass, depth);
         let (Some(dlss), Some(targets)) = (self.dlss.as_mut(), &self.targets) else {
             return false;
         };
         let params = DlssSuperResolutionRenderParameters {
             color: pass.input,
             depth,
-            motion_vectors: &targets.motion,
+            motion_vectors: motion,
             exposure: DlssSuperResolutionExposure::Automatic,
             bias: None,
             dlss_output: &targets.output_view,
@@ -339,7 +172,6 @@ impl Dlaa {
         );
         pass.queue.submit([before.finish(), commands]);
         copy(pass.encoder, &targets.output, pass.output, pass.size);
-        self.previous_jitter = self.jitter;
         self.reset = false;
         true
     }
@@ -350,6 +182,10 @@ impl PostEffect for Dlaa {
         if !self.evaluate(pass) {
             copy(pass.encoder, pass.input.texture(), pass.output, pass.size);
         }
+    }
+
+    fn uses_motion(&self) -> bool {
+        true
     }
 }
 
@@ -406,6 +242,8 @@ struct Demo {
     on: bool,
     orbit: bool,
     angle: f32,
+    /// How far the tower has turned, this frame and the frame before.
+    turn: [f32; 2],
     frame: u32,
     status: String,
 }
@@ -447,6 +285,7 @@ impl Game for Demo {
             dlaa,
             orbit: true,
             angle: 0.0,
+            turn: [0.0; 2],
             frame: 0,
             status,
         })
@@ -474,6 +313,7 @@ impl Game for Demo {
         if self.orbit {
             self.angle += 0.12 * dt;
         }
+        self.turn = [self.turn[0] + 0.6 * dt, self.turn[0]];
         self.frame = self.frame.wrapping_add(1);
 
         let jitter = if self.on {
@@ -526,9 +366,12 @@ impl Game for Demo {
         }
         for level in 0..12 {
             let y = 0.3 * level as f32;
-            let spin = transform::rotation_y(0.4 * level as f32);
-            let rung = transform::mul(&spin, &place([0.0, y, 0.0], [1.4, 0.03, 0.03]));
-            p.mesh(self.cube, rung, [0.75, 0.2, 0.15, 1.0]);
+            let [now, then] = self.turn.map(|turn| {
+                let spin = transform::rotation_y(0.4 * level as f32 + turn);
+                transform::mul(&spin, &place([0.0, y, 0.0], [1.4, 0.03, 0.03]))
+            });
+            let rung = MeshInstance::new(now, [0.75, 0.2, 0.15, 1.0]).with_previous(then);
+            p.mesh_ex(self.cube, rung, MaterialId::DEFAULT);
         }
         p.text([16.0, 16.0], &hud, 20.0, [0.05, 0.05, 0.08, 1.0]);
     }

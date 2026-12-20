@@ -47,9 +47,20 @@ All notable changes to this project are documented here. The format is based on
   the HDR scene every frame (the geometric mean of its luminance, reduced on the GPU without a
   read-back, so it runs on WebGL2 too) and eases the exposure towards the one that brings it to
   `key`, within `min`..`max`; `exposure` scales the result. Example `23_pbr` has it on (X).
+- Motion vectors for the scene stage: an effect whose `PostEffect::uses_motion` returns `true`
+  gets `PostPass::motion`, per pixel where it was on screen the frame before minus where it is
+  now, in pixels. Moving instances say where they were with `MeshInstance::with_previous`;
+  everything else moves with the camera. Changes of `Camera3D::shift` are left out, so a
+  jittered camera gives motion without the jitter, as temporal anti-aliasing and DLSS want.
+  Drawn only while an effect asks, as a pass over the opaque meshes. Example `22_dlaa` uses
+  them, with a turning tower.
 
 ### Changed
 
+- `MeshInstance` has a new field, `previous` (the model matrix of the frame before, all zeros
+  for "did not move"), and grew from 96 to 160 bytes: add `previous: [[0.0; 4]; 4]` where a
+  literal named every field, and mind the stride where you read instance buffers yourself.
+  `MeshInstance::LAYOUT` has its columns at locations 11 to 14.
 - glTF models are lit physically based, and read the metallic-roughness texture, the occlusion
   texture and its strength. Metals now mirror the ambient light instead of keeping a third of
   their diffuse light, so models look different. `MaterialData` has the new fields

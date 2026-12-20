@@ -482,6 +482,7 @@ fn crt_index_mask_blooms_only_emissive_indices() {
         stage: PostStage::Window,
         depth: None,
         camera: None,
+        motion: None,
         size,
         globals,
         textures: &textures,
@@ -545,6 +546,7 @@ fn shader_effect_reads_its_source_texture() {
             stage: PostStage::Canvas,
             depth: None,
             camera: None,
+            motion: None,
             size,
             globals,
             textures,
@@ -600,6 +602,7 @@ fn shader_effect_follows_the_format_of_its_stage() {
         stage: PostStage::Scene,
         depth: None,
         camera: None,
+        motion: None,
         size,
         globals: crate::post::globals(size, size, rect, 0.0, 0),
         textures: &textures,
@@ -675,6 +678,7 @@ fn crt_source_is_filtered_into_its_rectangle() {
             stage: PostStage::Window,
             depth: None,
             camera: None,
+            motion: None,
             size,
             globals,
             textures: &textures,
@@ -4629,4 +4633,123 @@ fn texture_filter_keeps_the_colour_of_see_through_texels_out() {
     // Half covered by green over black: no red or blue from the magenta.
     let [r, g, b, _] = presented(&gfx, [0, 0]);
     assert!(r < 4 && b < 4 && (100..230).contains(&g), "{:?}", [r, g, b]);
+}
+
+/// A scene effect that copies the motion vectors it is given into `copy`, a row of 256 bytes
+/// for each of 32 rows.
+struct MotionProbe {
+    copy: std::sync::Arc<wgpu::Buffer>,
+}
+
+impl crate::PostEffect for MotionProbe {
+    fn apply(&mut self, pass: &mut crate::PostPass<'_>) {
+        let motion = pass.motion.expect("motion vectors for an effect that asks");
+        pass.encoder.copy_texture_to_buffer(
+            motion.texture().as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.copy,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: None,
+                },
+            },
+            motion.texture().size(),
+        );
+    }
+
+    fn uses_depth(&self) -> bool {
+        false
+    }
+
+    fn uses_motion(&self) -> bool {
+        true
+    }
+}
+
+/// The motion vectors follow a moving instance and the camera, but leave out the lens shift
+/// a jittered camera changes; the sky moves with the camera's turn only.
+#[test]
+fn motion_vectors_follow_instances_and_the_camera_but_not_the_jitter() {
+    for msaa_samples in [1, 4] {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let config = crate::GraphicsConfig {
+            depth_format: Some(wgpu::TextureFormat::Depth32Float),
+            msaa_samples,
+            hdr: true,
+            ..Default::default()
+        };
+        let mut gfx = crate::Graphics::offscreen(gpu, [32, 32], &config);
+        let copy = std::sync::Arc::new(gfx.device().create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test.motion"),
+            size: 256 * 32,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        }));
+        gfx.add_post_effect(crate::PostStage::Scene, MotionProbe { copy: copy.clone() });
+        let quad = lit_quad(&mut gfx);
+        // The motion at the middle and in a corner, where the quad is not, after a frame with
+        // the quad's instance.
+        let motion = |gfx: &mut crate::Graphics, instance: crate::MeshInstance| {
+            let mut frame = gfx.begin_frame().expect("a headless frame");
+            let mut painter = frame.painter(gfx);
+            painter.mesh_ex(quad, instance, crate::MaterialId::DEFAULT);
+            drop(painter);
+            gfx.present(frame);
+            copy.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+            gfx.device()
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("the copy is read back");
+            let at = |[x, y]: [usize; 2]| {
+                let bytes = copy.slice(..).get_mapped_range().expect("mapped");
+                let texel = &bytes[y * 256 + x * 4..][..4];
+                [&texel[..2], &texel[2..]].map(|h| half::f16::from_le_bytes([h[0], h[1]]).to_f32())
+            };
+            let got = [at([16, 16]), at([1, 1])];
+            copy.unmap();
+            got
+        };
+        let still = crate::MeshInstance::new(crate::transform::identity(), [1.0; 4]);
+        let still_at = |m: &[[f32; 2]]| m.as_flattened().iter().all(|v| v.abs() < 1e-3);
+        let got = motion(&mut gfx, still);
+        assert!(still_at(&got), "{msaa_samples}x: nothing moves: {got:?}");
+
+        // Half a unit to the right since the frame before: it came from the left. At 5 units
+        // away, with 60 degrees over 32 pixels, a unit is 16 / (5 tan 30) pixels.
+        let unit = 16.0 / (5.0 * 30_f32.to_radians().tan());
+        let moved = still.with_previous(crate::transform::translation([-0.5, 0.0, 0.0]));
+        let [middle, corner] = motion(&mut gfx, moved);
+        assert!(
+            (middle[0] + 0.5 * unit).abs() < 0.1 && middle[1].abs() < 0.01,
+            "{msaa_samples}x: the quad came from the left: {middle:?}"
+        );
+        assert!(
+            still_at(&[corner]),
+            "{msaa_samples}x: the sky stays: {corner:?}"
+        );
+
+        // The camera half a unit to the right: the quad was right of where it is now.
+        gfx.camera3d.eye = [0.5, 0.0, 5.0];
+        gfx.camera3d.target = [0.5, 0.0, 0.0];
+        let [middle, _] = motion(&mut gfx, still);
+        assert!(
+            (middle[0] - 0.5 * unit).abs() < 0.1 && middle[1].abs() < 0.01,
+            "{msaa_samples}x: the camera moved: {middle:?}"
+        );
+
+        // Jitter: the lens shifted by most of a pixel.
+        gfx.camera3d.shift = [0.05, -0.04];
+        let got = motion(&mut gfx, still);
+        assert!(still_at(&got), "{msaa_samples}x: no jitter: {got:?}");
+
+        // The camera turned: the sky turns along.
+        gfx.camera3d.target = [1.5, 0.0, 0.0];
+        let [_, corner] = motion(&mut gfx, still);
+        assert!(
+            corner[0] > 1.0,
+            "{msaa_samples}x: the sky turns: {corner:?}"
+        );
+    }
 }

@@ -912,6 +912,7 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "glyphon",
+ "half",
  "image",
  "log",
  "miniscreenshot-wgpu",
