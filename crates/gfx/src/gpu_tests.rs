@@ -2997,6 +2997,49 @@ fn headless_graphics_draws_frames_into_its_output_texture() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// A game that makes the instance and device itself (as DLSS must, with extra Vulkan
+/// extensions) gets them used: both factories run once, the device gets the toolkit's final
+/// descriptor, and a frame draws on it.
+#[test]
+fn factory_made_instance_and_device_draw_a_frame() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    if gpu().is_none() {
+        return;
+    }
+    let instances = Arc::new(AtomicUsize::new(0));
+    let devices = Arc::new(AtomicUsize::new(0));
+    let config = crate::GraphicsConfig {
+        instance_factory: Some(Arc::new({
+            let instances = Arc::clone(&instances);
+            move |desc| {
+                instances.fetch_add(1, Ordering::Relaxed);
+                wgpu::Instance::new(desc)
+            }
+        })),
+        device_factory: Some(Arc::new({
+            let devices = Arc::clone(&devices);
+            move |adapter, desc| {
+                devices.fetch_add(1, Ordering::Relaxed);
+                assert_eq!(desc.label, Some("toolkit.device"));
+                Ok(pollster::block_on(adapter.request_device(desc))?)
+            }
+        })),
+        ..Default::default()
+    };
+    let mut gfx = pollster::block_on(crate::Graphics::headless(8, 8, &config))
+        .expect("a headless Graphics from the factories");
+    assert_eq!(instances.load(Ordering::Relaxed), 1);
+    assert_eq!(devices.load(Ordering::Relaxed), 1);
+    assert_eq!(gfx.adapter().get_info().name, gfx.adapter_info().name);
+
+    gfx.clear_color = [0.0, 1.0, 0.0, 1.0];
+    let frame = gfx.begin_frame().expect("a headless frame");
+    gfx.present(frame);
+    assert_pixel(presented(&gfx, [4, 4]), [0, 255, 0, 255]);
+}
+
 /// A mesh quad of 2 x 2 units facing the default camera (at z = 5, looking down -z) and the
 /// default light, which leaves its tint as it is.
 fn lit_quad(gfx: &mut crate::Graphics) -> crate::MeshId {

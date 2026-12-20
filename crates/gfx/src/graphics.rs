@@ -60,6 +60,9 @@ pub(crate) struct Gpu {
 async fn instance(config: &GraphicsConfig) -> wgpu::Instance {
     let mut idesc = wgpu::InstanceDescriptor::new_without_display_handle();
     idesc.backends = config.backends;
+    if let Some(factory) = &config.instance_factory {
+        return factory(idesc);
+    }
     // A browser may expose `navigator.gpu` yet hand out no adapter (headless Chrome, blocked
     // GPUs). This probes for a real WebGPU adapter and drops to WebGL2 when there is none;
     // natively it is a plain `Instance::new`.
@@ -127,10 +130,13 @@ impl Gpu {
         if let Some(hook) = &config.device_hook {
             hook(&adapter, &mut device_desc);
         }
-        let (device, queue) = adapter
-            .request_device(&device_desc)
-            .await
-            .context("request_device")?;
+        let (device, queue) = match &config.device_factory {
+            Some(factory) => factory(&adapter, &device_desc).context("device_factory")?,
+            None => adapter
+                .request_device(&device_desc)
+                .await
+                .context("request_device")?,
+        };
         Ok(Self {
             adapter,
             device,
@@ -262,6 +268,7 @@ pub struct Graphics {
     capture_copy_src: bool,
     /// Path to write a screenshot of the next presented frame, set by `request_screenshot`.
     pending_screenshot: Option<PathBuf>,
+    adapter: wgpu::Adapter,
     adapter_info: wgpu::AdapterInfo,
     supports_compute: bool,
     /// What the device was created without (`continue_without_requirements`).
@@ -723,6 +730,7 @@ impl Graphics {
             vector,
             capture_copy_src,
             pending_screenshot: None,
+            adapter,
             adapter_info: info,
             supports_compute,
             unmet_requirements,
@@ -1146,6 +1154,12 @@ impl Graphics {
     }
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
+    }
+
+    /// The adapter the device was created on, for libraries that need it beside the device,
+    /// such as `dlss_wgpu`'s `render`.
+    pub fn adapter(&self) -> &wgpu::Adapter {
+        &self.adapter
     }
 
     /// The GPU adapter the device was created on: its name, vendor and backend.

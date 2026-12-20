@@ -1,0 +1,23 @@
+# Not a workspace member: dlss_wgpu needs the NVIDIA DLSS SDK to build, which CI does not have
+# (and the workspace's `--all-features` checks would pull it in). Build it on its own; see
+# `src/main.rs` for the environment it needs.
+[workspace]
+
+[package]
+name = "ex_22_dlaa"
+publish = false
+version = "0.19.1"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "22_dlaa"
+path = "src/main.rs"
+
+[dependencies]
+game-toolkit = { path = "../../crates/prelude" }
+dlss_wgpu    = "6.0.1"
+env_logger   = "0.11"
+log          = "0.4"
+uuid         = "1"

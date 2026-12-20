@@ -62,7 +62,10 @@ pub use camera::Camera2D;
 pub use camera3d::{Camera, Camera3D, Ray};
 pub use canvas::{CanvasRect, ScaleFilter, ScaleMode};
 pub use color::{Color, Layer};
-pub use config::{DeviceHook, DeviceRequirementsError, GraphicsConfig, MissingLimit};
+pub use config::{
+    DeviceFactory, DeviceHook, DeviceRequirementsError, GraphicsConfig, InstanceFactory,
+    MissingLimit,
+};
 #[cfg(feature = "crt")]
 pub use crt::{BloomSource, CrtBeam, CrtEffect, CrtMask, CrtSettings, CrtSource};
 pub use custom::CustomPass;

@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `AppConfig::instance_factory` and `device_factory` (`GraphicsConfig` too; types
+  `InstanceFactory`, `DeviceFactory`): make the wgpu instance, or the device and queue, yourself
+  instead of the toolkit. The instance factory gets the descriptor with the backends applied; the
+  device factory gets the adapter and the final descriptor, after the `device_hook`. For libraries
+  that must open them with extra Vulkan extensions, such as DLSS through `dlss_wgpu`.
+- `Graphics::adapter`: the adapter the device was created on, e.g. for `dlss_wgpu`'s `render`.
+- Example `22_dlaa`: DLAA through `dlss_wgpu` on the HDR scene, with camera jitter and motion
+  vectors from depth. Outside the workspace, as it needs the NVIDIA DLSS SDK to build
+  (`task example:dlaa`).
+
 ## [0.19.1] - 2026-12-19
 
 ### Added

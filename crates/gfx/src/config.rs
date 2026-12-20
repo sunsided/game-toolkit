@@ -28,6 +28,27 @@ use crate::color::Color;
 pub type DeviceHook =
     std::sync::Arc<dyn Fn(&wgpu::Adapter, &mut wgpu::DeviceDescriptor<'_>) + Send + Sync>;
 
+/// Makes the wgpu instance in place of the toolkit, from the descriptor it built
+/// ([`GraphicsConfig::backends`] already applied). For libraries that must create the
+/// instance themselves, e.g. with extra Vulkan instance extensions (DLSS through
+/// `dlss_wgpu::create_instance`). Replaces the toolkit's WebGPU-to-WebGL2 fallback on the web.
+pub type InstanceFactory =
+    std::sync::Arc<dyn Fn(wgpu::InstanceDescriptor) -> wgpu::Instance + Send + Sync>;
+
+/// Makes the device and queue in place of `adapter.request_device`, from the final
+/// descriptor (after the [`DeviceHook`]). For libraries that must open the device
+/// themselves, e.g. with extra Vulkan device extensions (DLSS through
+/// `dlss_wgpu::request_device`). An error fails `Graphics::new` like a failed
+/// `request_device`.
+pub type DeviceFactory = std::sync::Arc<
+    dyn Fn(
+            &wgpu::Adapter,
+            &wgpu::DeviceDescriptor<'_>,
+        ) -> anyhow::Result<(wgpu::Device, wgpu::Queue)>
+        + Send
+        + Sync,
+>;
+
 /// Settings for [`Graphics::new`](crate::Graphics::new).
 ///
 /// Construct it with `..Default::default()` so fields added in future minor releases don't
@@ -130,6 +151,10 @@ pub struct GraphicsConfig {
     pub experimental_features: wgpu::ExperimentalFeatures,
     /// Last look at the device request before it is sent; see [`DeviceHook`].
     pub device_hook: Option<DeviceHook>,
+    /// Creates the wgpu instance instead of the toolkit; see [`InstanceFactory`].
+    pub instance_factory: Option<InstanceFactory>,
+    /// Creates the device and queue instead of `request_device`; see [`DeviceFactory`].
+    pub device_factory: Option<DeviceFactory>,
     /// Draw into a fixed-size canvas of `(width, height)` pixels (e.g. `(320, 180)`) and
     /// scale it onto the window with [`Self::scale_mode`], for crisp pixel art. `None`
     /// (default) draws straight into the window.
@@ -169,6 +194,8 @@ impl Default for GraphicsConfig {
             continue_without_requirements: false,
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             device_hook: None,
+            instance_factory: None,
+            device_factory: None,
             virtual_resolution: None,
             scale_mode: ScaleMode::Integer,
             scale_filter: ScaleFilter::Nearest,
@@ -197,6 +224,8 @@ impl fmt::Debug for GraphicsConfig {
             )
             .field("experimental_features", &self.experimental_features)
             .field("device_hook", &self.device_hook.is_some())
+            .field("instance_factory", &self.instance_factory.is_some())
+            .field("device_factory", &self.device_factory.is_some())
             .field("virtual_resolution", &self.virtual_resolution)
             .field("scale_mode", &self.scale_mode)
             .field("scale_filter", &self.scale_filter)

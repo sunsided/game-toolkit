@@ -574,7 +574,11 @@ without unmet required limits and reports them in `ctx.gfx.unmet_requirements()`
 draw a "WebGPU required" screen), `experimental_features` (the token for wgpu's `EXPERIMENTAL_*`
 features such as mesh shaders: `unsafe { wgpu::ExperimentalFeatures::enabled() }`; with
 a granted mesh-shader or ray-tracing feature, its limits follow the adapter), `device_hook`
-(edit the device request with the adapter at hand), `power_preference` (default
+(edit the device request with the adapter at hand), `instance_factory` / `device_factory`
+(make the wgpu instance, or the device and queue from the final descriptor, yourself: for
+libraries that need extra Vulkan extensions, such as DLSS through `dlss_wgpu::create_instance`
+and `dlss_wgpu::request_device`; `ctx.gfx.adapter()` hands such a library the adapter later),
+`power_preference` (default
 `wgpu::PowerPreference::HighPerformance`) and `backends: wgpu::Backends` (default WebGPU with a
 WebGL2 fallback on the web, `PRIMARY` natively). WebGL2 has no compute: to degrade instead of failing, check
 `ctx.gfx.supports_compute()` in `init`.
