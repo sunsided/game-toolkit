@@ -911,7 +911,7 @@ fn draw_quads_and_cast(
         usage: wgpu::BufferUsages::UNIFORM,
     });
     let ibl = crate::ibl::Ibl::new(device);
-    let probes = crate::probes::Probes::new(device);
+    let probes = crate::probes::Probes::new(device, &scene_bgl);
     let occlusion = crate::occlusion::Ao::new(device, false);
     let scene_bg = shadows.bind_group(
         device,

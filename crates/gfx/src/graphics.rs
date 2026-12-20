@@ -588,7 +588,7 @@ impl Graphics {
         let shadows = ShadowMaps::new(&device);
         let clusters = Clusters::new(&device);
         let ibl = crate::ibl::Ibl::new(&device);
-        let probes = crate::probes::Probes::new(&device);
+        let probes = crate::probes::Probes::new(&device, &scene_bgl);
         let occlusion = crate::occlusion::Ao::new(&device, reversed_z);
         let scene_bg = shadows.bind_group(
             &device,
@@ -1204,6 +1204,12 @@ impl Graphics {
     /// instead of failing. The device's limits and features are on [`Self::device`].
     pub fn supports_compute(&self) -> bool {
         self.supports_compute
+    }
+
+    /// Whether the light probes ([`Lights::probes`](crate::Lights::probes)) trace rays: the
+    /// device has [`PROBE_TRACING`](crate::PROBE_TRACING).
+    pub fn traces_probes(&self) -> bool {
+        self.probes.traced()
     }
 
     /// The required limits and features the device was created without, when

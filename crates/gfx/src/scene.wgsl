@@ -89,6 +89,8 @@ const SCENE_CLUSTER_ROW: u32 = 1024u;
 @group(1) @binding(11) var scene_environment_sampler: sampler;
 // The light probes (`probes.rs`): for probe `i`, the column `i % 256` from row `i / 256 * 6`
 // holds the light arriving on a surface facing +x, -x, +y, -y, +z and -z; alpha 1 once caught.
+// The same rows 96 further down hold, for traced probes, how far the probe sees in each of
+// those directions: the mean depth along it and the mean of its square; 0 where unknown.
 @group(1) @binding(12) var scene_probes: texture_2d<f32>;
 // The occlusion (`occlusion.rs`), per pixel of the scene: ambient occlusion, contact shadow
 // and the depth before the eye that they hold for.
@@ -451,6 +453,27 @@ fn scene_probe(i: u32, n: vec3<f32>) -> vec4<f32> {
     return x * share.x + y * share.y + z * share.z;
 }
 
+// How much probe `i` sees of the point `world` on a surface facing `n` (unit length), the
+// probe being `to` from it: 1 short of the depth it keeps along each axis, less the farther
+// past it. 1 without that depth, as for probes that are not traced.
+fn scene_probe_seen(i: u32, to: vec3<f32>, n: vec3<f32>) -> f32 {
+    let at = vec2<i32>(i32(i % 256u), i32(i / 256u * 6u) + 96);
+    let cell = scene.probes_cell.xyz;
+    // A little off the surface, so the probe sees the surface it looked at itself.
+    let o = n * 0.2 * min(cell.x, min(cell.y, cell.z)) - to;
+    var seen = 1.0;
+    for (var a = 0; a < 3; a++) {
+        let depth = textureLoad(scene_probes, at + vec2<i32>(0, 2 * a + select(1, 0, o[a] >= 0.0)), 0).xy;
+        let past = abs(o[a]) - depth.x;
+        if depth.x > 0.0 && past > 0.0 {
+            // Chebyshev's bound on the share of the probe's rays that went this far.
+            let variance = max(depth.y - depth.x * depth.x, 1e-4);
+            seen = min(seen, variance / (variance + past * past));
+        }
+    }
+    return seen;
+}
+
 // `scene_ambient` for the point `world`: within the light probes (`Lights::probes`), the light
 // they caught bouncing around there, from the eight around it; fading into `scene_ambient`
 // over half a cell past the volume's edge, and where they are not caught yet.
@@ -477,6 +500,8 @@ fn scene_ambient_at(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
         w *= facing * facing + 0.05;
         let counts = scene.probes_counts.xyz;
         let i = u32(p.x) + counts.x * (u32(p.y) + counts.y * u32(p.z));
+        // Nor do those behind a wall.
+        w *= scene_probe_seen(i, to, n);
         let probe = scene_probe(i, n);
         sum += probe.rgb * w * probe.a;
         caught += w * probe.a;

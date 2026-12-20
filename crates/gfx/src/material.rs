@@ -560,6 +560,9 @@ struct InstanceSet {
     /// The box in the world around all of them, as their mesh was when they were set. `None`
     /// without instances or without the mesh: the set is then never sorted out.
     bounds: Option<Bounds>,
+    /// A copy of the instances for the light probes to trace rays against, on a device that
+    /// traces them (`Features::EXPERIMENTAL_RAY_QUERY`); empty on others.
+    traced: Vec<MeshInstance>,
 }
 
 /// What an instance set draws with.
@@ -811,6 +814,7 @@ impl MeshBatcher {
             mesh,
             texture,
             bounds: None,
+            traced: Vec::new(),
         };
         self.sets.insert(id.0, set);
         self.update_set((device, queue), meshes, id, instances);
@@ -835,6 +839,13 @@ impl MeshBatcher {
         }
         queue.write_buffer(&set.buffer, 0, bytemuck::cast_slice(instances));
         set.count = instances.len() as u32;
+        if device
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+        {
+            set.traced.clear();
+            set.traced.extend_from_slice(instances);
+        }
         let mesh = meshes.map.get(&set.mesh);
         if mesh.is_none() {
             log::warn!("instance set: unknown {:?}", set.mesh);
@@ -1302,6 +1313,19 @@ impl MeshBatcher {
     /// No instances queued since the last [`Self::clear`].
     pub fn is_empty(&self) -> bool {
         self.solid.is_empty() && self.transparent.is_empty() && self.set_draws.is_empty()
+    }
+
+    /// The queued instances that are not transparent, with their meshes: what the light probes
+    /// trace rays against. Those of instance sets are there on a device that traces them.
+    pub fn traced(&self) -> impl Iterator<Item = (MeshId, &MeshInstance)> {
+        let solid = |set: &&InstanceSet| {
+            let material = self.materials.get(set.material.0 as usize);
+            material.is_some_and(|m| m.blend != MaterialBlend::Transparent)
+        };
+        let sets = self.set_draws.iter().filter_map(|id| self.sets.get(&id.0));
+        let sets = sets.filter(solid);
+        let drawn = self.solid.iter().map(|d| (d.mesh, &d.instance));
+        drawn.chain(sets.flat_map(|set| set.traced.iter().map(move |i| (set.mesh, i))))
     }
 }
 
