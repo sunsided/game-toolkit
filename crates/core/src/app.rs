@@ -138,6 +138,12 @@ pub struct AppConfig {
     /// Last look at the device request, with the adapter at hand, for decisions the fields
     /// above can't express; see [`DeviceHook`](game_toolkit_gfx::DeviceHook).
     pub device_hook: Option<game_toolkit_gfx::DeviceHook>,
+    /// Creates the wgpu instance instead of the toolkit, e.g. with the Vulkan extensions DLSS
+    /// needs; see [`InstanceFactory`](game_toolkit_gfx::InstanceFactory).
+    pub instance_factory: Option<game_toolkit_gfx::InstanceFactory>,
+    /// Creates the device and queue instead of `request_device`; see
+    /// [`DeviceFactory`](game_toolkit_gfx::DeviceFactory).
+    pub device_factory: Option<game_toolkit_gfx::DeviceFactory>,
     /// Draw into a fixed-size canvas of `(width, height)` pixels (e.g. `(320, 180)`) and scale
     /// it onto the window, for crisp pixel art. `None` (default) draws straight into the
     /// window. With a canvas, `ctx.gfx.size()`, the cameras and everything the painter draws
@@ -174,6 +180,8 @@ impl AppConfig {
             continue_without_requirements: self.continue_without_requirements,
             experimental_features: self.experimental_features,
             device_hook: self.device_hook.clone(),
+            instance_factory: self.instance_factory.clone(),
+            device_factory: self.device_factory.clone(),
             virtual_resolution: self.virtual_resolution,
             scale_mode: self.scale_mode,
             scale_filter: self.scale_filter,
@@ -210,6 +218,8 @@ impl Default for AppConfig {
             continue_without_requirements: false,
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             device_hook: None,
+            instance_factory: None,
+            device_factory: None,
             virtual_resolution: None,
             scale_mode: game_toolkit_gfx::ScaleMode::Integer,
             scale_filter: game_toolkit_gfx::ScaleFilter::Nearest,
