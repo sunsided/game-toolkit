@@ -524,7 +524,15 @@ in place of `in.normal`: it reads the map given to that texture with
 `ctx.gfx.set_normal_map(texture, Some(normal_map))` (flat without one; green up, as glTF; the mesh
 needs UVs, no tangents). Load the map with `ctx.load_texture_linear(..)`: its pixels are values,
 not colours. `.with_surface_map()` adds `mesh_surface(in)` (occlusion, roughness, metallic from
-`set_surface_map`, white without one) as well;
+`set_surface_map`, white without one) as well. For textures that belong to the material rather
+than the draw (a ground's layers of soil, sand and moss), `.with_material_textures(2)` adds
+`material_texture_0`, `material_texture_1` (`texture_2d_array<f32>`) and `material_sampler`
+(repeating, trilinear): make each array once with
+`ctx.gfx.create_texture_array([w, h], &[&rgba_a, &rgba_b], None)?` (`_linear` for normal or
+height maps; mipmaps made, any layer count works on WebGL2), bind them with
+`ctx.gfx.set_material_textures(material, &[colours, normals])`, and sample a layer with
+`textureSample(material_texture_0, material_sampler, uv, layer)`. It takes group 3, so not with a
+normal or surface map, and the draw's own texture still comes from `p.mesh_textured`;
 a material whose `vs_main` is `return mesh_billboard(in);` turns its meshes to face the camera
 (`p.billboard(..)` is that with a quad, unlit and blended; no particle emitter comes with it);
 `ctx.gfx.remove_texture(id)` frees one. Textures sample the nearest texel (pixel art) until
