@@ -254,6 +254,8 @@ pub fn run<G: Game>(mut config: AppConfig) -> Result<()> {
         offscreen: context::offscreen_requested(),
         last_frame: web_time::Instant::now(),
         paused_logged: false,
+        #[cfg(not(target_arch = "wasm32"))]
+        in_flight: None,
         #[cfg(target_arch = "wasm32")]
         proxy: event_loop.create_proxy(),
         #[cfg(target_arch = "wasm32")]
@@ -283,6 +285,9 @@ struct AppRunner<G: Game> {
     last_frame: web_time::Instant,
     /// The pause for want of frame callbacks was logged, and its end is to be.
     paused_logged: bool,
+    /// Offscreen, the submission of the last frame, which the next one waits for.
+    #[cfg(not(target_arch = "wasm32"))]
+    in_flight: Option<wgpu::SubmissionIndex>,
     #[cfg(target_arch = "wasm32")]
     proxy: winit::event_loop::EventLoopProxy<InitDone>,
     /// Set while the web init task is in flight, so another `resumed` doesn't start a second.
@@ -401,6 +406,9 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
                     // Don't replay time accumulated while the window was in the background.
                     self.accumulator = Duration::ZERO;
                     state.ctx.time.skip_next_delta();
+                    // The frame asked for before a pause comes once the window is shown; ask
+                    // again in case a windowing system dropped it.
+                    state.ctx.window.request_redraw();
                 }
                 state
                     .ctx
@@ -410,6 +418,7 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
                     .game
                     .event(&mut state.ctx, &GameEvent::FocusChanged(focused));
             }
+            WindowEvent::Occluded(false) => state.ctx.window.request_redraw(),
             WindowEvent::RedrawRequested => {
                 self.frame(event_loop);
             }
@@ -587,6 +596,9 @@ impl<G: Game> AppRunner<G> {
         self.last_frame = web_time::Instant::now();
         if std::mem::take(&mut self.paused_logged) {
             log::info!("the window is shown again, the game goes on");
+            // Don't replay the pause, as after a minimize.
+            self.accumulator = Duration::ZERO;
+            state.ctx.time.skip_next_delta();
         }
         // Ask for the next frame now: it comes when the windowing system wants one. Not while
         // minimized, where the restoring resize asks.
@@ -671,16 +683,22 @@ impl<G: Game> AppRunner<G> {
             Ok(mut frame) => {
                 state.game.render(&mut state.ctx, &mut frame);
                 state.ctx.gfx.present(frame);
-                // Offscreen nothing else holds the loop back: don't let frames pile up.
+                // Offscreen nothing else holds the loop back: don't let frames pile up. Wait
+                // for the frame before this one, so the CPU records the next while the GPU
+                // draws this one.
                 #[cfg(not(target_arch = "wasm32"))]
-                if self.offscreen
-                    && let Err(e) = state
-                        .ctx
-                        .gfx
-                        .device()
-                        .poll(wgpu::PollType::wait_indefinitely())
-                {
-                    log::warn!("waiting for the GPU failed: {e:?}");
+                if self.offscreen {
+                    let gfx = &state.ctx.gfx;
+                    let this_frame = gfx.queue().submit([]);
+                    if let Some(before) = self.in_flight.replace(this_frame) {
+                        let wait = wgpu::PollType::Wait {
+                            submission_index: Some(before),
+                            timeout: None,
+                        };
+                        if let Err(e) = gfx.device().poll(wait) {
+                            log::warn!("waiting for the GPU failed: {e:?}");
+                        }
+                    }
                 }
             }
             Err(e) => {
