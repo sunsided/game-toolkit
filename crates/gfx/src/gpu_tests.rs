@@ -4688,7 +4688,8 @@ fn motion_vectors_follow_instances_and_the_camera_but_not_the_jitter() {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         }));
-        gfx.add_post_effect(crate::PostStage::Scene, MotionProbe { copy: copy.clone() });
+        let probe =
+            gfx.add_post_effect(crate::PostStage::Scene, MotionProbe { copy: copy.clone() });
         let quad = lit_quad(&mut gfx);
         // The motion at the middle and in a corner, where the quad is not, after a frame with
         // the quad's instance.
@@ -4751,5 +4752,18 @@ fn motion_vectors_follow_instances_and_the_camera_but_not_the_jitter() {
             corner[0] > 1.0,
             "{msaa_samples}x: the sky turns: {corner:?}"
         );
+
+        // Without an effect that asks, nothing is drawn; asked again, the motion starts over
+        // from that frame's camera instead of the one before the pause.
+        gfx.set_post_effect_enabled(probe, false);
+        gfx.camera3d.eye = [-3.0, 1.0, 5.0];
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        frame
+            .painter(&mut gfx)
+            .mesh_ex(quad, moved, crate::MaterialId::DEFAULT);
+        gfx.present(frame);
+        gfx.set_post_effect_enabled(probe, true);
+        let got = motion(&mut gfx, still);
+        assert!(still_at(&got), "{msaa_samples}x: starts over: {got:?}");
     }
 }

@@ -399,6 +399,7 @@ impl Motion {
         depth: Option<&wgpu::TextureView>,
         timer: &PassTimer,
     ) -> Option<&wgpu::TextureView> {
+        let (_, vectors, _) = self.targets.as_ref()?;
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("motion.depth"),
             layout: &self.depth_layout,
@@ -412,6 +413,6 @@ impl Motion {
         pass.set_bind_group(1, &group, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
-        self.targets.as_ref().map(|(_, vectors, _)| vectors)
+        Some(vectors)
     }
 }
