@@ -6,7 +6,8 @@
 //! wind and its fragment stage cuts them out of their cards with alpha-to-coverage. The
 //! lamps' glass is a transparent, unlit material, bright enough to bloom.
 //!
-//! Keys: E / Q raise and lower the exposure, B toggles bloom, F toggles the fog, Esc quits.
+//! Keys: E / Q raise and lower the exposure, B toggles bloom, F toggles the fog, T switches the
+//! tonemap between ACES and AgX, Esc quits.
 
 use game_toolkit::prelude::*;
 
@@ -161,6 +162,12 @@ impl Game for LitScene {
                 0.18
             };
         }
+        if input.key_pressed(Key::KeyT) {
+            tonemap.curve = match tonemap.curve {
+                TonemapCurve::Aces => TonemapCurve::Agx,
+                TonemapCurve::Agx => TonemapCurve::Aces,
+            };
+        }
         if input.key_pressed(Key::KeyF) {
             self.fog = !self.fog;
         }
@@ -172,6 +179,7 @@ impl Game for LitScene {
         let t = ctx.time.elapsed.as_secs_f32();
         let hdr = ctx.gfx.hdr_active();
         let exposure = ctx.gfx.tonemap.exposure;
+        let curve = ctx.gfx.tonemap.curve;
         let lamps: Vec<_> = ctx
             .gfx
             .lights
@@ -219,7 +227,7 @@ impl Game for LitScene {
         p.text(
             [16.0, 16.0],
             &format!(
-                "20_lit_scene ({status}, exposure {exposure:.2}): E/Q exposure, B bloom, F fog"
+                "20_lit_scene ({status}, {curve:?}, exposure {exposure:.2}): E/Q exposure, B bloom, F fog, T tonemap"
             ),
             20.0,
             [0.9, 0.9, 0.95, 1.0],

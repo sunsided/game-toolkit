@@ -1371,6 +1371,64 @@ fn tonemap_maps_scene_values_through_aces() {
     }
 }
 
+/// The sRGB bytes of linear `rgb` after AgX, as `hdr.wgsl` computes it.
+fn agx_srgb(rgb: [f32; 3]) -> [u8; 3] {
+    let mul = |m: [[f32; 3]; 3], v: [f32; 3]| {
+        std::array::from_fn::<f32, 3, _>(|r| (0..3).map(|c| m[c][r] * v[c]).sum())
+    };
+    let inset = [
+        [0.842_479_06, 0.042_328_24, 0.042_375_65],
+        [0.078_433_6, 0.878_468_6, 0.078_433_6],
+        [0.079_223_745, 0.079_166_13, 0.879_143],
+    ];
+    let outset = [
+        [1.196_879, -0.052_896_85, -0.052_971_64],
+        [-0.098_020_88, 1.151_903_1, -0.098_043_45],
+        [-0.099_029_74, -0.098_961_18, 1.151_073_7],
+    ];
+    let (min_ev, max_ev) = (-12.473_93_f32, 4.026_069_f32);
+    let curve = |x: f32| {
+        let (x2, x4) = (x * x, x * x * x * x);
+        15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x
+            - 0.00232
+    };
+    let ev = mul(inset, rgb)
+        .map(|v| ((v.max(1e-10).log2().clamp(min_ev, max_ev)) - min_ev) / (max_ev - min_ev));
+    mul(outset, ev.map(curve)).map(|d| {
+        let t = d.clamp(0.0, 1.0).powf(2.2);
+        let s = if t <= 0.003_130_8 {
+            t * 12.92
+        } else {
+            1.055 * t.powf(1.0 / 2.4) - 0.055
+        };
+        (s * 255.0).round() as u8
+    })
+}
+
+/// With `TonemapCurve::Agx` the tonemap follows AgX; unlike ACES it keeps highlights from
+/// clipping: a scene value of 16 still has room below white.
+#[test]
+fn tonemap_maps_scene_values_through_agx() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    for value in [0.05, 0.18, 1.0, 16.0] {
+        let settings = crate::Tonemap {
+            curve: crate::TonemapCurve::Agx,
+            ..no_bloom()
+        };
+        let px = hdr_resolve(&device, &queue, [8, 8], |_, _| value, &settings);
+        let want = agx_srgb([value; 3]);
+        assert!(
+            (0..3).all(|i| px[i].abs_diff(want[i]) <= 2) && px[3] == 255,
+            "{value}: {:?}, want {want:?}",
+            &px[..4]
+        );
+    }
+    assert!(agx_srgb([16.0; 3])[0] < 255, "AgX does not clip at 16");
+    assert_eq!(aces_srgb(16.0), 255, "ACES does");
+}
+
 /// Bloom spreads a bright spot into its dark surroundings, and only when it is on.
 #[test]
 fn bloom_spreads_bright_spots_only_when_on() {

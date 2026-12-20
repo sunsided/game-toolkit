@@ -513,10 +513,12 @@ replaces them, `remove_instance_set(set)` frees them. Things that move every fra
 `p.mesh`.
 
 HDR: `AppConfig::hdr: true` draws meshes into a floating-point target, so lights may be
-brighter than white (`intensity` above 1), then blooms the bright parts and tonemaps it (ACES)
-before the 2D layers draw on top. The clear colour goes through the tonemap too, so fog of the
+brighter than white (`intensity` above 1), then blooms the bright parts and tonemaps it
+before the 2D layers draw on top: ACES by default, or AgX with
+`ctx.gfx.tonemap.curve = TonemapCurve::Agx` (softer, and very bright colours fade to white
+instead of clipping to their hue). The clear colour goes through the tonemap too, so fog of the
 same colour meets it seamlessly. Tune `ctx.gfx.tonemap` (`Tonemap { exposure,
-bloom_threshold, bloom_knee, bloom_strength }`; strength `0.0` turns bloom off) any frame.
+bloom_threshold, bloom_knee, bloom_strength, curve }`; strength `0.0` turns bloom off) any frame.
 `ctx.gfx.hdr_active()` is `false` where the device can't (it warns) and indexed colour skips
 it. The scene stays HDR until the first 2D content of the frame: `frame.custom` passes before
 that draw into it (build their pipelines for `ctx.gfx.scene_format()`, or read

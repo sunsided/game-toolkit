@@ -1,6 +1,6 @@
 //! The HDR scene target of the 3D path (`GraphicsConfig::hdr`): meshes and scene passes draw
-//! into a floating-point target, whose bright parts bloom before an ACES tonemap writes the
-//! picture into the painter's target, under the 2D layers.
+//! into a floating-point target, whose bright parts bloom before a tonemap (ACES or AgX) writes
+//! the picture into the painter's target, under the 2D layers.
 
 use bytemuck::{Pod, Zeroable};
 
@@ -25,6 +25,20 @@ pub struct Tonemap {
     pub bloom_knee: f32,
     /// How much of the blurred bright parts is added back; `0` turns bloom off.
     pub bloom_strength: f32,
+    /// The curve that maps the scene's light onto the screen.
+    pub curve: TonemapCurve,
+}
+
+/// How [`Tonemap`] rolls off highlights.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TonemapCurve {
+    /// Narkowicz's fit of the ACES filmic curve: punchy contrast, but bright saturated
+    /// colours clip to their pure hue (a hot red lamp stays flat red).
+    #[default]
+    Aces,
+    /// Troy Sobotka's AgX (Benjamin Wrensch's polynomial fit): softer contrast, and very
+    /// bright colours desaturate towards white like film, so highlights keep their shape.
+    Agx,
 }
 
 impl Default for Tonemap {
@@ -34,6 +48,7 @@ impl Default for Tonemap {
             bloom_threshold: 1.1,
             bloom_knee: 0.5,
             bloom_strength: 0.18,
+            curve: TonemapCurve::Aces,
         }
     }
 }
@@ -46,6 +61,9 @@ struct Params {
     threshold: f32,
     knee: f32,
     strength: f32,
+    /// 0 ACES, 1 AgX.
+    curve: u32,
+    _pad: [u32; 3],
 }
 
 /// Why the adapter can't run the HDR target with `sample_count` samples, if it can't.
@@ -372,6 +390,11 @@ impl Hdr {
             threshold: settings.bloom_threshold,
             knee: settings.bloom_knee.max(1e-4),
             strength: settings.bloom_strength.max(0.0),
+            curve: match settings.curve {
+                TonemapCurve::Aces => 0,
+                TonemapCurve::Agx => 1,
+            },
+            _pad: [0; 3],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
 
