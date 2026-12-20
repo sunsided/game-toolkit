@@ -1,8 +1,9 @@
 //! Physically based materials (`MaterialDesc::pbr`) in an HDR scene with the AgX tonemap.
 //! Runs natively and in the browser (`task web WEB_DIR=examples/23_pbr`).
 //!
-//! A grid of spheres sweeps the metallic factor (rows: paint at the front, metal at the back)
-//! against the roughness (columns: mirror-smooth on the left, chalky on the right). The floor
+//! A grid of spheres sweeps the metallic factor (rows along -z: red paint, then metals from
+//! slightly to fully metallic) against the roughness (columns along +x: mirror-smooth, then
+//! rougher up to chalky). The floor
 //! takes its look from textures: a base colour, and a surface map (`Graphics::set_surface_map`)
 //! whose tiles alternate between polished copper and rough stone, with dark grout in its
 //! occlusion channel. A warm and a cool lamp circle the spheres; the ambient light stands in
@@ -181,7 +182,7 @@ impl Game for Pbr {
         p.text(
             [16.0, 16.0],
             &format!(
-                "23_pbr ({status}, {curve:?}): rows metallic 0 to 1 (front to back), columns roughness 0 to 1. Space orbit, T tonemap"
+                "23_pbr ({status}, {curve:?}): metallic 0 to 1 along -z, roughness 0 to 1 along +x. Space orbit, T tonemap"
             ),
             18.0,
             [0.9, 0.9, 0.95, 1.0],
