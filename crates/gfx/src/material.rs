@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use crate::casters::{self, ShadowArea};
 use crate::frustum::Frustum;
-use crate::mesh::{Bounds, MeshId, MeshInstance, MeshRegistry, MeshVertex};
+use crate::mesh::{Bounds, DrawnInstance, MeshId, MeshInstance, MeshRegistry, MeshVertex};
 use crate::target::Targets;
 use crate::texture::{TextureId, TextureRegistry};
 use crate::timing::PassTimer;
@@ -365,7 +365,7 @@ impl Material {
             module: &shader,
             entry_point: Some("vs_main"),
             compilation_options: Default::default(),
-            buffers: &[Some(MeshVertex::LAYOUT), Some(MeshInstance::LAYOUT)],
+            buffers: &[Some(MeshVertex::LAYOUT), Some(DrawnInstance::LAYOUT)],
         };
         let (blend, depth_write, a2c) = match desc.blend {
             MaterialBlend::Opaque => (Some(wgpu::BlendState::ALPHA_BLENDING), true, false),
@@ -697,6 +697,8 @@ struct SetRun {
 /// Instances in a buffer of their own, which stays as it is from frame to frame.
 struct InstanceSet {
     buffer: wgpu::Buffer,
+    /// The `previous` of each instance, for the motion vectors.
+    previous: wgpu::Buffer,
     /// How many instances `buffer` has room for.
     capacity: usize,
     count: u32,
@@ -719,15 +721,53 @@ pub(crate) struct SetDesc {
     pub texture: Option<TextureId>,
 }
 
+/// The instances of a flush as the instance buffer gets them: each queued one, then again for
+/// every view that draws only some of a run's. While the motion vectors are drawn, `previous`
+/// keeps where each was the frame before, at the same index; else it stays empty.
+#[derive(Default)]
+struct Flat {
+    drawn: Vec<DrawnInstance>,
+    previous: Vec<Mat4>,
+    tracks_motion: bool,
+}
+
+impl Flat {
+    fn clear(&mut self, tracks_motion: bool) {
+        self.drawn.clear();
+        self.previous.clear();
+        self.tracks_motion = tracks_motion;
+    }
+
+    fn len(&self) -> usize {
+        self.drawn.len()
+    }
+
+    fn model(&self, i: usize) -> &Mat4 {
+        &self.drawn[i].model
+    }
+
+    fn push(&mut self, instance: &MeshInstance) {
+        self.drawn.push(instance.drawn());
+        if self.tracks_motion {
+            self.previous.push(instance.previous);
+        }
+    }
+
+    /// Append the instances at `range` once more.
+    fn copy(&mut self, range: Range<usize>) {
+        self.drawn.extend_from_within(range.clone());
+        if self.tracks_motion {
+            self.previous.extend_from_within(range);
+        }
+    }
+}
+
 /// Append the instances of `draws` to `flat`, and return the runs they form there.
-fn collect_runs<'a>(
-    draws: impl Iterator<Item = &'a Draw>,
-    flat: &mut Vec<MeshInstance>,
-) -> Vec<Run> {
+fn collect_runs<'a>(draws: impl Iterator<Item = &'a Draw>, flat: &mut Flat) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     for draw in draws {
         let at = flat.len() as u32;
-        flat.push(draw.instance);
+        flat.push(&draw.instance);
         match runs.last_mut() {
             Some(run) if run.key == draw.key() => run.instances.end = at + 1,
             _ => runs.push(Run {
@@ -743,7 +783,7 @@ fn collect_runs<'a>(
 
 /// Append the instances of `runs` that have `bit` set in `areas`, one entry for each of them, to
 /// `flat` once more, and return the runs they form there.
-fn runs_of_area(runs: &[Run], areas: &[u8], bit: u8, flat: &mut Vec<MeshInstance>) -> Vec<Run> {
+fn runs_of_area(runs: &[Run], areas: &[u8], bit: u8, flat: &mut Flat) -> Vec<Run> {
     let mut picked = Vec::new();
     for run in runs {
         if let Some(set) = run.set {
@@ -755,7 +795,7 @@ fn runs_of_area(runs: &[Run], areas: &[u8], bit: u8, flat: &mut Vec<MeshInstance
         let start = flat.len() as u32;
         for i in run.instances.clone().map(|i| i as usize) {
             if areas[i] & bit != 0 {
-                flat.push(flat[i]);
+                flat.copy(i..i + 1);
             }
         }
         let instances = start..flat.len() as u32;
@@ -778,7 +818,7 @@ fn runs_in_view(
     runs: &[Run],
     reach: impl Fn(MaterialId, MeshId) -> Option<(Bounds, f32)>,
     (view, sees_set): (&Frustum, impl Fn(&SetRun) -> bool),
-    flat: &mut Vec<MeshInstance>,
+    flat: &mut Flat,
 ) -> Vec<Run> {
     let mut picked = Vec::with_capacity(runs.len());
     for run in runs {
@@ -794,17 +834,17 @@ fn runs_in_view(
             continue;
         };
         let range = run.instances.start as usize..run.instances.end as usize;
-        let sees = |instance: &MeshInstance| view.sees(&instance.model, &bounds, reach);
+        let sees = |model: &Mat4| view.sees(model, &bounds, reach);
         // Most runs are in view as a whole, or not at all: copy nothing until one differs.
-        let hidden = flat[range.clone()].iter().position(|i| !sees(i));
+        let hidden = range.clone().position(|i| !sees(flat.model(i)));
         let instances = match hidden {
             None => run.instances.clone(),
             Some(first) => {
                 let start = flat.len();
-                flat.extend_from_within(range.start..range.start + first);
+                flat.copy(range.start..range.start + first);
                 for i in range.start + first + 1..range.end {
-                    if sees(&flat[i]) {
-                        flat.push(flat[i]);
+                    if sees(flat.model(i)) {
+                        flat.copy(i..i + 1);
                     }
                 }
                 start as u32..flat.len() as u32
@@ -820,11 +860,11 @@ fn runs_in_view(
     picked
 }
 
-/// A buffer with room for `capacity` instances of an instance set.
-fn set_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
+/// A vertex buffer with room for `capacity` of `T`.
+fn instance_buffer<T>(device: &wgpu::Device, label: &str, capacity: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("mesh.instance_set"),
-        size: (capacity * size_of::<MeshInstance>()) as u64,
+        label: Some(label),
+        size: (capacity.max(1) * size_of::<T>()) as u64,
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
@@ -844,14 +884,19 @@ pub(crate) struct MeshBatcher {
     /// Whether the queue is sorted and in `instance_vb`.
     uploaded: bool,
     instance_vb: wgpu::Buffer,
+    /// The `previous` of each instance in `instance_vb`, at the same index, while the motion
+    /// vectors are drawn.
+    previous_vb: wgpu::Buffer,
     capacity: usize,
+    /// Whether this frame draws motion vectors, which read `previous_vb`.
+    tracks_motion: bool,
     /// Opaque and cut-out instances; sorted by material and mesh, then nearest first, on upload.
     solid: Vec<Draw>,
     /// Transparent instances; sorted back to front on upload. In `instance_vb` after `solid`.
     transparent: Vec<Draw>,
     /// Scratch for the flattened `solid` then `transparent` instances on upload, then those of
     /// each shadow area, kept to reuse its allocation across frames.
-    flat: Vec<MeshInstance>,
+    flat: Flat,
     /// `solid` then `transparent` in `instance_vb`.
     runs: Vec<Run>,
     /// What each shadow area of the directional light draws of them, in `instance_vb` as well.
@@ -875,22 +920,20 @@ pub(crate) struct MeshBatcher {
 impl MeshBatcher {
     pub fn new(device: &wgpu::Device, setup: &PipelineSetup<'_>) -> Self {
         let capacity = 256usize;
-        let instance_vb = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("mesh.instances"),
-            size: (capacity * size_of::<MeshInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let instance_vb = instance_buffer::<DrawnInstance>(device, "mesh.instances", capacity);
+        let previous_vb = instance_buffer::<Mat4>(device, "mesh.previous", capacity);
         let builtin = MaterialDesc::new("mesh.material", include_str!("mesh.wgsl"));
         Self {
             materials: vec![Material::new(device, setup, &builtin)],
             known: HashMap::new(),
             uploaded: false,
             instance_vb,
+            previous_vb,
             capacity,
+            tracks_motion: false,
             solid: Vec::new(),
             transparent: Vec::new(),
-            flat: Vec::new(),
+            flat: Flat::default(),
             runs: Vec::new(),
             area_runs: Vec::new(),
             view_runs: Vec::new(),
@@ -982,7 +1025,8 @@ impl MeshBatcher {
         self.next_set += 1;
         let capacity = instances.len().max(1);
         let set = InstanceSet {
-            buffer: set_buffer(device, capacity),
+            buffer: instance_buffer::<DrawnInstance>(device, "mesh.instance_set", capacity),
+            previous: instance_buffer::<Mat4>(device, "mesh.instance_set.previous", capacity),
             capacity,
             count: 0,
             material,
@@ -1010,9 +1054,15 @@ impl MeshBatcher {
         };
         if instances.len() > set.capacity {
             set.capacity = instances.len();
-            set.buffer = set_buffer(device, set.capacity);
+            set.buffer =
+                instance_buffer::<DrawnInstance>(device, "mesh.instance_set", set.capacity);
+            set.previous =
+                instance_buffer::<Mat4>(device, "mesh.instance_set.previous", set.capacity);
         }
-        queue.write_buffer(&set.buffer, 0, bytemuck::cast_slice(instances));
+        let drawn: Vec<_> = instances.iter().map(MeshInstance::drawn).collect();
+        queue.write_buffer(&set.buffer, 0, bytemuck::cast_slice(&drawn));
+        let previous: Vec<_> = instances.iter().map(|i| i.previous).collect();
+        queue.write_buffer(&set.previous, 0, bytemuck::cast_slice(&previous));
         set.count = instances.len() as u32;
         if device
             .features()
@@ -1112,15 +1162,15 @@ impl MeshBatcher {
         // and the target, what is hidden behind it. Without one the order decides what shows,
         // so it stays as it is.
         let depth_tested = self.depth_tested;
-        let nearness = |mesh: MeshId, instance: &MeshInstance| {
+        let nearness = |mesh: MeshId, model: &Mat4| {
             let bounds = meshes.map.get(&mesh).filter(|_| depth_tested);
-            bounds.map_or(0, |m| {
-                m.bounds.distance_squared(&instance.model, eye).to_bits()
-            })
+            bounds.map_or(0, |m| m.bounds.distance_squared(model, eye).to_bits())
         };
         let materials = &self.materials;
         let sorted = |id: MaterialId| depth_tested && materials[id.0 as usize].sort_instances;
-        order_solid(&mut self.solid, sorted, |d| nearness(d.mesh, &d.instance));
+        order_solid(&mut self.solid, sorted, |d| {
+            nearness(d.mesh, &d.instance.model)
+        });
         // Farthest first, by the middle of the instance's mesh: the origin says little about a
         // mesh modelled away from it, as the panes of one house or patches of water are.
         let distance = |d: &Draw| {
@@ -1134,13 +1184,13 @@ impl MeshBatcher {
         // A squared distance is not negative, so its bits order as it does.
         self.transparent
             .sort_by_cached_key(|d| std::cmp::Reverse(distance(d).to_bits()));
-        self.flat.clear();
+        self.flat.clear(self.tracks_motion);
         let view = Frustum::new(view_proj);
         let flat = &mut self.flat;
         let batched = collect_runs(self.solid.iter(), flat)
             .into_iter()
             .map(|run| {
-                let near = nearness(run.key.2, &flat[run.instances.start as usize]);
+                let near = nearness(run.key.2, flat.model(run.instances.start as usize));
                 (run, near)
             });
         let mut solid: Vec<_> = batched.collect();
@@ -1203,14 +1253,18 @@ impl MeshBatcher {
         );
         if self.flat.len() > self.capacity {
             self.capacity = self.flat.len().next_power_of_two();
-            self.instance_vb = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("mesh.instances"),
-                size: (self.capacity * size_of::<MeshInstance>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            self.instance_vb =
+                instance_buffer::<DrawnInstance>(device, "mesh.instances", self.capacity);
+            self.previous_vb = instance_buffer::<Mat4>(device, "mesh.previous", self.capacity);
         }
-        queue.write_buffer(&self.instance_vb, 0, bytemuck::cast_slice(&self.flat));
+        queue.write_buffer(&self.instance_vb, 0, bytemuck::cast_slice(&self.flat.drawn));
+        if self.flat.tracks_motion {
+            queue.write_buffer(
+                &self.previous_vb,
+                0,
+                bytemuck::cast_slice(&self.flat.previous),
+            );
+        }
     }
 
     /// Which of `areas` have to draw each of the queued instances, see
@@ -1226,10 +1280,14 @@ impl MeshBatcher {
             let (material, _, id) = run.key;
             let material = &self.materials[material.0 as usize];
             let mesh = meshes.map.get(&id).filter(|_| material.shadow.is_some());
-            for i in run.instances.start as usize..run.instances.end as usize {
-                needed[i] = match (mesh, material.vertex_reach) {
+            let range = run.instances.start as usize..run.instances.end as usize;
+            for (need, drawn) in needed[range.clone()]
+                .iter_mut()
+                .zip(&self.flat.drawn[range])
+            {
+                *need = match (mesh, material.vertex_reach) {
                     (Some(mesh), Some(reach)) => {
-                        casters::areas_to_draw(areas, &self.flat[i].model, &mesh.bounds, reach)
+                        casters::areas_to_draw(areas, &drawn.model, &mesh.bounds, reach)
                     }
                     (Some(_), None) => u8::MAX,
                     (None, _) => 0,
@@ -1248,7 +1306,11 @@ impl MeshBatcher {
         runs: &[Run],
         stage: Stage<'_>,
     ) {
+        let is_motion = matches!(stage, Stage::Motion(_));
         pass.set_vertex_buffer(1, self.instance_vb.slice(..));
+        if is_motion {
+            pass.set_vertex_buffer(2, self.previous_vb.slice(..));
+        }
         // The set whose buffer holds the instances; `None` for the batcher's own.
         let mut bound_set = None;
         let mut bound = None;
@@ -1304,14 +1366,17 @@ impl MeshBatcher {
             };
             let set = run.set.map(|set| set.id);
             if set != bound_set {
-                let instances = match set {
+                let (instances, previous) = match set {
                     Some(id) => match self.sets.get(&id.0) {
-                        Some(set) => &set.buffer,
+                        Some(set) => (&set.buffer, &set.previous),
                         None => continue,
                     },
-                    None => &self.instance_vb,
+                    None => (&self.instance_vb, &self.previous_vb),
                 };
                 pass.set_vertex_buffer(1, instances.slice(..));
+                if is_motion {
+                    pass.set_vertex_buffer(2, previous.slice(..));
+                }
                 bound_set = set;
             }
             pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
@@ -1482,6 +1547,15 @@ impl MeshBatcher {
         before - self.solid.len() - self.transparent.len() - self.set_draws.len()
     }
 
+    /// Whether the frames from now on draw motion vectors, so the instances' `previous` has
+    /// to reach the GPU. Takes effect with the next upload.
+    pub fn set_tracks_motion(&mut self, on: bool) {
+        if self.tracks_motion != on {
+            self.tracks_motion = on;
+            self.uploaded = false;
+        }
+    }
+
     pub fn clear(&mut self) {
         self.solid.clear();
         self.transparent.clear();
@@ -1519,7 +1593,8 @@ mod tests {
             material: MaterialId(material),
             mesh: MeshId(mesh),
             texture: None,
-            instance: MeshInstance::new(model, [1.0; 4]),
+            instance: MeshInstance::new(model, [1.0; 4])
+                .with_previous(crate::transform::translation([0.0, 0.0, z + 1.0])),
         }
     }
 
@@ -1572,7 +1647,8 @@ mod tests {
             draw(2, 7, behind),
             draw(0, 9, behind),
         ];
-        let mut flat = Vec::new();
+        let mut flat = Flat::default();
+        flat.clear(true);
         let runs = collect_runs(draws.iter(), &mut flat);
         let seen = runs_in_view(&runs, reach, (&view, |_: &SetRun| true), &mut flat);
 
@@ -1584,6 +1660,11 @@ mod tests {
         // Unknown reach or mesh: the run as it is.
         assert_eq!(ranges, [(0, 0..2), (1, 8..10), (2, 6..7), (0, 7..8)]);
         assert_eq!(flat.len(), 10);
-        assert!(flat[8..].iter().all(|i| i.model[3][2] == ahead));
+        assert!(flat.drawn[8..].iter().all(|i| i.model[3][2] == ahead));
+        // Each copy keeps where its instance was the frame before.
+        assert_eq!(flat.previous.len(), flat.len());
+        for (drawn, previous) in flat.drawn.iter().zip(&flat.previous) {
+            assert_eq!(previous[3][2], drawn.model[3][2] + 1.0);
+        }
     }
 }

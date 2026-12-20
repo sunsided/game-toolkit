@@ -29,6 +29,11 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- Drawing meshes took 25 to 45 % more CPU time per frame since 0.20.0, and more with many
+  shadow views: the batcher copies each instance once for every view that draws it (each shadow
+  area and cube face, the camera's), and 0.20.0 had made each instance 64 bytes larger with
+  `MeshInstance::previous`. Those copies leave it out now; it reaches the GPU in a buffer of its
+  own, and only while a scene effect reads motion vectors.
 - A window the compositor doesn't show (on Wayland: another workspace, or covered) no longer
   keeps a CPU core busy: the loop spun asking for frames that never came. Each frame now asks
   for the next one, and the loop sleeps until it comes; after a second without one it logs that

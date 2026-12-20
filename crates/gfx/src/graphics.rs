@@ -2501,7 +2501,9 @@ impl Graphics {
     /// Start the frame's motion vectors while a scene effect reads them; else pause them.
     fn prepare_motion(&mut self) {
         let size = self.hdr.as_ref().map(Hdr::size);
-        match size.filter(|_| self.post.wants_motion(PostStage::Scene)) {
+        let size = size.filter(|_| self.post.wants_motion(PostStage::Scene));
+        self.mesh_batcher.set_tracks_motion(size.is_some());
+        match size {
             Some(size) => {
                 let (device, reversed_z) = (&self.device, self.reversed_z);
                 let motion = self
