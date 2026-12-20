@@ -502,35 +502,47 @@ mod tests {
         std::array::from_fn(|row| (0..4).map(|k| m[k][row] * p[k]).sum())
     }
 
-    /// Where `p` lands on a screen 1920 pixels wide, in pixels from its middle.
+    /// Where `clip` lands on a screen 1920 pixels wide, in pixels from its middle.
     fn pixels(clip: [f32; 4]) -> [f32; 2] {
         [clip[0] / clip[3] * 960.0, clip[1] / clip[3] * 960.0]
     }
 
     /// Twenty kilometres from the origin, a place of the scene's depth still lands on the
-    /// right pixel of the frame before: clip to clip space in one matrix composed in `f64`,
-    /// where a round trip through world space in `f32` misses by a good part of a pixel.
+    /// right pixel of this frame and the one before: clip to clip space in one matrix composed
+    /// in `f64`, where a round trip through world space in `f32` misses by a good part of a
+    /// pixel. `drawn` has a lens shift that `now` and `then` leave out, as jitter.
     #[test]
     fn far_from_the_origin_the_camera_motion_stays_on_the_pixel() {
-        let camera = |x: f32| {
+        let camera = |x: f32, shift| {
             let camera = crate::Camera3D {
                 eye: [x, 1.7, 0.0],
                 target: [x + 3.0, 1.0, -2.0],
+                shift,
                 ..crate::Camera3D::new(16.0 / 9.0)
             };
             crate::post::SceneCamera::new(&camera, true, None).view_proj
         };
-        let (drawn, then) = (camera(20_000.0), camera(20_000.1));
+        let drawn = camera(20_000.0, [0.0004, -0.0003]);
+        let (now, then) = (camera(20_000.0, [0.0; 2]), camera(20_000.1, [0.0; 2]));
         // A place 2.5 m ahead on the ground, as the scene's depth holds it.
         let clip = apply(&drawn, [20_002.0, 0.0, -1.5, 1.0]);
         let clip = clip.map(|v| v / clip[3]);
-        let exact = pixels(apply(&then, [20_002.0, 0.0, -1.5, 1.0]));
-
-        let composed = pixels(apply(&mul_f64(&then, &inverse_f64(&drawn).unwrap()), clip));
-        let naive = pixels(apply(&then, apply(&inverse(&drawn).unwrap(), clip)));
-        let off = |p: [f32; 2]| (p[0] - exact[0]).hypot(p[1] - exact[1]);
-        assert!(off(composed) < 0.01, "{composed:?} vs {exact:?}");
-        // What the uniform guards against: here almost half a pixel, more farther out.
-        assert!(off(naive) > 0.1, "{naive:?} vs {exact:?}");
+        let back = inverse_f64(&drawn).unwrap();
+        for (label, to) in [("now", now), ("then", then)] {
+            // The clip position of `to` the depth stands for, all in `f64`.
+            let world: [f64; 4] =
+                std::array::from_fn(|row| (0..4).map(|k| back[k][row] * f64::from(clip[k])).sum());
+            let exact: [f64; 4] =
+                std::array::from_fn(|row| (0..4).map(|k| f64::from(to[k][row]) * world[k]).sum());
+            #[allow(clippy::cast_possible_truncation)] // pixels, well within `f32`
+            let exact =
+                [exact[0] / exact[3] * 960.0, exact[1] / exact[3] * 960.0].map(|v| v as f32);
+            let composed = pixels(apply(&mul_f64(&to, &back), clip));
+            let naive = pixels(apply(&to, apply(&inverse(&drawn).unwrap(), clip)));
+            let off = |p: [f32; 2]| (p[0] - exact[0]).hypot(p[1] - exact[1]);
+            assert!(off(composed) < 0.01, "{label}: {composed:?} vs {exact:?}");
+            // What the uniform guards against: here a good part of a pixel, more farther out.
+            assert!(off(naive) > 0.1, "{label}: {naive:?} vs {exact:?}");
+        }
     }
 }
