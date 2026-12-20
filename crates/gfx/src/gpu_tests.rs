@@ -7,6 +7,11 @@
 //! `WGPU_BACKEND` (CI pins `vulkan`), so
 //! `WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` reproduces the CI
 //! adapter locally. All tests share one device (see [`device`]).
+//!
+//! WebGL2 goes through wgpu's GL backend, which differs in ways Vulkan hides (cube maps wrap as
+//! their sampler says, a cube is a square texture of six layers). Mesa's GL runs the tests on
+//! it: `WGPU_BACKEND=gl __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json`
+//! (the vendor file keeps a proprietary driver's EGL from claiming the context).
 
 use wgpu::util::DeviceExt;
 
@@ -35,6 +40,11 @@ const REQUIRED_ENV: &str = "GPU_TESTS_REQUIRED";
 /// empty, so every test that asks fails with the same message.
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     gpu().map(|gpu| (gpu.device, gpu.queue))
+}
+
+/// Whether the shared device of [`device`] is on the GL backend (WebGL2's).
+fn on_gl() -> bool {
+    gpu().is_some_and(|gpu| gpu.adapter.get_info().backend == wgpu::Backend::Gl)
 }
 
 /// The shared device of [`device`] with its adapter, as a [`Graphics`](crate::Graphics) takes
@@ -2895,6 +2905,10 @@ fn multisampled_depth_resolves_for_the_scene_effects() {
     let Some((device, queue)) = device() else {
         return;
     };
+    // `Graphics` resolves no multisampled depth on GL (`msaa_depth_bindable`).
+    if on_gl() {
+        return;
+    }
     let size = [4, 4];
     for format in [
         wgpu::TextureFormat::Depth32Float,
@@ -3036,6 +3050,8 @@ fn pass_timer_reads_back_the_passes_of_a_frame() {
     let Some((device, queue)) = device() else {
         return;
     };
+    // GL's timestamps put every pass at the start of the frame: only the durations tell.
+    let ordered = !on_gl();
     let mut timer = PassTimer::default();
     if !timer.set_enabled(&device, true) {
         // No timestamp queries on this adapter.
@@ -3083,7 +3099,10 @@ fn pass_timer_reads_back_the_passes_of_a_frame() {
     let labels: Vec<_> = timings.iter().map(|t| t.label.as_str()).collect();
     assert_eq!(labels, ["first", "second"]);
     assert_eq!(timings[0].start_ms, 0.0);
-    assert!(timings[1].start_ms >= timings[0].duration_ms, "{timings:?}");
+    assert!(
+        !ordered || timings[1].start_ms >= timings[0].duration_ms,
+        "{timings:?}"
+    );
 
     // And the frame after that is measured again.
     timer.begin_frame();
