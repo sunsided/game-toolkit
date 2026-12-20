@@ -120,8 +120,10 @@ struct Passes {
     base: wgpu::Texture,
     /// Bound as the image when a pass reads none.
     blank: wgpu::TextureView,
-    /// Linear, around the image's width, clamped at its poles.
+    /// Linear and clamped, for the cubes.
     sampler: wgpu::Sampler,
+    /// Linear, around the image's width, clamped at its poles.
+    image_sampler: wgpu::Sampler,
 }
 
 /// The environment's cubes and the images loaded for it.
@@ -422,6 +424,12 @@ impl Passes {
             },
             count: None,
         };
+        let sampler = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ibl.pass"),
             entries: &[
@@ -437,12 +445,8 @@ impl Passes {
                 },
                 texture(1, wgpu::TextureViewDimension::Cube),
                 texture(2, wgpu::TextureViewDimension::D2),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
+                sampler(3),
+                sampler(4),
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -501,7 +505,10 @@ impl Passes {
             pipelines,
             base,
             blank,
-            sampler: linear_sampler(device, "ibl.pass", wgpu::AddressMode::Repeat),
+            // Clamped: GL's cube maps wrap at the edges of a face as the sampler says, where
+            // other backends always go on into the next face.
+            sampler: linear_sampler(device, "ibl.pass", wgpu::AddressMode::ClampToEdge),
+            image_sampler: linear_sampler(device, "ibl.image", wgpu::AddressMode::Repeat),
         }
     }
 
@@ -539,6 +546,10 @@ impl Passes {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&self.image_sampler),
                 },
             ],
         });

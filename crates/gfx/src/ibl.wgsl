@@ -20,8 +20,11 @@ struct IblPass {
 @group(0) @binding(1) var ibl_cube: texture_cube<f32>;
 // An equirectangular image (`fs_equirect`).
 @group(0) @binding(2) var ibl_image: texture_2d<f32>;
-// Linear, repeating around (u), clamped at the poles (v).
+// Linear, for the cube: clamped, as GL wraps a cube's lookups at the edges of a face as its
+// sampler says.
 @group(0) @binding(3) var ibl_sampler: sampler;
+// Linear, for the image: repeating around (u), clamped at the poles (v).
+@group(0) @binding(4) var ibl_image_sampler: sampler;
 
 // Texels along an edge of the base cube's first level, for the solid angle of a texel.
 const IBL_BASE: f32 = 256.0;
@@ -52,7 +55,7 @@ fn ibl_direction(frag: vec2<f32>) -> vec3<f32> {
 fn fs_equirect(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let d = ibl_direction(frag.xy);
     let uv = vec2<f32>(0.5 + atan2(d.x, -d.z) / (2.0 * PI), acos(clamp(d.y, -1.0, 1.0)) / PI);
-    return vec4<f32>(textureSampleLevel(ibl_image, ibl_sampler, uv, 0.0).rgb, 1.0);
+    return vec4<f32>(textureSampleLevel(ibl_image, ibl_image_sampler, uv, 0.0).rgb, 1.0);
 }
 
 // The first level from the scene's sky, without the sun's disc: the directional light gives
