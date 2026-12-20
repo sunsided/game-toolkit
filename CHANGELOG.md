@@ -17,6 +17,14 @@ All notable changes to this project are documented here. The format is based on
 - Example `22_dlaa`: DLAA through `dlss_wgpu` on the HDR scene, with camera jitter and motion
   vectors from depth. Outside the workspace, as it needs the NVIDIA DLSS SDK to build
   (`task example:dlaa`).
+- `Tonemap::curve` (`TonemapCurve`): `Agx` tonemaps with AgX, which rolls highlights off softer
+  than ACES and lets very bright colours fade to white instead of clipping to their hue. `Aces`,
+  the default, keeps the picture as before. Example `20_lit_scene` switches them with T.
+
+### Changed
+
+- `Tonemap` has a new field, `curve`: write `Tonemap { exposure, ..Default::default() }` where
+  a literal named every field.
 
 ## [0.19.1] - 2026-12-19
 
