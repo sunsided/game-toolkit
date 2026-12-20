@@ -110,8 +110,9 @@ fn scene_occlusion_at(world: vec3<f32>) -> vec2<f32> {
     if any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0)) {
         return vec2<f32>(1.0);
     }
-    let size = vec2<f32>(textureDimensions(scene_occlusion));
-    let o = textureLoad(scene_occlusion, vec2<i32>(uv * size), 0);
+    let size = vec2<i32>(textureDimensions(scene_occlusion));
+    // `uv` just under 1 can round up to the size.
+    let o = textureLoad(scene_occlusion, min(vec2<i32>(uv * vec2<f32>(size)), size - 1), 0);
     // Only for the surface the pixel shows: not for one behind or before it.
     let depth = dot(world - scene.occlusion_eye.xyz, scene.occlusion_forward.xyz);
     if abs(o.z - depth) > 0.03 * depth + 0.02 {
