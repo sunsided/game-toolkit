@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- `GAME_TOOLKIT_OFFSCREEN=1` runs a game natively with its frames drawn into a texture instead of
+  onto the window, paced only by the GPU, so scripted runs that save screenshots carry on while
+  the window is hidden. `Graphics::offscreen_window` makes such a `Graphics` (headless, but
+  keeping the window for input and egui).
 - Textures of a material's own: `MaterialDesc::with_material_textures(n)` gives its shader
   `material_texture_0` to `material_texture_<n - 1>` (texture arrays) and a repeating,
   trilinear `material_sampler` at group 3, bound once for the material beside the per-draw
@@ -16,9 +20,6 @@ All notable changes to this project are documented here. The format is based on
   `Graphics::set_material_textures` binds them, `remove_texture_array` drops one. Such a
   material cannot also have a normal or surface map, and each one made is a material of its
   own. `MaterialDesc` gains the `material_textures` field.
-
-### Added
-
 - Light probes trace rays on a device with `PROBE_TRACING` (wgpu's experimental ray queries,
   asked for in your own `device_factory`): every probe each frame, shadowed by the meshes
   themselves, and with what each probe sees along its axes, which keeps light from leaking
@@ -28,6 +29,10 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- A window the compositor doesn't show (on Wayland: another workspace, or covered) no longer
+  keeps a CPU core busy: the loop spun asking for frames that never came. Each frame now asks
+  for the next one, and the loop sleeps until it comes; after a second without one it logs that
+  the game is paused.
 - On the GL backend (WebGL2 among them) an environment's diffuse light and its blurrier
   reflections took in light from the far side of the sky: the passes that filter it read the
   cube through the image's sampler, which repeats around, and GL wraps a cube's lookups at the

@@ -228,6 +228,9 @@ impl Default for AppConfig {
     }
 }
 
+/// How long without a frame before the loop says the game is paused.
+const PAUSE_NOTICE: Duration = Duration::from_secs(1);
+
 /// Sent by the web init task once the GPU is up and the assets are preloaded. Unused natively,
 /// where init completes synchronously inside `resumed`.
 type InitDone = Box<(Arc<Window>, Result<Parts>)>;
@@ -242,13 +245,17 @@ pub fn run<G: Game>(mut config: AppConfig) -> Result<()> {
     #[cfg(target_arch = "wasm32")]
     crate::web::install_hooks();
     let event_loop = EventLoop::<InitDone>::with_user_event().build()?;
-    event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
     #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut runner = AppRunner::<G> {
         config,
         state: None,
         accumulator: Duration::ZERO,
         minimized: false,
+        offscreen: context::offscreen_requested(),
+        last_frame: web_time::Instant::now(),
+        paused_logged: false,
+        #[cfg(not(target_arch = "wasm32"))]
+        in_flight: None,
         #[cfg(target_arch = "wasm32")]
         proxy: event_loop.create_proxy(),
         #[cfg(target_arch = "wasm32")]
@@ -271,6 +278,16 @@ struct AppRunner<G: Game> {
     /// The window last reported a 0 x 0 size (minimized on Windows). The loop sleeps until
     /// the next event instead of spinning `update` with nothing to present.
     minimized: bool,
+    /// Frames go into a texture, not onto the window (`GAME_TOOLKIT_OFFSCREEN`): nothing
+    /// paces them but the GPU.
+    offscreen: bool,
+    /// When the last frame began, to notice that the compositor stopped asking for frames.
+    last_frame: web_time::Instant,
+    /// The pause for want of frame callbacks was logged, and its end is to be.
+    paused_logged: bool,
+    /// Offscreen, the submission of the last frame, which the next one waits for.
+    #[cfg(not(target_arch = "wasm32"))]
+    in_flight: Option<wgpu::SubmissionIndex>,
     #[cfg(target_arch = "wasm32")]
     proxy: winit::event_loop::EventLoopProxy<InitDone>,
     /// Set while the web init task is in flight, so another `resumed` doesn't start a second.
@@ -313,8 +330,11 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
             #[cfg(feature = "accesskit")]
             window.set_visible(true);
             #[cfg_attr(not(feature = "accesskit"), allow(unused_mut))]
-            let mut parts =
-                pollster::block_on(context::init_parts(window.clone(), self.config.clone()));
+            let mut parts = pollster::block_on(context::init_parts(
+                window.clone(),
+                self.config.clone(),
+                self.offscreen,
+            ));
             #[cfg(feature = "accesskit")]
             if let Ok(parts) = &mut parts {
                 parts.gfx.set_accesskit(accesskit);
@@ -327,7 +347,7 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
             let proxy = self.proxy.clone();
             let config = self.config.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                let parts = context::init_parts(window.clone(), config).await;
+                let parts = context::init_parts(window.clone(), config, false).await;
                 if proxy.send_event(Box::new((window, parts))).is_err() {
                     log::error!("event loop closed before init finished");
                 }
@@ -369,6 +389,7 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
                     // The game was paused while minimized: don't replay that time.
                     self.accumulator = Duration::ZERO;
                     state.ctx.time.skip_next_delta();
+                    state.ctx.window.request_redraw();
                 }
                 state.ctx.gfx.resize(size.width, size.height);
                 state.ctx.sync_pointer_mapping();
@@ -385,6 +406,9 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
                     // Don't replay time accumulated while the window was in the background.
                     self.accumulator = Duration::ZERO;
                     state.ctx.time.skip_next_delta();
+                    // The frame asked for before a pause comes once the window is shown; ask
+                    // again in case a windowing system dropped it.
+                    state.ctx.window.request_redraw();
                 }
                 state
                     .ctx
@@ -394,6 +418,7 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
                     .game
                     .event(&mut state.ctx, &GameEvent::FocusChanged(focused));
             }
+            WindowEvent::Occluded(false) => state.ctx.window.request_redraw(),
             WindowEvent::RedrawRequested => {
                 self.frame(event_loop);
             }
@@ -419,17 +444,31 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         use winit::event_loop::ControlFlow;
-        // Minimized, the game pauses: no redraw is requested and the loop sleeps until the
-        // next event (the restoring resize, a close request), as a browser does for a hidden
-        // tab.
-        if self.minimized {
+        // Each frame asks for the next (`frame`), and the loop sleeps in between: the
+        // windowing system paces the frames, and stops them when it doesn't show the window
+        // (a compositor sends a hidden window no frame callbacks, so the game pauses as in a
+        // background tab, without spinning). Minimized, no frame is asked for at all until
+        // the restoring resize.
+        if self.minimized || self.offscreen || self.paused_logged || self.state.is_none() {
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
         }
-        event_loop.set_control_flow(ControlFlow::Poll);
-        if let Some(state) = self.state.as_ref() {
-            state.ctx.window.request_redraw();
+        let deadline = self.last_frame + PAUSE_NOTICE;
+        if web_time::Instant::now() < deadline {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+            return;
         }
+        // Natively, scripted runs on a hidden window can draw offscreen instead.
+        let hint = if cfg!(target_arch = "wasm32") {
+            String::new()
+        } else {
+            format!(" (set {}=1 to draw offscreen)", context::OFFSCREEN_VAR)
+        };
+        log::info!(
+            "no frame for {PAUSE_NOTICE:?}: the window is not shown, paused until it is{hint}"
+        );
+        self.paused_logged = true;
+        event_loop.set_control_flow(ControlFlow::Wait);
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
@@ -554,6 +593,18 @@ impl<G: Game> AppRunner<G> {
         let Some(state) = self.state.as_mut() else {
             return;
         };
+        self.last_frame = web_time::Instant::now();
+        if std::mem::take(&mut self.paused_logged) {
+            log::info!("the window is shown again, the game goes on");
+            // Don't replay the pause, as after a minimize.
+            self.accumulator = Duration::ZERO;
+            state.ctx.time.skip_next_delta();
+        }
+        // Ask for the next frame now: it comes when the windowing system wants one. Not while
+        // minimized, where the restoring resize asks.
+        if !self.minimized {
+            state.ctx.window.request_redraw();
+        }
         // Before the tick, so a reattach zeroes this frame's delta.
         #[cfg(target_arch = "wasm32")]
         if let Some(watch) = &state.canvas_watch {
@@ -632,6 +683,23 @@ impl<G: Game> AppRunner<G> {
             Ok(mut frame) => {
                 state.game.render(&mut state.ctx, &mut frame);
                 state.ctx.gfx.present(frame);
+                // Offscreen nothing else holds the loop back: don't let frames pile up. Wait
+                // for the frame before this one, so the CPU records the next while the GPU
+                // draws this one.
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.offscreen {
+                    let gfx = &state.ctx.gfx;
+                    let this_frame = gfx.queue().submit([]);
+                    if let Some(before) = self.in_flight.replace(this_frame) {
+                        let wait = wgpu::PollType::Wait {
+                            submission_index: Some(before),
+                            timeout: None,
+                        };
+                        if let Err(e) = gfx.device().poll(wait) {
+                            log::warn!("waiting for the GPU failed: {e:?}");
+                        }
+                    }
+                }
             }
             Err(e) => {
                 log::warn!("begin_frame failed: {e:?}");
