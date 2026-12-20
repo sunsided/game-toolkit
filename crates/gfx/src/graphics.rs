@@ -247,6 +247,8 @@ pub struct Graphics {
     shadows: ShadowMaps,
     /// The point lights that the scene uniform has no room for, read through `scene_bg`.
     clusters: Clusters,
+    /// The environment's light (`Lights::environment`), read through `scene_bg`.
+    ibl: crate::ibl::Ibl,
     /// The scene uniform alone, for the shadow passes' vertex stages.
     scene_uniform_bgl: wgpu::BindGroupLayout,
     scene_uniform_bg: wgpu::BindGroup,
@@ -569,12 +571,14 @@ impl Graphics {
                     cluster_lists,
                 ],
                 shadow_maps.to_vec(),
+                crate::ibl::Ibl::layout_entries().to_vec(),
             ]
             .concat(),
         });
         let shadows = ShadowMaps::new(&device);
         let clusters = Clusters::new(&device);
-        let scene_bg = shadows.bind_group(&device, &scene_bgl, &scene_buf, &clusters);
+        let ibl = crate::ibl::Ibl::new(&device);
+        let scene_bg = shadows.bind_group(&device, &scene_bgl, &scene_buf, (&clusters, &ibl));
         let scene_uniform_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene.uniform.bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -721,6 +725,7 @@ impl Graphics {
             scene_uniform_bg,
             shadows,
             clusters,
+            ibl,
             mesh_formats,
             meshes,
             mesh_batcher,
@@ -1264,6 +1269,29 @@ impl Graphics {
     pub fn load_texture_bytes(&mut self, bytes: &[u8], label: Option<&str>) -> Result<TextureId> {
         self.textures
             .load_bytes(&self.device, &self.queue, bytes, label, false)
+    }
+
+    /// Load an equirectangular image to light the scene with ([`crate::Environment::image`]):
+    /// a Radiance `.hdr` (linear, as it should be), or a PNG taken as sRGB colours. Its middle
+    /// looks along -z, its right quarter along +x, its top row straight up. Not available on
+    /// the web; use [`Self::load_environment_bytes`] (or `ctx.load_environment`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_environment(&mut self, path: impl AsRef<Path>) -> Result<crate::EnvironmentId> {
+        let path = path.as_ref();
+        let image = image::open(path).with_context(|| format!("loading {}", path.display()))?;
+        let label = path.file_name().and_then(|s| s.to_str());
+        self.ibl.load((&self.device, &self.queue), &image, label)
+    }
+
+    /// [`Self::load_environment`] from an encoded image in memory.
+    pub fn load_environment_bytes(
+        &mut self,
+        bytes: &[u8],
+        label: Option<&str>,
+    ) -> Result<crate::EnvironmentId> {
+        let image = image::load_from_memory(bytes)
+            .with_context(|| format!("decoding {}", label.unwrap_or("environment")))?;
+        self.ibl.load((&self.device, &self.queue), &image, label)
     }
 
     /// [`Self::load_texture_bytes`] for an image whose pixels are values, not colours; see
@@ -1839,7 +1867,11 @@ impl Graphics {
             self.camera3d.eye,
             self.start.elapsed().as_secs_f32(),
         )
-        .seen_from(self.camera3d.eye, &self.scene_camera.view_proj);
+        .seen_from(self.camera3d.eye, &self.scene_camera.view_proj)
+        .with_environment(
+            self.ibl.prepare(&self.device, &self.queue, &self.lights),
+            crate::ibl::SPECULAR_LEVELS,
+        );
         if self.lights.sky.is_some() && self.sky_pass.is_none() {
             self.sky_pass = Some(crate::sky::SkyPass::new(
                 &self.device,
@@ -1856,7 +1888,7 @@ impl Graphics {
                 &self.device,
                 &self.scene_bgl,
                 &self.scene_buf,
-                &self.clusters,
+                (&self.clusters, &self.ibl),
             );
         }
 

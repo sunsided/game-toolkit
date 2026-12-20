@@ -4,7 +4,7 @@ use std::sync::Arc;
 use anyhow::Result;
 #[cfg(feature = "audio")]
 use game_toolkit_audio::SoundId;
-use game_toolkit_gfx::TextureId;
+use game_toolkit_gfx::{EnvironmentId, TextureId};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
@@ -207,6 +207,22 @@ impl Context {
     /// map above all. See [`game_toolkit_gfx::Graphics::load_texture_linear`].
     pub fn load_texture_linear(&mut self, rel: impl AsRef<Path>) -> Result<TextureId> {
         self.load_texture_as(rel.as_ref(), true)
+    }
+
+    /// Load an equirectangular image from the asset root to light the scene with
+    /// (`Environment::image`), on every platform; see
+    /// [`game_toolkit_gfx::Graphics::load_environment`]. Not hot-reloaded.
+    pub fn load_environment(&mut self, rel: impl AsRef<Path>) -> Result<EnvironmentId> {
+        let rel = rel.as_ref();
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.assets.is_loaded(rel) {
+            let id = self.gfx.load_environment(self.assets.resolve(rel))?;
+            self.assets.check_web_listed(rel);
+            return Ok(id);
+        }
+        let bytes = self.assets.read(rel)?;
+        self.gfx
+            .load_environment_bytes(&bytes, Some(&rel.to_string_lossy()))
     }
 
     /// Load the image at `rel` as colours or, with `linear`, as values.

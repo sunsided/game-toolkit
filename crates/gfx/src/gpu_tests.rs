@@ -873,6 +873,7 @@ fn draw_quads_and_cast(
     }];
     entries.extend(ShadowMaps::layout_entries());
     entries.extend(Clusters::layout_entries());
+    entries.extend(crate::ibl::Ibl::layout_entries());
     let scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
         entries: &entries,
@@ -893,7 +894,8 @@ fn draw_quads_and_cast(
         )),
         usage: wgpu::BufferUsages::UNIFORM,
     });
-    let scene_bg = shadows.bind_group(device, &scene_bgl, &scene_buf, &clusters);
+    let ibl = crate::ibl::Ibl::new(device);
+    let scene_bg = shadows.bind_group(device, &scene_bgl, &scene_buf, (&clusters, &ibl));
     let scene_uniform_bgl = uniform_layout(device, wgpu::ShaderStages::VERTEX_FRAGMENT);
     let scene_uniform_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
@@ -1370,6 +1372,67 @@ fn tonemap_maps_scene_values_through_aces() {
             &px[..4]
         );
     }
+}
+
+/// Auto exposure brings the scene's mean to the key at once on its first frame, whatever the
+/// scene's brightness, within its bounds; at speed 0 it then holds that exposure.
+#[test]
+fn auto_exposure_brings_the_mean_to_the_key_and_holds_at_speed_zero() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let size = [8, 8];
+    let hdr = crate::hdr::Hdr::new(&device, FORMAT, 1, size);
+    let frame = |value: f32, settings: &crate::Tonemap| {
+        fill_hdr(&queue, hdr.scene_texture(), size, |_, _| value);
+        let (tex, view) = target(&device, size);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let out = Targets {
+            color: &view,
+            resolve: None,
+            depth: None,
+        };
+        let timer = PassTimer::default();
+        hdr.resolve(
+            (&device, &queue),
+            &mut encoder,
+            &out,
+            settings,
+            None,
+            &timer,
+        );
+        read_back(&device, &queue, encoder, &tex, size)[0]
+    };
+    let held = crate::Tonemap {
+        auto_exposure: Some(crate::AutoExposure {
+            speed: 0.0,
+            ..Default::default()
+        }),
+        ..no_bloom()
+    };
+    let grey = aces_srgb(0.18);
+    for value in [0.02, 0.18, 2.0] {
+        // A frame without it, so the next one meters afresh.
+        frame(value, &no_bloom());
+        let px = frame(value, &held);
+        assert!(px.abs_diff(grey) <= 3, "{value}: {px}, want {grey}");
+    }
+    frame(0.0, &no_bloom());
+    let dim = frame(1e-4, &held);
+    let want = aces_srgb(1e-4 * 16.0);
+    assert!(
+        dim.abs_diff(want) <= 2,
+        "lifted at most 16 times: {dim}, want {want}"
+    );
+
+    frame(0.0, &no_bloom());
+    frame(0.18, &held);
+    let px = frame(5.0, &held);
+    let want = aces_srgb(5.0);
+    assert!(
+        px.abs_diff(want) <= 2,
+        "speed 0 holds the exposure: {px}, want {want}"
+    );
 }
 
 /// The sRGB bytes of linear `rgb` after AgX, as `hdr.wgsl` computes it.
@@ -3542,6 +3605,127 @@ fn pbr_material_mirrors_metal_spreads_paint_and_reads_its_surface_map() {
         lit(&mut gfx, plain, (1.0, 0.2), None, 1.0),
         0,
         "the new map counts"
+    );
+}
+
+/// An environment lights the physically based material from where it is bright: a white one
+/// as an ambient light of its brightness does, a sky from above and not from below, and an
+/// image along the directions it shows, its middle along -z; a mirror reflects it.
+#[test]
+fn environment_lights_and_mirrors_from_where_it_is_bright() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [32, 32], &config);
+    // Quads facing the camera, lit as if they faced `normal`.
+    let mut quad = |normal: [f32; 3]| {
+        let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let vertices = corners.map(|[x, y]: [f32; 2]| crate::MeshVertex::new([x, y, 0.0], normal));
+        gfx.create_mesh(&vertices, &[0_u16, 1, 2, 0, 2, 3])
+    };
+    let [front, back, up, down] = [
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+    ]
+    .map(&mut quad);
+    let pbr = gfx.create_material(&crate::MaterialDesc::pbr());
+
+    // The colour of a white quad `mesh` of `metallic` and `roughness` under `lights`, without a
+    // directional light.
+    let lit = |gfx: &mut crate::Graphics,
+               mesh,
+               (metallic, roughness): (f32, f32),
+               lights: crate::Lights| {
+        gfx.lights = crate::Lights {
+            directional: None,
+            ..lights
+        };
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let instance = crate::MeshInstance::new(crate::transform::identity(), [1.0; 4])
+            .with_pbr(metallic, roughness);
+        frame.painter(gfx).mesh_ex(mesh, instance, pbr);
+        gfx.present(frame);
+        presented(gfx, [16, 16])
+    };
+    let white_sky = crate::Sky {
+        zenith: Color::WHITE,
+        horizon: Color::WHITE,
+        ground: Color::WHITE,
+        ..Default::default()
+    };
+    for surface in [(0.0, 1.0), (1.0, 0.2)] {
+        let ambient = crate::Lights {
+            ambient: Color::WHITE,
+            ambient_intensity: 0.5,
+            ..Default::default()
+        };
+        let surrounded = crate::Lights {
+            ambient: Color::BLACK,
+            sky: Some(white_sky),
+            environment: Some(crate::Environment::sky().with_intensity(0.5)),
+            ..Default::default()
+        };
+        let [a, e] = [ambient, surrounded].map(|lights| lit(&mut gfx, front, surface, lights)[0]);
+        assert!(
+            a > 100 && a.abs_diff(e) <= 3,
+            "{surface:?}: ambient {a}, white environment {e}"
+        );
+    }
+
+    let dark_below = crate::Lights {
+        sky: Some(crate::Sky {
+            horizon: Color::BLACK,
+            ground: Color::BLACK,
+            ..white_sky
+        }),
+        environment: Some(crate::Environment::sky()),
+        ..Default::default()
+    };
+    let [above, below] =
+        [up, down].map(|mesh| lit(&mut gfx, mesh, (0.0, 1.0), dark_below.clone())[0]);
+    assert!(
+        above > 150 && below < above / 4,
+        "a sky lights from above: {above} up, {below} down"
+    );
+
+    // Blue around +z (the image's edges), red around -z (its middle). The other colour leaks in
+    // a little where filtering blurs the image's coarse halves into each other: about a quarter
+    // on a software rasteriser.
+    let image = image::RgbImage::from_fn(8, 4, |x, _| {
+        if (2..6).contains(&x) {
+            image::Rgb([255, 0, 0])
+        } else {
+            image::Rgb([0, 0, 255])
+        }
+    });
+    let mut png = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("encoding a PNG");
+    let id = gfx
+        .load_environment_bytes(png.get_ref(), Some("test.environment"))
+        .expect("an environment");
+    let pictured = crate::Lights {
+        environment: Some(crate::Environment::image(id)),
+        ..Default::default()
+    };
+    for (mesh, surface, what) in [
+        (front, (0.0, 1.0), "paint facing +z"),
+        (front, (1.0, 0.0), "a mirror facing the camera"),
+    ] {
+        let [r, _, b, _] = lit(&mut gfx, mesh, surface, pictured.clone());
+        assert!(b > 100 && r < b / 3, "{what} gets blue: {r} red, {b} blue");
+    }
+    let [r, _, b, _] = lit(&mut gfx, back, (0.0, 1.0), pictured);
+    assert!(
+        r > 100 && b < r / 3,
+        "paint facing -z gets red: {r} red, {b} blue"
     );
 }
 

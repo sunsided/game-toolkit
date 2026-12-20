@@ -291,6 +291,7 @@ impl LitScene {
                 }),
             }),
             sky: None,
+            environment: None,
         };
     }
 }

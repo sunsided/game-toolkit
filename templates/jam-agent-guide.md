@@ -435,7 +435,13 @@ rest with `..Default::default()`) and an optional
 `fog: Fog { color, density, height: Option<HeightFog { base, falloff, density }> }`, and
 `sky: Some(Sky::default())` (or `Sky { zenith, horizon, ground, sun_size, sun_intensity }`) puts a
 gradient with the sun's disc behind the scene, in place of the clear colour; give the fog the
-horizon's colour. The default
+horizon's colour. `environment: Some(Environment::sky())` lights the scene from that sky (or
+the default sky) in place of `ambient`: more from above than below, and physically based metals
+mirror it. `let studio = ctx.load_environment("studio.hdr")?;` once, then
+`Environment::image(studio)` does the same with an equirectangular image (a Radiance `.hdr`;
+its middle looks along -z, its top straight up), `.with_intensity(0.3)` to scale it. It is not
+drawn behind the scene. Changing the environment redraws its light, a few milliseconds; keep
+it between frames. The default
 is the classic look: a white light from the upper right plus 25% ambient, no fog, no sky. Your own
 shaders get the same lighting by prepending `SCENE_WGSL` and binding
 `ctx.gfx.scene_bind_group()` at group 1: `scene_light(world, normal)` and
@@ -443,7 +449,7 @@ shaders get the same lighting by prepending `SCENE_WGSL` and binding
 `let lit = scene_lit(world, normal, shininess);` and `color * lit.diffuse + mirrors * lit.specular`
 (Blinn-Phong: 8 is a dull sheen, 64 plastic, 500 polished; shadowed lights give none), or
 physically based: `scene_pbr(world, normal, base, metallic, roughness, occlusion)` gives the lit
-colour (GGX highlights; the ambient light stands in for surroundings for metals to mirror), and
+colour (GGX highlights; metals mirror the environment, or the ambient light without one), and
 `scene_lit_pbr(world, normal, f0, roughness, occlusion)` its diffuse and specular parts. There may
 be hundreds of `points`: only the first
 `MAX_POINT_LIGHTS` (8) cost something in every pixel and may cast shadows, all others are sorted
@@ -455,8 +461,8 @@ once, then `p.mesh_ex(mesh, MeshInstance::new(model, color).with_pbr(metallic, r
 `p.mesh_textured(..)` for a base colour texture. That texture's normal map
 (`ctx.gfx.set_normal_map`) and surface map (`ctx.gfx.set_surface_map(texture, Some(orm))`: red
 ambient occlusion, green roughness, blue metallic, as glTF packs them; load it with
-`ctx.load_texture_linear`) scale the factors. Metals look best with a bright, coloured
-`ambient`, which they mirror.
+`ctx.load_texture_linear`) scale the factors. Metals look best with an `environment` to
+mirror; without one they mirror the flat `ambient`.
 
 Materials: your own WGSL for toolkit meshes, lit and fogged like the rest:
 
@@ -544,7 +550,11 @@ before the 2D layers draw on top: ACES by default, or AgX with
 `ctx.gfx.tonemap.curve = TonemapCurve::Agx` (softer, and very bright colours fade to white
 instead of clipping to their hue). The clear colour goes through the tonemap too, so fog of the
 same colour meets it seamlessly. Tune `ctx.gfx.tonemap` (`Tonemap { exposure,
-bloom_threshold, bloom_knee, bloom_strength, curve }`; strength `0.0` turns bloom off) any frame.
+bloom_threshold, bloom_knee, bloom_strength, curve, auto_exposure }`; strength `0.0` turns bloom
+off) any frame. `auto_exposure: Some(AutoExposure::default())` meters the scene each frame and
+eases the exposure, as an eye adapts, towards bringing its mean brightness to `key` (0.18, mid
+grey), within `min`..`max` (1/16 to 16 times), at `speed` per second; `exposure` then scales
+the metered exposure. Dark backgrounds count too: lower `key` if a night scene gets too bright.
 `ctx.gfx.hdr_active()` is `false` where the device can't (it warns) and indexed colour skips
 it. The scene stays HDR until the first 2D content of the frame: `frame.custom` passes before
 that draw into it (build their pipelines for `ctx.gfx.scene_format()`, or read
