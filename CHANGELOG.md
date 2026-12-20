@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- On the GL backend (WebGL2 among them) an environment's diffuse light and its blurrier
+  reflections took in light from the far side of the sky: the passes that filter it read the
+  cube through the image's sampler, which repeats around, and GL wraps a cube's lookups at the
+  edges of a face as the sampler says where other backends go on into the next face. The cube
+  is read through a clamped sampler now.
+
 ## [0.20.0] - 2026-12-20
 
 ### Added
