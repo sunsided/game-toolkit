@@ -8,6 +8,11 @@ struct HdrParams {
     strength: f32,
     // 0 ACES, 1 AgX.
     curve: u32,
+    // To 32 bytes: WebGL2 binds uniforms only in multiples of 16. Scalars, as a vec3 would
+    // be aligned to 16 and make it 48.
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 };
 
 @group(0) @binding(2) var<uniform> hdr: HdrParams;
