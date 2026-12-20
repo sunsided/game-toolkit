@@ -5084,3 +5084,72 @@ fn light_probes_catch_light_bouncing_off_a_lit_floor() {
         }
     }
 }
+
+/// A material's own texture arrays: zeros until they are set, then each layer as it was given,
+/// colours decoded from sRGB and values as they are, with as many layers as WebGL2 takes for
+/// cubes. Each material made with them is a material of its own.
+#[test]
+fn material_textures_bind_texture_arrays_for_the_material() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [32, 32], &config);
+    let quad = lit_quad(&mut gfx);
+    let desc = crate::MaterialDesc::new(
+        "layers",
+        "@fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+            let colour = textureSampleLevel(material_texture_0, material_sampler, in.uv, 1, 0.0);
+            let value = textureSampleLevel(material_texture_1, material_sampler, in.uv, 5, 0.0);
+            return vec4<f32>(colour.rgb + value.rgb, 1.0);
+        }",
+    )
+    .with_material_textures(2);
+    let material = gfx.create_material(&desc);
+    assert_ne!(
+        gfx.create_material(&desc),
+        material,
+        "a material of its own"
+    );
+
+    let draw = |gfx: &mut crate::Graphics| {
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let instance = crate::MeshInstance::new(crate::transform::identity(), [1.0; 4]);
+        frame.painter(gfx).mesh_ex(quad, instance, material);
+        gfx.present(frame);
+        presented(gfx, [16, 16])
+    };
+    let [r, g, b, _] = draw(&mut gfx);
+    assert!(r < 3 && g < 3 && b < 3, "zeros until set: {r} {g} {b}");
+
+    // Two by two texels of a colour in each layer.
+    let filled = |rgba: [u8; 4]| rgba.repeat(4);
+    let colours = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]].map(filled);
+    let colours = colours.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let colours = gfx
+        .create_texture_array([2, 2], &colours, Some("colours"))
+        .expect("an array of colours");
+    let values: Vec<Vec<u8>> = (0..6).map(|i| filled([0, 0, 40 * i, 255])).collect();
+    let values = values.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let values = gfx
+        .create_texture_array_linear([2, 2], &values, Some("values"))
+        .expect("an array of values");
+    assert!(
+        !gfx.set_material_textures(material, &[colours]),
+        "two are read"
+    );
+    assert!(gfx.set_material_textures(material, &[colours, values]));
+    let [r, g, b, _] = draw(&mut gfx);
+    // Value 200 of 255 is linear 0.78, which the sRGB output stores as 229.
+    assert!(
+        r < 3 && g > 250 && (224..=234).contains(&b),
+        "layer 1 of the colours and layer 5 of the values: {r} {g} {b}"
+    );
+    assert!(
+        gfx.create_texture_array([2, 2], &[&[0; 3]], None).is_err(),
+        "the bytes must fit the size"
+    );
+}

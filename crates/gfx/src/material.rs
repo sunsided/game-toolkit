@@ -119,6 +119,14 @@ pub struct MaterialDesc<'a> {
     /// ground seen from above hides anyway; they then cost nothing. The front is the side from
     /// which the corners run counter-clockwise. The shadow maps take both sides regardless.
     pub cull_mode: Option<wgpu::Face>,
+    /// How many texture arrays of its own the material reads, bound once for the material
+    /// rather than per draw: `material_texture_0` up to `material_texture_<n - 1>`
+    /// (`texture_2d_array<f32>`) and `material_sampler` (repeating, trilinear, anisotropic)
+    /// are then in scope, at group 3. Give it the arrays with
+    /// [`Graphics::set_material_textures`](crate::Graphics::set_material_textures); they read
+    /// as zeros until then. Such a material is textured too, and it cannot have a normal or a
+    /// surface map, which take group 3 themselves. 0, the default, for none.
+    pub material_textures: u32,
     /// Draw the instances of each mesh nearest first, not only the meshes among each other.
     /// Off by default: sorting costs CPU time for every instance, every frame. It pays for
     /// instances that cover each other a lot under a costly fragment stage, like dense
@@ -138,6 +146,7 @@ impl<'a> MaterialDesc<'a> {
             textured: false,
             normal_mapped: false,
             surface_mapped: false,
+            material_textures: 0,
             vertex_reach: None,
             cull_mode: None,
             sort_instances: false,
@@ -178,6 +187,13 @@ impl<'a> MaterialDesc<'a> {
         self.textured = true;
         self.normal_mapped = true;
         self.surface_mapped = true;
+        self
+    }
+
+    /// Read `count` texture arrays of the material's own; see [`Self::material_textures`].
+    pub fn with_material_textures(mut self, count: u32) -> Self {
+        self.textured = true;
+        self.material_textures = count;
         self
     }
 
@@ -276,6 +292,8 @@ struct Material {
     normal_mapped: bool,
     /// They bind the normal map and the surface map at group 3 instead.
     surface_mapped: bool,
+    /// Or the material's own textures.
+    own_textures: Option<OwnTextures>,
     /// How far its vertex stage moves a vertex at most; `None` if that is unknown.
     vertex_reach: Option<f32>,
     /// Whether it has a vertex stage of its own, which the motion pass cannot follow.
@@ -294,7 +312,16 @@ impl Material {
     fn new(device: &wgpu::Device, setup: &PipelineSetup<'_>, desc: &MaterialDesc<'_>) -> Self {
         let mut source = String::from(MATERIAL_WGSL);
         let normal_mapped = desc.normal_mapped || desc.surface_mapped;
-        let textured = desc.textured || normal_mapped;
+        if normal_mapped && desc.material_textures > 0 {
+            log::warn!(
+                "material {}: textures of its own and a normal or surface map both take group 3; \
+                 its own are left out",
+                desc.label
+            );
+        }
+        let own_textures = (!normal_mapped && desc.material_textures > 0)
+            .then(|| OwnTextures::new(device, desc.material_textures));
+        let textured = desc.textured || normal_mapped || own_textures.is_some();
         if textured {
             source.push_str(MATERIAL_TEXTURE_WGSL);
         }
@@ -303,6 +330,9 @@ impl Material {
         }
         if desc.surface_mapped {
             source.push_str(MATERIAL_SURFACE_MAP_WGSL);
+        }
+        if let Some(own) = &own_textures {
+            source.push_str(&OwnTextures::wgsl(own.count));
         }
         source.push_str(desc.wgsl);
         // shortcut: a text search, so a `vs_main` in a comment counts; parse with naga if
@@ -323,6 +353,8 @@ impl Material {
             groups.push(Some(setup.maps_bgl));
         } else if normal_mapped {
             groups.push(Some(setup.texture_bgl));
+        } else if let Some(own) = &own_textures {
+            groups.push(Some(&own.layout));
         }
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(desc.label),
@@ -427,6 +459,7 @@ impl Material {
             shadow_textured,
             normal_mapped,
             surface_mapped: desc.surface_mapped,
+            own_textures,
             vertex_reach: if has_own_vertices {
                 desc.vertex_reach
             } else {
@@ -438,6 +471,119 @@ impl Material {
             shadow,
             prepass,
         }
+    }
+}
+
+/// A material's own texture arrays ([`MaterialDesc::material_textures`]) and their group.
+struct OwnTextures {
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    count: u32,
+    group: wgpu::BindGroup,
+}
+
+impl OwnTextures {
+    fn new(device: &wgpu::Device, count: u32) -> Self {
+        let array = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let mut entries: Vec<_> = (0..count).map(array).collect();
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: count,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("material.textures"),
+            entries: &entries,
+        });
+        // wgpu lowers the anisotropy to what the device can do.
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("material.textures"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 16,
+            ..Default::default()
+        });
+        // Zeros until the game gives it arrays; two layers, as GL takes one for a 2D texture.
+        let empty = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("material.textures.empty"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 2,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+        let views = vec![&empty; count as usize];
+        let group = Self::group(device, (&layout, &sampler), &views);
+        Self {
+            layout,
+            sampler,
+            count,
+            group,
+        }
+    }
+
+    /// The group of `views` and `sampler`, laid out as `layout`.
+    fn group(
+        device: &wgpu::Device,
+        (layout, sampler): (&wgpu::BindGroupLayout, &wgpu::Sampler),
+        views: &[&wgpu::TextureView],
+    ) -> wgpu::BindGroup {
+        let mut entries: Vec<_> = views
+            .iter()
+            .enumerate()
+            .map(|(i, view)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: wgpu::BindingResource::TextureView(view),
+            })
+            .collect();
+        entries.push(wgpu::BindGroupEntry {
+            binding: views.len() as u32,
+            resource: wgpu::BindingResource::Sampler(sampler),
+        });
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("material.textures"),
+            layout,
+            entries: &entries,
+        })
+    }
+
+    /// The WGSL declaring `count` arrays and the sampler.
+    fn wgsl(count: u32) -> String {
+        let mut wgsl: String = (0..count)
+            .map(|i| {
+                format!(
+                    "@group(3) @binding({i}) var material_texture_{i}: texture_2d_array<f32>;\n"
+                )
+            })
+            .collect();
+        wgsl.push_str(&format!(
+            "@group(3) @binding({count}) var material_sampler: sampler;\n"
+        ));
+        wgsl
     }
 }
 
@@ -762,15 +908,44 @@ impl MeshBatcher {
         setup: &PipelineSetup<'_>,
         desc: &MaterialDesc<'_>,
     ) -> MaterialId {
-        // Everything a material is made from, its WGSL included.
+        // Everything a material is made from, its WGSL included. One with textures of its own
+        // is new each time: each gets its own.
         let key = format!("{desc:?}");
-        if let Some(&known) = self.known.get(&key) {
+        let shared = desc.material_textures == 0;
+        if let Some(&known) = self.known.get(&key).filter(|_| shared) {
             return known;
         }
         self.materials.push(Material::new(device, setup, desc));
         let id = MaterialId(self.materials.len() as u32 - 1);
-        self.known.insert(key, id);
+        if shared {
+            self.known.insert(key, id);
+        }
         id
+    }
+
+    /// Bind `views` as the own textures of `material`. `false`, changing nothing, for an
+    /// unknown material, one without textures of its own, or one of another count.
+    pub fn set_material_textures(
+        &mut self,
+        device: &wgpu::Device,
+        material: MaterialId,
+        views: &[&wgpu::TextureView],
+    ) -> bool {
+        let own = self.materials.get_mut(material.0 as usize);
+        let Some(own) = own.and_then(|m| m.own_textures.as_mut()) else {
+            log::warn!("set_material_textures: {material:?} has no textures of its own");
+            return false;
+        };
+        if views.len() != own.count as usize {
+            log::warn!(
+                "set_material_textures: {material:?} reads {} arrays, got {}",
+                own.count,
+                views.len()
+            );
+            return false;
+        }
+        own.group = OwnTextures::group(device, (&own.layout, &own.sampler), views);
+        true
     }
 
     pub fn push(&mut self, draw: Draw) {
@@ -1085,12 +1260,16 @@ impl MeshBatcher {
             let Some(p) = m.pipeline(stage) else {
                 continue;
             };
+            // A shadow pipeline has a texture group only where its `fs_shadow` may read it.
+            let is_colour = matches!(stage, Stage::Colour(_));
             if bound != Some(material) {
                 pass.set_pipeline(p);
                 bound = Some(material);
+                if let Some(own) = m.own_textures.as_ref().filter(|_| is_colour) {
+                    pass.set_bind_group(3, &own.group, &[]);
+                    bound_maps = None;
+                }
             }
-            // A shadow pipeline has a texture group only where its `fs_shadow` may read it.
-            let is_colour = matches!(stage, Stage::Colour(_));
             // Depth only, as the shadow pipeline is.
             let is_shadow = matches!(stage, Stage::Shadow | Stage::Prepass);
             if m.textured && (is_colour || is_shadow && m.shadow_textured) {

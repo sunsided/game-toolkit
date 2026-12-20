@@ -7,6 +7,11 @@ use anyhow::{Context, Result};
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TextureId(pub u32);
 
+/// Layers of pictures of one size in one texture, for a material's own textures; see
+/// [`crate::Graphics::create_texture_array`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TextureArrayId(pub u32);
+
 /// What a texture shows for UVs outside `0..1`. Set per texture with
 /// [`crate::Graphics::set_texture_wrap`].
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -141,6 +146,10 @@ pub(crate) struct TextureRegistry {
     /// Group 3 of a material with a surface map: the normal map and the surface map, each
     /// with its sampler.
     pub(crate) maps_layout: wgpu::BindGroupLayout,
+    /// The texture arrays, as the materials bind them.
+    arrays: HashMap<TextureArrayId, wgpu::TextureView>,
+    /// The number of the next texture array; never reused.
+    next_array: u32,
     /// The group-3 bind group of each texture drawn with such a material, made on first use,
     /// with the bind groups of the two maps it was made from: when either map changes (a new
     /// pairing, wrap, filter or hot reload gives it a new bind group), it is made again.
@@ -255,6 +264,8 @@ impl TextureRegistry {
             surface_maps: HashMap::new(),
             maps_layout,
             maps_groups: Mutex::default(),
+            arrays: HashMap::new(),
+            next_array: 0,
         };
         me.white = me.create_from_rgba(device, queue, 1, 1, &[255, 255, 255, 255], Some("white"));
         me
@@ -484,7 +495,92 @@ impl TextureRegistry {
         Some((leveled, view))
     }
 
-    /// Draw each level of `texture` after the first from the one before it.
+    /// Make a texture of `layers` RGBA8 pictures of `width` x `height`, with all its smaller
+    /// levels, as colours or, with `linear`, as values. Errs when a layer's bytes do not fit
+    /// the size, or the size or the number of layers is beyond the device.
+    pub fn create_array(
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        [width, height]: [u32; 2],
+        layers: &[&[u8]],
+        (label, linear): (Option<&str>, bool),
+    ) -> Result<TextureArrayId> {
+        let name = label.unwrap_or("texture array");
+        anyhow::ensure!(!layers.is_empty(), "{name}: no layers");
+        for (i, layer) in layers.iter().enumerate() {
+            check_rgba_upload(device, width, height, layer.len())
+                .map_err(anyhow::Error::msg)
+                .with_context(|| format!("{name}: layer {i}"))?;
+        }
+        let count = array_layers(layers.len() as u32);
+        let most = device.limits().max_texture_array_layers;
+        anyhow::ensure!(
+            count <= most,
+            "{name}: {} layers, the device takes {most}",
+            layers.len()
+        );
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: count,
+        };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label,
+            size,
+            mip_level_count: size.max_mips(wgpu::TextureDimension::D2),
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: if linear { LINEAR_FORMAT } else { RGBA_FORMAT },
+            usage: OWN_USAGES | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        for (z, layer) in layers.iter().enumerate() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: z as u32,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                layer,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * width),
+                    rows_per_image: Some(height),
+                },
+                wgpu::Extent3d {
+                    depth_or_array_layers: 1,
+                    ..size
+                },
+            );
+        }
+        self.fill_levels(device, queue, &texture);
+        let id = TextureArrayId(self.next_array);
+        self.next_array += 1;
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        self.arrays.insert(id, view);
+        Ok(id)
+    }
+
+    /// The view of texture array `id`, if it exists.
+    pub fn array(&self, id: TextureArrayId) -> Option<&wgpu::TextureView> {
+        self.arrays.get(&id)
+    }
+
+    /// Drop texture array `id`; `false` if it was unknown. Materials that bind it keep it until
+    /// they are given others.
+    pub fn remove_array(&mut self, id: TextureArrayId) -> bool {
+        self.arrays.remove(&id).is_some()
+    }
+
+    /// Draw each level of `texture` after the first from the one before it, in each layer.
     fn fill_levels(&self, device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) {
         let format = texture.format();
         let pipeline = self.mip_pipelines[usize::from(format == LINEAR_FORMAT)].get_or_init(|| {
@@ -519,18 +615,23 @@ impl TextureRegistry {
                 cache: None,
             })
         });
-        let level = |i: u32| {
+        let level = |i: u32, layer: u32| {
             texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
                 base_mip_level: i,
                 mip_level_count: Some(1),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
                 ..Default::default()
             })
         };
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        for i in 1..texture.mip_level_count() {
+        let levels = 1..texture.mip_level_count();
+        let layers = 0..texture.depth_or_array_layers();
+        for (layer, i) in layers.flat_map(|layer| levels.clone().map(move |i| (layer, i))) {
             let sampling = (TextureWrap::Clamp, TextureFilter::Nearest);
-            let source = self.create_bind_group(device, &level(i - 1), sampling, None);
-            let target = level(i);
+            let source = self.create_bind_group(device, &level(i - 1, layer), sampling, None);
+            let target = level(i, layer);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("texture.mips"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -854,6 +955,17 @@ impl TextureRegistry {
 }
 
 /// Check an RGBA8 upload against `device`'s limits; see [`validate_rgba_upload`].
+/// The layers of a texture array that holds `layers` pictures: one more where the GL backend
+/// (WebGL2) would take a texture of that many for something else, a single picture (2D) or six
+/// times as many (cubes).
+fn array_layers(layers: u32) -> u32 {
+    if layers == 1 || layers.is_multiple_of(6) {
+        layers + 1
+    } else {
+        layers
+    }
+}
+
 fn check_rgba_upload(
     device: &wgpu::Device,
     width: u32,
@@ -891,6 +1003,12 @@ fn validate_rgba_upload(width: u32, height: u32, len: usize, max_side: u32) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A texture array never has as many layers as GL takes for a 2D texture or for cubes.
+    #[test]
+    fn texture_arrays_keep_clear_of_the_layer_counts_of_other_kinds() {
+        assert_eq!([1, 2, 5, 6, 7, 12].map(array_layers), [2, 2, 5, 7, 7, 13]);
+    }
 
     /// Each invalid shape is rejected and a well-formed upload passes.
     #[test]
