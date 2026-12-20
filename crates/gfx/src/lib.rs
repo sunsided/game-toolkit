@@ -30,6 +30,7 @@ mod lines;
 mod material;
 mod mesh;
 mod motion;
+mod occlusion;
 mod painter;
 mod post;
 mod primitives;
@@ -92,6 +93,7 @@ pub use material::{
 };
 pub use mesh::{MESH_WGSL, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshVertex};
 pub use motion::{MOTION_WGSL, MotionPass};
+pub use occlusion::Occlusion;
 pub use painter::Painter;
 pub use post::{
     BAYER_WGSL, PostEffect, PostEffectId, PostGlobals, PostPass, PostStage, SHADER_PRELUDE,

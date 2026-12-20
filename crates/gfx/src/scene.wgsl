@@ -56,6 +56,12 @@ struct Scene {
     probes_cell: vec4<f32>,
     // xyz: probes along each axis.
     probes_counts: vec4<u32>,
+    // World to clip space as the depth of the occlusion (`Lights::occlusion`) was drawn.
+    occlusion_view: mat4x4<f32>,
+    // xyz: the eye it was drawn from.
+    occlusion_eye: vec4<f32>,
+    // xyz: the camera's unit forward; w: 1 while the occlusion is in use, else 0.
+    occlusion_forward: vec4<f32>,
 };
 
 // Clusters across, up and into the picture.
@@ -84,6 +90,35 @@ const SCENE_CLUSTER_ROW: u32 = 1024u;
 // The light probes (`probes.rs`): for probe `i`, the column `i % 256` from row `i / 256 * 6`
 // holds the light arriving on a surface facing +x, -x, +y, -y, +z and -z; alpha 1 once caught.
 @group(1) @binding(12) var scene_probes: texture_2d<f32>;
+// The occlusion (`occlusion.rs`), per pixel of the scene: ambient occlusion, contact shadow
+// and the depth before the eye that they hold for.
+@group(1) @binding(13) var scene_occlusion: texture_2d<f32>;
+
+// At the point `world`: how much of the ambient light reaches it (x) and of the directional
+// light past contact shadows (y), 1 open to 0 shut in, from the occlusion
+// (`Lights::occlusion`). 1 for both without one, and where the camera does not see the point,
+// as in scene views and probes of places out of its sight.
+fn scene_occlusion_at(world: vec3<f32>) -> vec2<f32> {
+    if scene.occlusion_forward.w == 0.0 {
+        return vec2<f32>(1.0);
+    }
+    let c = scene.occlusion_view * vec4<f32>(world, 1.0);
+    if c.w <= 0.0 {
+        return vec2<f32>(1.0);
+    }
+    let uv = vec2<f32>(c.x / c.w * 0.5 + 0.5, 0.5 - c.y * 0.5 / c.w);
+    if any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0)) {
+        return vec2<f32>(1.0);
+    }
+    let size = vec2<f32>(textureDimensions(scene_occlusion));
+    let o = textureLoad(scene_occlusion, vec2<i32>(uv * size), 0);
+    // Only for the surface the pixel shows: not for one behind or before it.
+    let depth = dot(world - scene.occlusion_eye.xyz, scene.occlusion_forward.xyz);
+    if abs(o.z - depth) > 0.03 * depth + 0.02 {
+        return vec2<f32>(1.0);
+    }
+    return o.xy;
+}
 
 // World to the clip space of the directional shadow area `i`.
 fn scene_dir_shadow_view(i: i32) -> mat4x4<f32> {
@@ -390,7 +425,7 @@ fn scene_points_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 fn scene_lit(world: vec3<f32>, n: vec3<f32>, shininess: f32) -> SceneLit {
     let v = normalize(scene.eye_time.xyz - world);
     var lit = scene_direct_lit(world, n, scene_phong(v, shininess));
-    lit.diffuse += scene_ambient_at(world, n);
+    lit.diffuse += scene_ambient_at(world, n) * scene_occlusion_at(world).x;
     return lit;
 }
 
@@ -472,7 +507,8 @@ fn scene_direct_lit(world: vec3<f32>, n: vec3<f32>, s: SceneSurface) -> SceneLit
     var lit = scene_points_lit_surface(world, n, s);
     let l = scene.dir_direction.xyz;
     if dot(n, l) > 0.0 || s.scatter.a > 0.0 {
-        let light = scene.dir_color.rgb * scene_dir_lit(world, scene_shadow_normal(n, l, s));
+        let shadow = scene_dir_lit(world, scene_shadow_normal(n, l, s)) * scene_occlusion_at(world).y;
+        let light = scene.dir_color.rgb * shadow;
         let one = scene_shade_surface(light, l, n, s);
         lit.diffuse += one.diffuse;
         lit.specular += one.specular;
@@ -509,9 +545,10 @@ fn scene_lit_pbr_surface(world: vec3<f32>, n: vec3<f32>, f0: vec3<f32>, roughnes
     // Below about 0.045 the highlight of a small light falls between the pixels.
     let s = SceneSurface(v, 0.0, f0, clamp(roughness, 0.045, 1.0), scatter);
     var lit = scene_direct_lit(world, n, s);
+    let occluded = occlusion * scene_occlusion_at(world).x;
     let mirrored = scene_env_brdf(f0, s.roughness, max(dot(n, v), 1e-4));
-    lit.diffuse += scene_ambient_at(world, n) * occlusion * (vec3<f32>(1.0) - mirrored);
-    lit.specular += scene_reflected(reflect(-v, n), s.roughness) * occlusion * mirrored;
+    lit.diffuse += scene_ambient_at(world, n) * occluded * (vec3<f32>(1.0) - mirrored);
+    lit.specular += scene_reflected(reflect(-v, n), s.roughness) * occluded * mirrored;
     return lit;
 }
 

@@ -251,6 +251,8 @@ pub struct Graphics {
     ibl: crate::ibl::Ibl,
     /// The light probes of `Lights::probes`.
     probes: crate::probes::Probes,
+    /// The ambient occlusion and contact shadows of `Lights::occlusion`.
+    occlusion: crate::occlusion::Ao,
     /// The scene uniform alone, for the shadow passes' vertex stages.
     scene_uniform_bgl: wgpu::BindGroupLayout,
     scene_uniform_bg: wgpu::BindGroup,
@@ -576,7 +578,10 @@ impl Graphics {
                 ],
                 shadow_maps.to_vec(),
                 crate::ibl::Ibl::layout_entries().to_vec(),
-                vec![crate::probes::Probes::layout_entry()],
+                vec![
+                    crate::probes::Probes::layout_entry(),
+                    crate::occlusion::Ao::layout_entry(),
+                ],
             ]
             .concat(),
         });
@@ -584,8 +589,13 @@ impl Graphics {
         let clusters = Clusters::new(&device);
         let ibl = crate::ibl::Ibl::new(&device);
         let probes = crate::probes::Probes::new(&device);
-        let scene_bg =
-            shadows.bind_group(&device, &scene_bgl, &scene_buf, (&clusters, &ibl, &probes));
+        let occlusion = crate::occlusion::Ao::new(&device, reversed_z);
+        let scene_bg = shadows.bind_group(
+            &device,
+            &scene_bgl,
+            &scene_buf,
+            (&clusters, &ibl, &probes, &occlusion),
+        );
         let scene_uniform_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene.uniform.bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -734,6 +744,7 @@ impl Graphics {
             clusters,
             ibl,
             probes,
+            occlusion,
             mesh_formats,
             meshes,
             mesh_batcher,
@@ -1889,6 +1900,22 @@ impl Graphics {
             self.scene_uniform = self.scene_uniform.with_probes(volume);
         }
         self.probes.prepare(probes);
+        // The occlusion as well: its prepass shares the scene's depth test.
+        let size = self.hdr.as_ref().map(Hdr::size);
+        let occlusion = self.lights.occlusion.as_ref().zip(size);
+        let occlusion = occlusion.filter(|_| self.depth_format.is_some());
+        if occlusion.is_some() {
+            self.scene_uniform = self
+                .scene_uniform
+                .with_occlusion(&self.camera3d, &self.scene_camera.view_proj);
+        }
+        let light = self.lights.directional.as_ref().map(|d| d.direction);
+        let have_targets_changed = self.occlusion.prepare(
+            (&self.device, &self.queue),
+            occlusion,
+            (&self.camera3d, &self.scene_camera.view_proj),
+            light,
+        );
         if self.lights.sky.is_some() && self.sky_pass.is_none() {
             self.sky_pass = Some(crate::sky::SkyPass::new(
                 &self.device,
@@ -1900,12 +1927,12 @@ impl Graphics {
         }
         self.queue
             .write_buffer(&self.scene_buf, 0, bytemuck::bytes_of(&self.scene_uniform));
-        if have_maps_grown || have_clusters_grown {
+        if have_maps_grown || have_clusters_grown || have_targets_changed {
             self.scene_bg = self.shadows.bind_group(
                 &self.device,
                 &self.scene_bgl,
                 &self.scene_buf,
-                (&self.clusters, &self.ibl, &self.probes),
+                (&self.clusters, &self.ibl, &self.probes, &self.occlusion),
             );
         }
 
@@ -2505,6 +2532,12 @@ impl Graphics {
     /// see [`Frame::custom`].
     /// Flush what the painter has queued, then run `f` on the motion vectors right away; see
     /// [`Frame::custom_motion`].
+    /// The occlusion's result, for tests to read.
+    #[cfg(all(test, feature = "indexed", not(target_arch = "wasm32")))]
+    pub(crate) fn occlusion_texture(&self) -> Option<&wgpu::Texture> {
+        self.occlusion.texture()
+    }
+
     pub(crate) fn custom_motion_now(
         &mut self,
         frame: &mut Frame,
@@ -2755,6 +2788,24 @@ impl Graphics {
                 ),
                 &self.pass_timer,
             );
+        }
+
+        // The occlusion's depth prepass and passes, before the meshes that read them.
+        if frame.scene_open && self.occlusion.is_on() && !self.mesh_batcher.is_empty() {
+            if let Some(mut pass) = self.occlusion.begin_prepass(&mut encoder, &self.pass_timer) {
+                pass.set_bind_group(0, &self.camera3d_bg, &[]);
+                pass.set_bind_group(1, &self.scene_uniform_bg, &[]);
+                self.mesh_batcher.draw_prepass(
+                    (&self.device, &self.queue),
+                    &mut pass,
+                    Registries {
+                        meshes: &self.meshes,
+                        textures: &self.textures,
+                    },
+                    (self.camera3d.eye, &self.scene_camera.view_proj),
+                );
+            }
+            self.occlusion.finish(&mut encoder, &self.pass_timer);
         }
 
         // 3D meshes draw first, depth-tested, so the 2D layers (which do not write depth)

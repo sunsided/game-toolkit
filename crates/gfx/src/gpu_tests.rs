@@ -879,6 +879,7 @@ fn draw_quads_and_cast(
     entries.extend(Clusters::layout_entries());
     entries.extend(crate::ibl::Ibl::layout_entries());
     entries.push(crate::probes::Probes::layout_entry());
+    entries.push(crate::occlusion::Ao::layout_entry());
     let scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
         entries: &entries,
@@ -901,7 +902,13 @@ fn draw_quads_and_cast(
     });
     let ibl = crate::ibl::Ibl::new(device);
     let probes = crate::probes::Probes::new(device);
-    let scene_bg = shadows.bind_group(device, &scene_bgl, &scene_buf, (&clusters, &ibl, &probes));
+    let occlusion = crate::occlusion::Ao::new(device, false);
+    let scene_bg = shadows.bind_group(
+        device,
+        &scene_bgl,
+        &scene_buf,
+        (&clusters, &ibl, &probes, &occlusion),
+    );
     let scene_uniform_bgl = uniform_layout(device, wgpu::ShaderStages::VERTEX_FRAGMENT);
     let scene_uniform_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
@@ -4666,6 +4673,132 @@ impl crate::PostEffect for MotionProbe {
 
     fn uses_motion(&self) -> bool {
         true
+    }
+}
+
+/// The texels of the occlusion's result of a 64x64 scene: ambient occlusion, contact shadow,
+/// depth and 1.
+fn occlusion_texels(gfx: &crate::Graphics) -> Vec<[f32; 4]> {
+    let texture = gfx.occlusion_texture().expect("the occlusion's targets");
+    let device = gfx.device();
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("test.occlusion"),
+        size: 64 * 64 * 8,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(64 * 8),
+                rows_per_image: None,
+            },
+        },
+        texture.size(),
+    );
+    gfx.queue().submit([encoder.finish()]);
+    buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the copy is read back");
+    let bytes = buf.slice(..).get_mapped_range().expect("mapped");
+    bytes
+        .chunks(8)
+        .map(|t| {
+            std::array::from_fn(|i| half::f16::from_le_bytes([t[2 * i], t[2 * i + 1]]).to_f32())
+        })
+        .collect()
+}
+
+/// The occlusion darkens the ambient light on the floor by a wall, and with contact shadows
+/// the directional light there too, where no shadow map is; the floor away from the wall
+/// keeps its light.
+#[test]
+fn occlusion_darkens_the_floor_by_a_wall() {
+    // The floor's green by the wall and away from it, and with the occlusion its texels there.
+    let floor = |sun: bool, occlusion: bool| {
+        let gpu = gpu()?;
+        let config = crate::GraphicsConfig {
+            depth_format: Some(wgpu::TextureFormat::Depth32Float),
+            msaa_samples: 4,
+            hdr: true,
+            ..Default::default()
+        };
+        let mut gfx = crate::Graphics::offscreen(gpu, [64, 64], &config);
+        let quad = |gfx: &mut crate::Graphics, corners: [[f32; 3]; 4], n: [f32; 3]| {
+            let vertices = corners.map(|p| crate::MeshVertex::new(p, n));
+            gfx.create_mesh(&vertices, &[0_u16, 1, 2, 0, 2, 3])
+        };
+        let ground = [
+            [-1.0, 0.0, -3.0],
+            [-1.0, 0.0, 3.0],
+            [4.0, 0.0, 3.0],
+            [4.0, 0.0, -3.0],
+        ];
+        let ground = quad(&mut gfx, ground, [0.0, 1.0, 0.0]);
+        let wall = [
+            [0.0, 0.0, -3.0],
+            [0.0, 2.0, -3.0],
+            [0.0, 2.0, 3.0],
+            [0.0, 0.0, 3.0],
+        ];
+        let wall = quad(&mut gfx, wall, [1.0, 0.0, 0.0]);
+        gfx.lights = crate::Lights {
+            ambient: if sun { Color::BLACK } else { Color::WHITE },
+            ambient_intensity: 0.5,
+            // Low, from behind the wall: it would shade the floor by it, had it a shadow map.
+            directional: sun.then_some(crate::DirectionalLight {
+                direction: [-1.0, 0.3, 0.0],
+                color: Color::WHITE,
+                intensity: 1.0,
+                shadow: None,
+            }),
+            occlusion: occlusion.then(|| crate::Occlusion::new(0.5).with_contact_shadows(0.3)),
+            ..Default::default()
+        };
+        gfx.camera3d.eye = [3.0, 2.5, 0.0];
+        gfx.camera3d.target = [0.8, 0.0, 0.0];
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let mut painter = frame.painter(&mut gfx);
+        painter.mesh(ground, crate::transform::identity(), [1.0; 4]);
+        painter.mesh(wall, crate::transform::identity(), [1.0; 4]);
+        drop(painter);
+        gfx.present(frame);
+        let texels = occlusion.then(|| occlusion_texels(&gfx));
+        let at = |x: f32| {
+            let [px, py] = gfx.camera3d.world_to_screen([x, 0.0, 0.0], [64.0, 64.0])?;
+            let [px, py] = [px as u32, py as u32];
+            let texel = texels.as_ref().map(|t| t[(py * 64 + px) as usize]);
+            Some((presented(&gfx, [px, py])[1], texel))
+        };
+        Some((at(0.08)?, at(2.0)?))
+    };
+    for sun in [false, true] {
+        let Some(((open_near, _), (open_far, _))) = floor(sun, false) else {
+            return;
+        };
+        let light = if sun { "sun" } else { "ambient" };
+        assert!(
+            open_near.abs_diff(open_far) < 10 && open_far > 60,
+            "{light}: evenly lit without: {open_near} {open_far}"
+        );
+        let ((near, near_texel), (far, far_texel)) = floor(sun, true).expect("a GPU, as before");
+        let [near_texel, far_texel] = [near_texel, far_texel].map(|t| t.expect("texels"));
+        // Ambient occlusion in x, the contact shadow in y.
+        let i = usize::from(sun);
+        assert!(
+            near_texel[i] < 0.85 && far_texel[i] > 0.95,
+            "{light}: the occlusion by the wall and away from it: {near_texel:?} {far_texel:?}"
+        );
+        assert!(
+            far.abs_diff(open_far) < 10,
+            "{light}: away from the wall: {far} {open_far}"
+        );
+        assert!(near + 5 < far, "{light}: darker by the wall: {near} {far}");
     }
 }
 

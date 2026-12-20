@@ -198,6 +198,9 @@ pub struct Lights {
     /// [`Self::ambient`] and [`Self::environment`]'s diffuse light within it; see
     /// [`ProbeVolume`](crate::ProbeVolume). Needs HDR and a depth buffer.
     pub probes: Option<crate::ProbeVolume>,
+    /// Ambient occlusion and contact shadows from the depth of what the camera sees; see
+    /// [`Occlusion`](crate::Occlusion). Needs HDR and a depth buffer.
+    pub occlusion: Option<crate::Occlusion>,
 }
 
 /// A sky behind the 3D scene, in place of the clear colour: a gradient from the horizon up
@@ -250,6 +253,7 @@ impl Default for Lights {
             sky: None,
             environment: None,
             probes: None,
+            occlusion: None,
         }
     }
 }
@@ -316,6 +320,12 @@ pub(crate) struct SceneUniform {
     probes_cell: [f32; 4],
     /// xyz: probes along each axis.
     probes_counts: [u32; 4],
+    /// World to clip space as the occlusion's depth was drawn.
+    occlusion_view: Mat4,
+    /// xyz: the eye it was drawn from.
+    occlusion_eye: [f32; 4],
+    /// xyz: the camera's unit forward; w: 1 while the occlusion is in use, else 0.
+    occlusion_forward: [f32; 4],
 }
 
 /// Edge length of each directional shadow map, in texels.
@@ -600,7 +610,22 @@ impl SceneUniform {
             probes_min: [0.0; 4],
             probes_cell: [0.0; 4],
             probes_counts: [0; 4],
+            occlusion_view: [[0.0; 4]; 4],
+            occlusion_eye: [0.0; 4],
+            occlusion_forward: [0.0; 4],
         }
+    }
+
+    /// Darken the scene by the occlusion found in the depth that `camera` drew with
+    /// `view_proj`.
+    pub(crate) fn with_occlusion(mut self, camera: &Camera3D, view_proj: &Mat4) -> Self {
+        let [x, y, z] = camera.eye;
+        let forward: [f32; 3] = std::array::from_fn(|i| camera.target[i] - camera.eye[i]);
+        let len = forward.iter().map(|f| f * f).sum::<f32>().sqrt().max(1e-12);
+        self.occlusion_view = *view_proj;
+        self.occlusion_eye = [x, y, z, 0.0];
+        self.occlusion_forward = [forward[0] / len, forward[1] / len, forward[2] / len, 1.0];
+        self
     }
 
     /// Light the scene from the probes of `volume`.
@@ -675,11 +700,12 @@ mod tests {
     fn uniform_matches_the_wgsl_struct_size() {
         // 7 vec4s, a mat4, a vec4, 8 point lights of 4 vec4s, then a mat4 per outer area and a
         // vec4, the same for the clusters, a mat4 and 3 vec4s for the sky, and a vec4 for the
-        // environment: std140-compatible without padding.
+        // environment, 3 for the probes, a mat4 and 2 vec4s for the occlusion:
+        // std140-compatible without padding.
         let outer = 4 * MAX_DIRECTIONAL_SHADOWS + 2;
         assert_eq!(
             size_of::<SceneUniform>(),
-            (12 + 4 * MAX_POINT_LIGHTS + outer + 11) * 16
+            (12 + 4 * MAX_POINT_LIGHTS + outer + 17) * 16
         );
     }
 

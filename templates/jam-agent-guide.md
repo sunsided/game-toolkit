@@ -457,7 +457,14 @@ depth buffer) fills a box with light probes that catch light bouncing off the sc
 room, walls tint what stands near them and sides the lights miss are lit by the walls around
 them. `.with_per_frame(n)` probes look around again each frame (default 1; each draws the
 frame's meshes six times into a tiny target), so the bounce follows moving lights with a delay.
-Space probes about a room's or pillar's width apart and keep them out of walls. The default
+Space probes about a room's or pillar's width apart and keep them out of walls.
+`occlusion: Some(Occlusion::new(0.5).with_contact_shadows(0.3))` (needs HDR and a depth buffer)
+darkens creases, corners and the ground under things where the ambient light cannot reach
+(radius 0.5 units), and adds small shadows towards the directional light (0.3 units long) where
+things meet the ground, finer than the shadow maps. It works from the depth of the opaque meshes
+the camera sees: a depth prepass, then a pass over it, and the scene's shaders read the result,
+so only ambient light and the sun are darkened, not lamps. `.with_intensity(1.5)` darkens it
+more. Your own shaders get it with `scene_occlusion_at(world)` (x ambient, y sun). The default
 is the classic look: a white light from the upper right plus 25% ambient, no fog, no sky. Your own
 shaders get the same lighting by prepending `SCENE_WGSL` and binding
 `ctx.gfx.scene_bind_group()` at group 1: `scene_light(world, normal)` and
