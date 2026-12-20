@@ -537,7 +537,11 @@ before the 2D layers draw on top: ACES by default, or AgX with
 `ctx.gfx.tonemap.curve = TonemapCurve::Agx` (softer, and very bright colours fade to white
 instead of clipping to their hue). The clear colour goes through the tonemap too, so fog of the
 same colour meets it seamlessly. Tune `ctx.gfx.tonemap` (`Tonemap { exposure,
-bloom_threshold, bloom_knee, bloom_strength, curve }`; strength `0.0` turns bloom off) any frame.
+bloom_threshold, bloom_knee, bloom_strength, curve, auto_exposure }`; strength `0.0` turns bloom
+off) any frame. `auto_exposure: Some(AutoExposure::default())` meters the scene each frame and
+eases the exposure, as an eye adapts, towards bringing its mean brightness to `key` (0.18, mid
+grey), within `min`..`max` (1/16 to 16 times), at `speed` per second; `exposure` then scales
+the metered exposure. Dark backgrounds count too: lower `key` if a night scene gets too bright.
 `ctx.gfx.hdr_active()` is `false` where the device can't (it warns) and indexed colour skips
 it. The scene stays HDR until the first 2D content of the frame: `frame.custom` passes before
 that draw into it (build their pipelines for `ctx.gfx.scene_format()`, or read

@@ -8,10 +8,24 @@ struct HdrParams {
     strength: f32,
     // 0 ACES, 1 AgX.
     curve: u32,
+    // 1 when the exposure follows the scene (`exposure_tex`), else 0.
+    metered: u32,
+    // log2 of the mean luminance the metered exposure brings the scene to.
+    target_ev: f32,
+    // How far this frame's exposure moves from the last towards the wanted one, 0 to 1.
+    adapt: f32,
+    // Bounds of the metered exposure, in stops.
+    min_ev: f32,
+    max_ev: f32,
+    // To 48 bytes: WebGL2 binds uniforms only in multiples of 16.
+    _pad0: u32,
+    _pad1: u32,
 };
 
 @group(0) @binding(2) var<uniform> hdr: HdrParams;
 @group(0) @binding(3) var bloom_tex: texture_2d<f32>;
+// The metered exposure in stops, in the red channel of its one texel.
+@group(0) @binding(4) var exposure_tex: texture_2d<f32>;
 
 // Four bilinear taps one source texel off the pixel's centre, each averaging 2x2 texels: a 4x4
 // box of the source, which is twice the destination's size.
@@ -53,6 +67,30 @@ fn fs_up(in: VsOut) -> @location(0) vec4<f32> {
     c += textureSample(tex, samp, in.uv + vec2<f32>(t.x, -t.y)).rgb;
     c += textureSample(tex, samp, in.uv + vec2<f32>(-t.x, t.y)).rgb;
     return vec4<f32>(c / 16.0, 1.0);
+}
+
+// The metering chain's first level: log2 of the scene's luminance around the pixel.
+@fragment
+fn fs_meter(in: VsOut) -> @location(0) vec4<f32> {
+    let luminance = dot(box4(in.uv), vec3<f32>(0.2126, 0.7152, 0.0722));
+    return vec4<f32>(log2(max(luminance, 1e-5)), 0.0, 0.0, 1.0);
+}
+
+// A level of the metering chain from the one before, twice its size: the bilinear tap at the
+// middle of 2x2 texels is their mean.
+@fragment
+fn fs_mean(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(textureSample(tex, samp, in.uv).r, 0.0, 0.0, 1.0);
+}
+
+// This frame's exposure, from the mean of the chain's last level (`tex`) and the last frame's
+// (`bloom_tex`): part of the way towards what brings the mean to the target.
+@fragment
+fn fs_adapt(in: VsOut) -> @location(0) vec4<f32> {
+    let mean = textureLoad(tex, vec2<i32>(0), 0).r;
+    let wanted = clamp(hdr.target_ev - mean, hdr.min_ev, hdr.max_ev);
+    let last = textureLoad(bloom_tex, vec2<i32>(0), 0).r;
+    return vec4<f32>(mix(last, wanted, hdr.adapt), 0.0, 0.0, 1.0);
 }
 
 // Narkowicz's fit of the ACES filmic curve.
@@ -98,7 +136,11 @@ fn fs_tonemap(in: VsOut) -> @location(0) vec4<f32> {
     if hdr.strength > 0.0 {
         c += textureSample(bloom_tex, samp, in.uv).rgb * hdr.strength;
     }
-    let exposed = c * hdr.exposure;
+    var exposure = hdr.exposure;
+    if hdr.metered == 1u {
+        exposure *= exp2(textureLoad(exposure_tex, vec2<i32>(0), 0).r);
+    }
+    let exposed = c * exposure;
     if hdr.curve == 1u {
         return vec4<f32>(agx(exposed), 1.0);
     }

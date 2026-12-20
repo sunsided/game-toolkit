@@ -11,8 +11,11 @@
 //! a studio (`assets/studio.hdr`, an equirectangular HDR image: a softbox above, a warm strip
 //! light on one side and a cool one on the other).
 //!
-//! Keys: Space pauses the orbit, E switches the surroundings, T the tonemap between AgX and
-//! ACES, Esc quits.
+//! The exposure follows the scene's brightness (`Tonemap::auto_exposure`), so the three are
+//! equally bright on the whole; X fixes it.
+//!
+//! Keys: Space pauses the orbit, E switches the surroundings, X auto exposure, T the tonemap
+//! between AgX and ACES, Esc quits.
 
 use game_toolkit::prelude::*;
 
@@ -127,7 +130,7 @@ impl Game for Pbr {
         let studio = ctx.load_environment("studio.hdr")?;
 
         ctx.gfx.tonemap.curve = TonemapCurve::Agx;
-        ctx.gfx.tonemap.exposure = 1.4;
+        ctx.gfx.tonemap.auto_exposure = Some(AutoExposure::default());
         ctx.gfx.camera3d.target = [0.0, 0.6, 0.0];
         ctx.gfx.camera3d.design_aspect = Some(16.0 / 9.0);
         Ok(Self {
@@ -154,6 +157,14 @@ impl Game for Pbr {
                 Surroundings::Ambient => Surroundings::Sky,
                 Surroundings::Sky => Surroundings::Studio,
                 Surroundings::Studio => Surroundings::Ambient,
+            };
+        }
+        if ctx.input.key_pressed(Key::KeyX) {
+            let tonemap = &mut ctx.gfx.tonemap;
+            // Fixed, the exposure that suits the ambient light; metered, no compensation.
+            (tonemap.auto_exposure, tonemap.exposure) = match tonemap.auto_exposure {
+                Some(_) => (None, 1.4),
+                None => (Some(AutoExposure::default()), 1.0),
             };
         }
         if ctx.input.key_pressed(Key::KeyT) {
@@ -187,6 +198,11 @@ impl Game for Pbr {
     fn render(&mut self, ctx: &mut Context, frame: &mut Frame) {
         let curve = ctx.gfx.tonemap.curve;
         let surroundings = self.surroundings;
+        let exposure = if ctx.gfx.tonemap.auto_exposure.is_some() {
+            "auto"
+        } else {
+            "fixed"
+        };
         let hdr = ctx.gfx.hdr_active();
         let mut p = frame.painter(&mut ctx.gfx);
         p.clear([0.05, 0.05, 0.07, 1.0]);
@@ -221,7 +237,7 @@ impl Game for Pbr {
         p.text(
             [16.0, 16.0],
             &format!(
-                "23_pbr ({status}, {curve:?}, {surroundings:?}): metallic 0 to 1 along -z, roughness 0 to 1 along +x. Space orbit, E surroundings, T tonemap"
+                "23_pbr ({status}, {curve:?}, {surroundings:?}, {exposure} exposure): metallic 0 to 1 along -z, roughness 0 to 1 along +x. Space orbit, E surroundings, X exposure, T tonemap"
             ),
             18.0,
             [0.9, 0.9, 0.95, 1.0],

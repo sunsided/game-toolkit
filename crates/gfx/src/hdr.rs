@@ -14,10 +14,15 @@ pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Most levels of the bloom chain; each is half the size of the one before.
 const LEVELS: usize = 6;
 
+/// Edge of the metering chain's first level, a power of two so each level halves exactly.
+const METER_SIZE: u32 = 256;
+
 /// Exposure and bloom of the HDR scene ([`crate::Graphics::tonemap`]), read each frame.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Tonemap {
-    /// Scales the scene before the tonemap: above 1 brightens, below 1 darkens.
+    /// Scales the scene before the tonemap: above 1 brightens, below 1 darkens. With
+    /// [`Self::auto_exposure`] it scales the metered exposure, as a camera's exposure
+    /// compensation does.
     pub exposure: f32,
     /// Brightness (largest linear channel) from which the scene blooms.
     pub bloom_threshold: f32,
@@ -27,6 +32,39 @@ pub struct Tonemap {
     pub bloom_strength: f32,
     /// The curve that maps the scene's light onto the screen.
     pub curve: TonemapCurve,
+    /// Exposure that follows the scene's brightness; `None` keeps it fixed at
+    /// [`Self::exposure`].
+    pub auto_exposure: Option<AutoExposure>,
+}
+
+/// An exposure that follows the scene ([`Tonemap::auto_exposure`]), as an eye or a camera
+/// adapts: it meters the mean brightness of the scene (the geometric mean of its luminance,
+/// so a few bright lights don't darken everything) and eases the exposure towards the one
+/// that brings that mean to [`Self::key`]. Runs on the GPU, a few small passes a frame.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct AutoExposure {
+    /// The brightness the scene's mean is brought to: 0.18 is a mid grey; higher for a
+    /// brighter picture.
+    pub key: f32,
+    /// Least exposure the metering may choose, e.g. 1/16: a dark scene is lifted no more.
+    pub min: f32,
+    /// Most exposure the metering may choose, e.g. 16: a bright scene is dimmed no more.
+    pub max: f32,
+    /// How fast the exposure follows, per second: after `1 / speed` seconds it has gone about
+    /// two thirds of the way. The first metered frame takes it at once.
+    pub speed: f32,
+}
+
+/// A mid grey, between 1/16 and 16 times, two thirds of the way in half a second.
+impl Default for AutoExposure {
+    fn default() -> Self {
+        Self {
+            key: 0.18,
+            min: 1.0 / 16.0,
+            max: 16.0,
+            speed: 2.0,
+        }
+    }
 }
 
 /// How [`Tonemap`] rolls off highlights.
@@ -49,6 +87,7 @@ impl Default for Tonemap {
             bloom_knee: 0.5,
             bloom_strength: 0.18,
             curve: TonemapCurve::Aces,
+            auto_exposure: None,
         }
     }
 }
@@ -63,7 +102,16 @@ struct Params {
     strength: f32,
     /// 0 ACES, 1 AgX.
     curve: u32,
-    _pad: [u32; 3],
+    /// 1 with [`Tonemap::auto_exposure`].
+    metered: u32,
+    /// log2 of [`AutoExposure::key`].
+    target_ev: f32,
+    /// How far the metered exposure moves this frame, 0 to 1.
+    adapt: f32,
+    /// log2 of [`AutoExposure::min`] and [`AutoExposure::max`].
+    min_ev: f32,
+    max_ev: f32,
+    _pad: [u32; 2],
 }
 
 /// Why the adapter can't run the HDR target with `sample_count` samples, if it can't.
@@ -115,6 +163,8 @@ struct Views {
     /// `up[i]` reads level `i + 1` (adds onto level `i`).
     up: Vec<wgpu::BindGroup>,
     tonemap: wgpu::BindGroup,
+    /// Reads the scene into the metering chain's first level.
+    meter: wgpu::BindGroup,
     /// Without MSAA, where `scene` is what the passes draw into: the copy of it that a custom
     /// pass reads, made when the first one asks.
     copy: std::sync::OnceLock<wgpu::TextureView>,
@@ -131,8 +181,30 @@ pub(crate) struct Hdr {
     up: wgpu::RenderPipeline,
     tonemap: wgpu::RenderPipeline,
     views: Views,
+    metering: Metering,
     /// Width and height of the scene.
     size: [u32; 2],
+}
+
+/// The exposure that follows the scene: a chain that reduces the log-luminance of the scene to
+/// its mean, and the exposure of the last frame and this one, a texel each. Never resized, so
+/// the exposure carries over a resize.
+struct Metering {
+    meter: wgpu::RenderPipeline,
+    mean: wgpu::RenderPipeline,
+    adapt: wgpu::RenderPipeline,
+    /// The chain's levels, from [`METER_SIZE`] down to one texel.
+    levels: Vec<wgpu::TextureView>,
+    /// `means[i]` reads level `i` (writes level `i + 1`).
+    means: Vec<wgpu::BindGroup>,
+    /// Reads the last level and the last frame's exposure.
+    adapting: wgpu::BindGroup,
+    /// The last frame's exposure, a copy of `current`.
+    last: wgpu::TextureView,
+    /// This frame's exposure, which the tonemap reads.
+    current: wgpu::TextureView,
+    /// When the exposure was last metered; `None` takes the next metered frame at once.
+    metered_at: std::sync::Mutex<Option<web_time::Instant>>,
 }
 
 impl Hdr {
@@ -181,6 +253,7 @@ impl Hdr {
                     count: None,
                 },
                 texture(3),
+                texture(4),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -239,7 +312,66 @@ impl Hdr {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let views = Views::new(device, &layout, &sampler, &params, sample_count, size);
+        let one_texel = |label| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d::default(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: HDR_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_SRC
+                        | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let (last, current) = (one_texel("hdr.exposure.last"), one_texel("hdr.exposure"));
+        let chain = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("hdr.meter"),
+            size: wgpu::Extent3d {
+                width: METER_SIZE,
+                height: METER_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: METER_SIZE.ilog2() + 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let levels: Vec<_> = (0..chain.mip_level_count())
+            .map(|level| {
+                chain.create_view(&wgpu::TextureViewDescriptor {
+                    base_mip_level: level,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let shared = (&layout, &sampler, &params);
+        // Every pass but the tonemap binds the last exposure at 4: none of them draws into it.
+        let means = levels
+            .windows(2)
+            .map(|w| bind_group(device, shared, &w[0], &last, &last))
+            .collect();
+        let last_level = levels.last().expect("at least one level");
+        let metering = Metering {
+            meter: pipeline("fs_meter", HDR_FORMAT, None, 1),
+            mean: pipeline("fs_mean", HDR_FORMAT, None, 1),
+            adapt: pipeline("fs_adapt", HDR_FORMAT, None, 1),
+            adapting: bind_group(device, shared, last_level, &last, &last),
+            means,
+            levels,
+            last,
+            current,
+            metered_at: std::sync::Mutex::new(None),
+        };
+        let views = Views::new(device, shared, &metering, sample_count, size);
         Self {
             sample_count,
             layout,
@@ -250,6 +382,7 @@ impl Hdr {
             up,
             tonemap,
             views,
+            metering,
             size,
         }
     }
@@ -258,9 +391,8 @@ impl Hdr {
     pub fn resize(&mut self, device: &wgpu::Device, size: [u32; 2]) {
         self.views = Views::new(
             device,
-            &self.layout,
-            &self.sampler,
-            &self.params,
+            (&self.layout, &self.sampler, &self.params),
+            &self.metering,
             self.sample_count,
             size,
         );
@@ -385,6 +517,7 @@ impl Hdr {
         source: Option<&wgpu::TextureView>,
         timer: &PassTimer,
     ) {
+        let auto = settings.auto_exposure;
         let params = Params {
             exposure: settings.exposure,
             threshold: settings.bloom_threshold,
@@ -394,15 +527,46 @@ impl Hdr {
                 TonemapCurve::Aces => 0,
                 TonemapCurve::Agx => 1,
             },
-            _pad: [0; 3],
+            metered: u32::from(auto.is_some()),
+            target_ev: auto.map_or(0.0, |a| a.key.max(1e-4).log2()),
+            adapt: self.metering.adapt(auto.map(|a| a.speed)),
+            min_ev: auto.map_or(0.0, |a| a.min.max(1e-4).log2()),
+            max_ev: auto.map_or(0.0, |a| a.max.max(a.min).max(1e-4).log2()),
+            _pad: [0; 2],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
 
         let v = &self.views;
+        let m = &self.metering;
+        if auto.is_some() {
+            let clear = wgpu::LoadOp::Clear(wgpu::Color::BLACK);
+            let metering = || timer.writes("hdr.exposure");
+            fullscreen(
+                encoder,
+                &m.meter,
+                &v.meter,
+                &m.levels[0],
+                None,
+                clear,
+                metering(),
+            );
+            for (bg, level) in m.means.iter().zip(&m.levels[1..]) {
+                fullscreen(encoder, &m.mean, bg, level, None, clear, metering());
+            }
+            fullscreen(
+                encoder,
+                &m.adapt,
+                &m.adapting,
+                &m.current,
+                None,
+                clear,
+                metering(),
+            );
+        }
         // The two passes that read the scene itself.
         let read = |bloom| {
             let shared = (&self.layout, &self.sampler, &self.params);
-            source.map(|source| bind_group(device, shared, source, bloom))
+            source.map(|source| bind_group(device, shared, source, bloom, &m.current))
         };
         let (prefilter, tonemap) = match source {
             Some(source) => (read(source), read(&v.levels[0])),
@@ -442,15 +606,43 @@ impl Hdr {
             clear,
             timer.writes("hdr.tonemap"),
         );
+        if auto.is_some() {
+            encoder.copy_texture_to_texture(
+                m.current.texture().as_image_copy(),
+                m.last.texture().as_image_copy(),
+                wgpu::Extent3d::default(),
+            );
+        }
+    }
+}
+
+impl Metering {
+    /// How far this frame's exposure moves towards the wanted one at `speed` (`None`: not
+    /// metered): all the way on the first metered frame, else by the time since the last.
+    fn adapt(&self, speed: Option<f32>) -> f32 {
+        let mut metered_at = self
+            .metered_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(speed) = speed else {
+            *metered_at = None;
+            return 1.0;
+        };
+        let now = web_time::Instant::now();
+        let adapt = metered_at.map_or(1.0, |at| {
+            let dt = now.duration_since(at).as_secs_f32();
+            1.0 - (-speed.max(0.0) * dt).exp()
+        });
+        *metered_at = Some(now);
+        adapt
     }
 }
 
 impl Views {
     fn new(
         device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        sampler: &wgpu::Sampler,
-        params: &wgpu::Buffer,
+        shared: (&wgpu::BindGroupLayout, &wgpu::Sampler, &wgpu::Buffer),
+        metering: &Metering,
         sample_count: u32,
         size: [u32; 2],
     ) -> Self {
@@ -503,13 +695,15 @@ impl Views {
             side = [(side[0] / 2).max(1), (side[1] / 2).max(1)];
             levels.push(target("hdr.bloom", side, 1, sampled));
         }
-        let bind = |src, bloom| bind_group(device, (layout, sampler, params), src, bloom);
+        let last = &metering.last;
+        let bind = |src, bloom| bind_group(device, shared, src, bloom, last);
         // Bindings 0 and 3 must differ where a pass writes level 0; the scene is never written
         // by the bloom passes.
         let prefilter = bind(&scene, &scene);
         let down = levels.windows(2).map(|w| bind(&w[0], &scene)).collect();
         let up = levels.windows(2).map(|w| bind(&w[1], &scene)).collect();
-        let tonemap = bind(&scene, &levels[0]);
+        let tonemap = bind_group(device, shared, &scene, &levels[0], &metering.current);
+        let meter = bind(&scene, &scene);
         Self {
             msaa,
             scene,
@@ -518,17 +712,19 @@ impl Views {
             down,
             up,
             tonemap,
+            meter,
             copy: std::sync::OnceLock::new(),
         }
     }
 }
 
-/// The bind group of a pass that reads `src`, and `bloom` at binding 3.
+/// The bind group of a pass that reads `src`, `bloom` at binding 3 and `exposure` at 4.
 fn bind_group(
     device: &wgpu::Device,
     (layout, sampler, params): (&wgpu::BindGroupLayout, &wgpu::Sampler, &wgpu::Buffer),
     src: &wgpu::TextureView,
     bloom: &wgpu::TextureView,
+    exposure: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("hdr.bg"),
@@ -549,6 +745,10 @@ fn bind_group(
             wgpu::BindGroupEntry {
                 binding: 3,
                 resource: wgpu::BindingResource::TextureView(bloom),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(exposure),
             },
         ],
     })

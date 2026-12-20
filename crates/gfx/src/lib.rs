@@ -73,7 +73,7 @@ pub use custom::CustomPass;
 pub use draw::{RectDraw, SpriteDraw, TextDraw};
 pub use frame::Frame;
 pub use graphics::Graphics;
-pub use hdr::{HDR_FORMAT, Tonemap, TonemapCurve};
+pub use hdr::{AutoExposure, HDR_FORMAT, Tonemap, TonemapCurve};
 pub use ibl::{Environment, EnvironmentId};
 #[cfg(feature = "indexed")]
 pub use indexed::{
