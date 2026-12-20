@@ -42,8 +42,12 @@ enum Output {
         surface: wgpu::Surface<'static>,
         window: Arc<Window>,
     },
-    /// Into a texture, with no window ([`Graphics::headless`]).
-    Texture(wgpu::Texture),
+    /// Into a texture ([`Graphics::headless`]), with the window that is not drawn on, if any
+    /// ([`Graphics::offscreen_window`]).
+    Texture {
+        texture: wgpu::Texture,
+        window: Option<Arc<Window>>,
+    },
 }
 
 /// The adapter and the device made on it.
@@ -395,6 +399,24 @@ impl Graphics {
         Ok(Self::offscreen(gpu, [width, height], config))
     }
 
+    /// Like [`Self::headless`], at the window's size, but keeping the window for what needs
+    /// one ([`Self::window`], egui): frames go into [`Self::output_texture`] and never onto
+    /// the window, so nothing waits for the compositor to show it. For scripted runs that save
+    /// screenshots while the window is hidden, where a compositor sends no frame callbacks and
+    /// a game drawing onto the window pauses. `GraphicsConfig::vsync` has no meaning here.
+    ///
+    /// Fails like [`Self::headless`].
+    pub async fn offscreen_window(window: Arc<Window>, config: &GraphicsConfig) -> Result<Self> {
+        let size = window.inner_size();
+        let instance = instance(config).await;
+        let gpu = Gpu::request(&instance, None, config).await?;
+        let mut gfx = Self::offscreen(gpu, [size.width, size.height], config);
+        if let Output::Texture { window: slot, .. } = &mut gfx.output {
+            *slot = Some(window);
+        }
+        Ok(gfx)
+    }
+
     /// A [`Self::headless`] one on a device that exists already.
     pub(crate) fn offscreen(gpu: Gpu, size: [u32; 2], config: &GraphicsConfig) -> Self {
         let max_side = gpu.device.limits().max_texture_dimension_2d;
@@ -421,7 +443,10 @@ impl Graphics {
             ),
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
-        let output = Output::Texture(output_texture(&gpu.device, &surface_config));
+        let output = Output::Texture {
+            texture: output_texture(&gpu.device, &surface_config),
+            window: None,
+        };
         Self::build(gpu, surface_config, output, config)
     }
 
@@ -793,7 +818,7 @@ impl Graphics {
         self.surface_config.height = height;
         match &mut self.output {
             Output::Window { surface, .. } => surface.configure(&self.device, &self.surface_config),
-            Output::Texture(texture) => {
+            Output::Texture { texture, .. } => {
                 *texture = output_texture(&self.device, &self.surface_config);
             }
         }
@@ -1092,21 +1117,27 @@ impl Graphics {
     /// # Panics
     ///
     /// On a [headless](Self::headless) `Graphics`, which has none; see [`Self::output_texture`].
+    /// One made with [`Self::offscreen_window`] has its window.
     pub fn window(&self) -> &Arc<Window> {
         match &self.output {
-            Output::Window { window, .. } => window,
-            Output::Texture(_) => panic!("a headless Graphics has no window"),
+            Output::Window { window, .. }
+            | Output::Texture {
+                window: Some(window),
+                ..
+            } => window,
+            Output::Texture { window: None, .. } => panic!("a headless Graphics has no window"),
         }
     }
 
-    /// The texture a [headless](Self::headless) `Graphics` draws its frames into: an
+    /// The texture a [headless](Self::headless) or [offscreen](Self::offscreen_window)
+    /// `Graphics` draws its frames into: an
     /// `Rgba8UnormSrgb` one of [`Self::window_size`] pixels that can be copied from and bound.
     /// It holds the last frame given to [`Self::present`]; a [`Self::resize`] replaces it.
-    /// `None` with a window.
+    /// `None` when frames go onto a window.
     pub fn output_texture(&self) -> Option<&wgpu::Texture> {
         match &self.output {
             Output::Window { .. } => None,
-            Output::Texture(texture) => Some(texture),
+            Output::Texture { texture, .. } => Some(texture),
         }
     }
 
@@ -1948,11 +1979,11 @@ impl Graphics {
                 | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(t),
                 other => anyhow::bail!("surface unavailable: {other:?}"),
             },
-            Output::Texture(_) => None,
+            Output::Texture { .. } => None,
         };
         let texture = match (&surface_texture, &self.output) {
             (Some(surface_texture), _) => &surface_texture.texture,
-            (None, Output::Texture(texture)) => texture,
+            (None, Output::Texture { texture, .. }) => texture,
             (None, Output::Window { .. }) => unreachable!("a window's frame has its texture"),
         };
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -2008,7 +2039,7 @@ impl Graphics {
         let shot_path = self.pending_screenshot.take();
         let shown = match (&frame.surface_texture, &self.output) {
             (Some(surface_texture), _) => Some(&surface_texture.texture),
-            (None, Output::Texture(texture)) => Some(texture),
+            (None, Output::Texture { texture, .. }) => Some(texture),
             (None, Output::Window { .. }) => None,
         };
         if let (Some(path), Some(texture)) = (&shot_path, shown) {

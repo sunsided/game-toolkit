@@ -90,10 +90,33 @@ pub(crate) fn create_window(
     Ok(Arc::new(event_loop.create_window(attrs)?))
 }
 
+/// The environment variable that makes [`crate::run`] draw offscreen: frames go into a
+/// texture, never onto the window, so they don't wait for a compositor that is not showing
+/// the window. `request_screenshot` saves them as usual.
+pub(crate) const OFFSCREEN_VAR: &str = "GAME_TOOLKIT_OFFSCREEN";
+
+/// Whether [`OFFSCREEN_VAR`] is set to something other than empty, `0` or `false`. Always
+/// `false` on the web, where the browser shows the canvas.
+pub(crate) fn offscreen_requested() -> bool {
+    !cfg!(target_arch = "wasm32")
+        && std::env::var(OFFSCREEN_VAR).is_ok_and(|v| !matches!(v.trim(), "" | "0" | "false"))
+}
+
 /// Initialize the GPU and the asset store. Awaited with `pollster` on native; on the web it
-/// runs as a browser task because adapter/device requests resolve as JS promises.
-pub(crate) async fn init_parts(window: Arc<Window>, config: AppConfig) -> Result<Parts> {
-    let gfx = game_toolkit_gfx::Graphics::new(window, &config.graphics_config()).await?;
+/// runs as a browser task because adapter/device requests resolve as JS promises. `offscreen`
+/// draws into a texture instead of onto the window ([`offscreen_requested`]).
+pub(crate) async fn init_parts(
+    window: Arc<Window>,
+    config: AppConfig,
+    offscreen: bool,
+) -> Result<Parts> {
+    let graphics = config.graphics_config();
+    let gfx = if offscreen {
+        log::info!("{OFFSCREEN_VAR} is set: drawing offscreen, the window stays blank");
+        game_toolkit_gfx::Graphics::offscreen_window(window, &graphics).await?
+    } else {
+        game_toolkit_gfx::Graphics::new(window, &graphics).await?
+    };
     let assets = open_assets(&config).await?;
     Ok(Parts { gfx, assets })
 }
