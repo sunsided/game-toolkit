@@ -13,13 +13,12 @@
 ///     with_density(density): f32,
 ///     with_height(height): Some(HeightFog),
 /// });
-/// with_setters!(<'a> MaterialDesc<'a> { with_blend(blend): MaterialBlend });
 /// ```
 #[doc(hidden)]
 #[macro_export]
 macro_rules! with_setters {
-    ($(<$lt:lifetime>)? $ty:ty { $($body:tt)* }) => {
-        impl$(<$lt>)? $ty {
+    ($ty:ty { $($body:tt)* }) => {
+        impl $ty {
             $crate::with_setters!(@fields $($body)*);
         }
     };

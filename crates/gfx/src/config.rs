@@ -51,8 +51,9 @@ pub type DeviceFactory = std::sync::Arc<
 
 /// Settings for [`Graphics::new`](crate::Graphics::new).
 ///
-/// Construct it with `..Default::default()` so fields added in future minor releases don't
-/// break your call site. Games usually set these through `AppConfig`, which forwards them.
+/// Make it with `GraphicsConfig::default()` and the `with_*` setters, or assign its fields; it
+/// is `#[non_exhaustive]`, so fields added in later releases don't break your call site. Games
+/// usually set these through `AppConfig`, which forwards them.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct GraphicsConfig {
