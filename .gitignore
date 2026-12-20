@@ -4,3 +4,5 @@
 .task/
 dist/
 .playwright-mcp/
+# The DLAA example builds outside the workspace.
+/examples/22_dlaa/target
