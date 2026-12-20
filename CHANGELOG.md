@@ -36,6 +36,10 @@ All notable changes to this project are documented here. The format is based on
   prefiltered cube, sharp or blurred by their roughness. Your own WGSL reads them with
   `scene_ambient(normal)` and `scene_reflected(direction, roughness)`. Example `23_pbr` switches
   between the ambient light, the sky and a studio image with E.
+- Auto exposure. `Tonemap::auto_exposure: Some(AutoExposure { key, min, max, speed })` meters
+  the HDR scene every frame (the geometric mean of its luminance, reduced on the GPU without a
+  read-back, so it runs on WebGL2 too) and eases the exposure towards the one that brings it to
+  `key`, within `min`..`max`; `exposure` scales the result. Example `23_pbr` has it on (X).
 
 ### Changed
 
@@ -43,6 +47,8 @@ All notable changes to this project are documented here. The format is based on
   texture and its strength. Metals now mirror the ambient light instead of keeping a third of
   their diffuse light, so models look different. `MaterialData` has the new fields
   `metallic_roughness_texture`, `occlusion_texture` and `occlusion_strength`.
+- `Tonemap` has a new field, `auto_exposure`: add `auto_exposure: None` or
+  `..Default::default()` where a literal named every field.
 - `Lights` has a new field, `environment`: add `environment: None` or `..Default::default()`
   where a literal named every field.
 - `MaterialDesc` has a new field, `surface_mapped`: write `MaterialDesc::new(..)` with the

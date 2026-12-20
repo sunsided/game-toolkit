@@ -1374,6 +1374,67 @@ fn tonemap_maps_scene_values_through_aces() {
     }
 }
 
+/// Auto exposure brings the scene's mean to the key at once on its first frame, whatever the
+/// scene's brightness, within its bounds; at speed 0 it then holds that exposure.
+#[test]
+fn auto_exposure_brings_the_mean_to_the_key_and_holds_at_speed_zero() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let size = [8, 8];
+    let hdr = crate::hdr::Hdr::new(&device, FORMAT, 1, size);
+    let frame = |value: f32, settings: &crate::Tonemap| {
+        fill_hdr(&queue, hdr.scene_texture(), size, |_, _| value);
+        let (tex, view) = target(&device, size);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let out = Targets {
+            color: &view,
+            resolve: None,
+            depth: None,
+        };
+        let timer = PassTimer::default();
+        hdr.resolve(
+            (&device, &queue),
+            &mut encoder,
+            &out,
+            settings,
+            None,
+            &timer,
+        );
+        read_back(&device, &queue, encoder, &tex, size)[0]
+    };
+    let held = crate::Tonemap {
+        auto_exposure: Some(crate::AutoExposure {
+            speed: 0.0,
+            ..Default::default()
+        }),
+        ..no_bloom()
+    };
+    let grey = aces_srgb(0.18);
+    for value in [0.02, 0.18, 2.0] {
+        // A frame without it, so the next one meters afresh.
+        frame(value, &no_bloom());
+        let px = frame(value, &held);
+        assert!(px.abs_diff(grey) <= 3, "{value}: {px}, want {grey}");
+    }
+    frame(0.0, &no_bloom());
+    let dim = frame(1e-4, &held);
+    let want = aces_srgb(1e-4 * 16.0);
+    assert!(
+        dim.abs_diff(want) <= 2,
+        "lifted at most 16 times: {dim}, want {want}"
+    );
+
+    frame(0.0, &no_bloom());
+    frame(0.18, &held);
+    let px = frame(5.0, &held);
+    let want = aces_srgb(5.0);
+    assert!(
+        px.abs_diff(want) <= 2,
+        "speed 0 holds the exposure: {px}, want {want}"
+    );
+}
+
 /// The sRGB bytes of linear `rgb` after AgX, as `hdr.wgsl` computes it.
 fn agx_srgb(rgb: [f32; 3]) -> [u8; 3] {
     let mul = |m: [[f32; 3]; 3], v: [f32; 3]| {

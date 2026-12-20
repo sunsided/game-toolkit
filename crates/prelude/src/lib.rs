@@ -38,10 +38,10 @@ pub mod prelude {
     };
     pub use game_toolkit_core::{AppConfig, Context, Game, GameEvent, Rng, Time, asset_root, run};
     pub use game_toolkit_gfx::{
-        Align, BAYER_WGSL, BitmapFont, BlendMode, Camera, Camera2D, Camera3D, CircleInstance,
-        Color, CustomPass, DeviceFactory, DeviceHook, DeviceRequirementsError, DirectionalLight,
-        DirectionalShadow, Environment, EnvironmentId, Fog, Frame, Glyph, Graphics, GridLayout,
-        HDR_FORMAT, HeightFog, InstanceFactory, InstanceSetId, Layer, Lights,
+        Align, AutoExposure, BAYER_WGSL, BitmapFont, BlendMode, Camera, Camera2D, Camera3D,
+        CircleInstance, Color, CustomPass, DeviceFactory, DeviceHook, DeviceRequirementsError,
+        DirectionalLight, DirectionalShadow, Environment, EnvironmentId, Fog, Frame, Glyph,
+        Graphics, GridLayout, HDR_FORMAT, HeightFog, InstanceFactory, InstanceSetId, Layer, Lights,
         MATERIAL_NORMAL_MAP_WGSL, MATERIAL_SURFACE_MAP_WGSL, MATERIAL_TEXTURE_WGSL, MATERIAL_WGSL,
         MAX_DIRECTIONAL_SHADOWS, MAX_POINT_LIGHTS, MAX_POINT_SHADOWS, MESH_WGSL, Mat4,
         MaterialBlend, MaterialDesc, MaterialId, MeshBuffers, MeshId, MeshIndex, MeshInstance,
