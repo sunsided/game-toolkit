@@ -55,6 +55,16 @@ All notable changes to this project are documented here. The format is based on
   once more each time; `per_frame` of them look around each frame, so the light follows moving
   lights and objects with a delay. Fragment passes only, so it runs on WebGL2 too. Needs HDR
   and a depth buffer. Example `24_probes` (G).
+- Ambient occlusion and contact shadows: `Lights::occlusion: Some(Occlusion::new(radius)
+  .with_contact_shadows(length))`. A depth prepass draws the opaque meshes in view with their
+  own vertex stages; a pass over that depth finds how much of the sky around each pixel's
+  surface the geometry nearby shuts out (ground-truth ambient occlusion over two slices, with a
+  4x4 pattern that a depth-aware blur averages out), and marches a short ray towards the
+  directional light for the small shadows where things meet the ground. The scene's shaders
+  darken only the ambient light (and what the environment mirrors) and the directional light
+  by them, so lamps are not darkened as by an effect over the finished picture. Your own
+  shaders read it with `scene_occlusion_at(world)`. Fragment passes only, so it runs on WebGL2
+  too. Needs HDR and a depth buffer. Example `23_pbr` (O).
 - Motion vectors for the scene stage: an effect whose `PostEffect::uses_motion` returns `true`
   gets `PostPass::motion`, per pixel where it was on screen the frame before minus where it is
   now, in pixels. Moving instances say where they were with `MeshInstance::with_previous`;
@@ -78,7 +88,8 @@ All notable changes to this project are documented here. The format is based on
   `metallic_roughness_texture`, `occlusion_texture` and `occlusion_strength`.
 - `Tonemap` has a new field, `auto_exposure`: add `auto_exposure: None` or
   `..Default::default()` where a literal named every field.
-- `Lights` has new fields, `environment` and `probes`: add `environment: None, probes: None` or
+- `Lights` has new fields, `environment`, `probes` and `occlusion`: add
+  `environment: None, probes: None, occlusion: None` or
   `..Default::default()` where a literal named every field.
 - `MaterialDesc` has a new field, `surface_mapped`: write `MaterialDesc::new(..)` with the
   `with_*` methods where a literal named every field.

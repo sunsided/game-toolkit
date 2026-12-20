@@ -18,8 +18,11 @@
 //! (`MeshInstance::with_subsurface`): wax, jade and a thin leaf. Their shadow lines are soft,
 //! and they glow when a lamp passes behind them; S turns it off to compare.
 //!
-//! Keys: Space pauses the orbit, E switches the surroundings, S subsurface scattering, X auto
-//! exposure, T the tonemap between AgX and ACES, Esc quits.
+//! Ambient occlusion and contact shadows (`Lights::occlusion`) darken the floor under the
+//! spheres and the creases between them; O turns them off to compare.
+//!
+//! Keys: Space pauses the orbit, E switches the surroundings, S subsurface scattering, O the
+//! occlusion, X auto exposure, T the tonemap between AgX and ACES, Esc quits.
 
 use game_toolkit::prelude::*;
 
@@ -47,6 +50,8 @@ struct Pbr {
     surroundings: Surroundings,
     /// Whether the wax, jade and leaf let light under their surface.
     scatter: bool,
+    /// Ambient occlusion and contact shadows on.
+    occlusion: bool,
     orbit: bool,
     angle: f32,
 }
@@ -147,6 +152,7 @@ impl Game for Pbr {
             studio,
             surroundings: Surroundings::Studio,
             scatter: true,
+            occlusion: true,
             orbit: true,
             angle: 0.6,
         })
@@ -168,6 +174,9 @@ impl Game for Pbr {
         }
         if ctx.input.key_pressed(Key::KeyS) {
             self.scatter = !self.scatter;
+        }
+        if ctx.input.key_pressed(Key::KeyO) {
+            self.occlusion = !self.occlusion;
         }
         if ctx.input.key_pressed(Key::KeyX) {
             let tonemap = &mut ctx.gfx.tonemap;
@@ -191,6 +200,9 @@ impl Game for Pbr {
         ctx.gfx.camera3d.eye = [7.5 * s, 3.2, 7.5 * c];
         let t = ctx.time.elapsed.as_secs_f32();
         light(ctx, t);
+        ctx.gfx.lights.occlusion = self
+            .occlusion
+            .then(|| Occlusion::new(0.6).with_contact_shadows(0.25));
         match self.surroundings {
             Surroundings::Ambient => {}
             Surroundings::Sky => {
@@ -209,6 +221,7 @@ impl Game for Pbr {
         let curve = ctx.gfx.tonemap.curve;
         let surroundings = self.surroundings;
         let scatter = if self.scatter { "on" } else { "off" };
+        let occlusion = if self.occlusion { "on" } else { "off" };
         let exposure = if ctx.gfx.tonemap.auto_exposure.is_some() {
             "auto"
         } else {
@@ -268,7 +281,7 @@ impl Game for Pbr {
         p.text(
             [16.0, 16.0],
             &format!(
-                "23_pbr ({status}, {curve:?}, {surroundings:?}, {exposure} exposure, scatter {scatter}): metallic 0 to 1 along -z, roughness 0 to 1 along +x. Space orbit, E surroundings, S scatter, X exposure, T tonemap"
+                "23_pbr ({status}, {curve:?}, {surroundings:?}, {exposure} exposure, scatter {scatter}, occlusion {occlusion}): metallic 0 to 1 along -z, roughness 0 to 1 along +x. Space orbit, E surroundings, S scatter, O occlusion, X exposure, T tonemap"
             ),
             18.0,
             [0.9, 0.9, 0.95, 1.0],

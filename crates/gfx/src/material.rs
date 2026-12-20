@@ -286,6 +286,8 @@ struct Material {
     pipelines: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
     /// Depth-only, into the shadow maps, when it casts shadows.
     shadow: Option<wgpu::RenderPipeline>,
+    /// Depth-only, into the depth of the occlusion prepass, unless it is transparent.
+    prepass: Option<wgpu::RenderPipeline>,
 }
 
 impl Material {
@@ -374,19 +376,19 @@ impl Material {
         // Depth only: a fragment stage is there just to discard, with the texture it may read.
         let shadow_fragment = has_shadow_fragment(desc.wgsl);
         let shadow_textured = shadow_fragment && textured;
-        let shadow = desc.casts_shadows.then(|| {
-            let mut groups = vec![Some(setup.camera_bgl), Some(setup.scene_uniform_bgl)];
-            if shadow_textured {
-                groups.push(Some(setup.texture_bgl));
-            }
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("mesh.shadow.layout"),
-                bind_group_layouts: &groups,
-                immediate_size: 0,
-            });
+        let mut depth_groups = vec![Some(setup.camera_bgl), Some(setup.scene_uniform_bgl)];
+        if shadow_textured {
+            depth_groups.push(Some(setup.texture_bgl));
+        }
+        let depth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mesh.depth.layout"),
+            bind_group_layouts: &depth_groups,
+            immediate_size: 0,
+        });
+        let depth_only = |label, primitive, depth_stencil| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("mesh.shadow.pipeline"),
-                layout: Some(&layout),
+                label: Some(label),
+                layout: Some(&depth_layout),
                 vertex: vertex.clone(),
                 fragment: shadow_fragment.then(|| wgpu::FragmentState {
                     module: &shader,
@@ -394,12 +396,30 @@ impl Material {
                     compilation_options: Default::default(),
                     targets: &[],
                 }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(crate::shadow::depth_stencil()),
+                primitive,
+                depth_stencil: Some(depth_stencil),
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
                 cache: None,
             })
+        };
+        let shadow = desc.casts_shadows.then(|| {
+            depth_only(
+                "mesh.shadow.pipeline",
+                wgpu::PrimitiveState::default(),
+                crate::shadow::depth_stencil(),
+            )
+        });
+        let has_depth = setup.depth_format.is_some();
+        let prepass = (desc.blend != MaterialBlend::Transparent && has_depth).then(|| {
+            depth_only(
+                "mesh.prepass.pipeline",
+                wgpu::PrimitiveState {
+                    cull_mode: desc.cull_mode,
+                    ..Default::default()
+                },
+                crate::target::depth_test(crate::occlusion::PREPASS_FORMAT, setup.reversed_z),
+            )
         });
         Self {
             blend: desc.blend,
@@ -416,6 +436,7 @@ impl Material {
             sort_instances: desc.sort_instances,
             pipelines: setup.formats.iter().map(|&f| (f, pipeline(f))).collect(),
             shadow,
+            prepass,
         }
     }
 }
@@ -439,6 +460,8 @@ enum Maps {
 #[derive(Copy, Clone)]
 enum Stage<'a> {
     Shadow,
+    /// The depth prepass of the ambient occlusion.
+    Prepass,
     Colour(wgpu::TextureFormat),
     /// The motion pass, with its one pipeline for all materials it can draw.
     Motion(&'a wgpu::RenderPipeline),
@@ -450,6 +473,7 @@ impl Material {
     fn pipeline<'a>(&'a self, stage: Stage<'a>) -> Option<&'a wgpu::RenderPipeline> {
         match stage {
             Stage::Shadow => self.shadow.as_ref(),
+            Stage::Prepass => self.prepass.as_ref(),
             // shortcut: cut-outs would move as whole cards and an own vertex stage is not
             // followed, so both keep the camera's motion of what is behind them; give the
             // materials a motion entry point if games need theirs.
@@ -1056,7 +1080,8 @@ impl MeshBatcher {
             }
             // A shadow pipeline has a texture group only where its `fs_shadow` may read it.
             let is_colour = matches!(stage, Stage::Colour(_));
-            let is_shadow = matches!(stage, Stage::Shadow);
+            // Depth only, as the shadow pipeline is.
+            let is_shadow = matches!(stage, Stage::Shadow | Stage::Prepass);
             if m.textured && (is_colour || is_shadow && m.shadow_textured) {
                 let texture = run.texture.unwrap_or(registries.textures.white());
                 if bound_texture != Some(texture) {
@@ -1204,6 +1229,28 @@ impl MeshBatcher {
             (&[], &[]),
         );
         self.record(device, pass, registries, &self.runs, Stage::Colour(format));
+    }
+
+    /// Draw the instances in the camera's view but the transparent ones into `pass`, the depth
+    /// prepass of the ambient occlusion, whose groups 0 and 1 the caller has bound.
+    pub fn draw_prepass(
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        pass: &mut wgpu::RenderPass<'_>,
+        registries: Registries<'_>,
+        (eye, view_proj): ([f32; 3], &Mat4),
+    ) {
+        if self.is_empty() {
+            return;
+        }
+        self.upload(
+            device,
+            queue,
+            (eye, view_proj),
+            registries.meshes,
+            (&[], &[]),
+        );
+        self.record(device, pass, registries, &self.view_runs, Stage::Prepass);
     }
 
     /// Draw what the last [`Self::draw`] drew of the opaque instances into the motion

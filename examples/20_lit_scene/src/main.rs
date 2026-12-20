@@ -293,6 +293,7 @@ impl LitScene {
             sky: None,
             environment: None,
             probes: None,
+            occlusion: None,
         };
     }
 }

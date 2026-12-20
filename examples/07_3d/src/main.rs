@@ -96,6 +96,7 @@ impl Game for Cubes {
                     sky: None,
                     environment: None,
                     probes: None,
+                    occlusion: None,
                 }
             } else {
                 Lights::default()
