@@ -19,8 +19,9 @@
 //! DLSS_SDK=$HOME/dev/sdk/DLSS VULKAN_SDK=/usr cargo run --release
 //! ```
 //!
-//! At run time NGX looks for the DLSS library next to the executable (not on
-//! `LD_LIBRARY_PATH`); without it the HUD says DLSS is not supported:
+//! At run time NGX looks for the DLSS library in `$DLSS_SDK/lib/Linux_x86_64/rel` while
+//! `DLSS_SDK` is set, and next to the executable (not on `LD_LIBRARY_PATH`); without it the
+//! HUD says DLSS is not supported. To run without the variable:
 //!
 //! ```sh
 //! cp $DLSS_SDK/lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.* target/release/
@@ -53,7 +54,7 @@ struct Motion {
     inv_view_proj: mat4x4<f32>,
     previous_view_proj: mat4x4<f32>,
     size: vec2<f32>,
-    // Last frame's jitter minus this frame's, in pixels.
+    // This frame's jitter minus last frame's, in pixels.
     jitter_delta: vec2<f32>,
 };
 @group(0) @binding(0) var<uniform> motion: Motion;
@@ -256,8 +257,8 @@ impl Dlaa {
         floats.extend(camera.previous_view_proj.iter().flatten());
         floats.extend([pass.size[0] as f32, pass.size[1] as f32]);
         floats.extend([
-            self.previous_jitter[0] - self.jitter[0],
-            self.previous_jitter[1] - self.jitter[1],
+            self.jitter[0] - self.previous_jitter[0],
+            self.jitter[1] - self.previous_jitter[1],
         ]);
         let bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_ne_bytes()).collect();
         pass.queue.write_buffer(&self.uniforms, 0, &bytes);
@@ -388,13 +389,13 @@ fn jitter(frame: u32) -> [f32; 2] {
     [halton(i, 2) - 0.5, halton(i, 3) - 0.5]
 }
 
-/// The lens shift that moves the picture by `-jitter` pixels (x right, y down), the way DLSS
+/// The lens shift that moves the picture by `jitter` pixels (x right, y down), the way DLSS
 /// expects the jitter applied, on a picture `height` pixels tall.
 fn jitter_shift(camera: &Camera3D, jitter: [f32; 2], height: f32) -> [f32; 2] {
     let tan = (camera.fov_y * 0.5).tan();
     [
-        2.0 * jitter[0] * tan / height,
-        -2.0 * jitter[1] * tan / height,
+        -2.0 * jitter[0] * tan / height,
+        2.0 * jitter[1] * tan / height,
     ]
 }
 
