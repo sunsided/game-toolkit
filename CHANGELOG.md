@@ -47,6 +47,14 @@ All notable changes to this project are documented here. The format is based on
   the HDR scene every frame (the geometric mean of its luminance, reduced on the GPU without a
   read-back, so it runs on WebGL2 too) and eases the exposure towards the one that brings it to
   `key`, within `min`..`max`; `exposure` scales the result. Example `23_pbr` has it on (X).
+- Light probes: `Lights::probes: Some(ProbeVolume::new(center, size, counts))` fills a box
+  with probes that catch the light bouncing off the scene, and lights meshes in it with that
+  in place of the ambient light: walls tint what stands near them, and sides no light reaches
+  are lit by what is around them. Each probe renders the frame's meshes into a small HDR cube
+  with the scene's own pipelines, shaded with the probes caught before, so the light bounces
+  once more each time; `per_frame` of them look around each frame, so the light follows moving
+  lights and objects with a delay. Fragment passes only, so it runs on WebGL2 too. Needs HDR
+  and a depth buffer. Example `24_probes` (G).
 - Motion vectors for the scene stage: an effect whose `PostEffect::uses_motion` returns `true`
   gets `PostPass::motion`, per pixel where it was on screen the frame before minus where it is
   now, in pixels. Moving instances say where they were with `MeshInstance::with_previous`;
@@ -67,8 +75,8 @@ All notable changes to this project are documented here. The format is based on
   `metallic_roughness_texture`, `occlusion_texture` and `occlusion_strength`.
 - `Tonemap` has a new field, `auto_exposure`: add `auto_exposure: None` or
   `..Default::default()` where a literal named every field.
-- `Lights` has a new field, `environment`: add `environment: None` or `..Default::default()`
-  where a literal named every field.
+- `Lights` has new fields, `environment` and `probes`: add `environment: None, probes: None` or
+  `..Default::default()` where a literal named every field.
 - `MaterialDesc` has a new field, `surface_mapped`: write `MaterialDesc::new(..)` with the
   `with_*` methods where a literal named every field.
 

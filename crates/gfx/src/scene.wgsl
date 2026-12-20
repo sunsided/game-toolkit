@@ -49,6 +49,13 @@ struct Scene {
     // x: brightness of the environment (`Lights::environment`), 0 without one; y: the
     // `scene_specular` level for roughness 1.
     environment: vec4<f32>,
+    // The light probes (`Lights::probes`): xyz the volume's lowest corner, w how bright their
+    // light counts.
+    probes_min: vec4<f32>,
+    // xyz: the size of a probe's cell; w: 1 while the probes are in use, else 0.
+    probes_cell: vec4<f32>,
+    // xyz: probes along each axis.
+    probes_counts: vec4<u32>,
 };
 
 // Clusters across, up and into the picture.
@@ -74,6 +81,9 @@ const SCENE_CLUSTER_ROW: u32 = 1024u;
 @group(1) @binding(9) var scene_irradiance: texture_cube<f32>;
 @group(1) @binding(10) var scene_specular: texture_cube<f32>;
 @group(1) @binding(11) var scene_environment_sampler: sampler;
+// The light probes (`probes.rs`): for probe `i`, the column `i % 256` from row `i / 256 * 6`
+// holds the light arriving on a surface facing +x, -x, +y, -y, +z and -z; alpha 1 once caught.
+@group(1) @binding(12) var scene_probes: texture_2d<f32>;
 
 // World to the clip space of the directional shadow area `i`.
 fn scene_dir_shadow_view(i: i32) -> mat4x4<f32> {
@@ -380,7 +390,7 @@ fn scene_points_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 fn scene_lit(world: vec3<f32>, n: vec3<f32>, shininess: f32) -> SceneLit {
     let v = normalize(scene.eye_time.xyz - world);
     var lit = scene_direct_lit(world, n, scene_phong(v, shininess));
-    lit.diffuse += scene_ambient(n);
+    lit.diffuse += scene_ambient_at(world, n);
     return lit;
 }
 
@@ -392,6 +402,57 @@ fn scene_ambient(n: vec3<f32>) -> vec3<f32> {
         return e * scene.environment.x;
     }
     return scene.ambient.rgb;
+}
+
+// What probe `i` caught arriving on a surface facing `n` (unit length): its six directions
+// weighted by how much `n` faces each. Alpha is 0 for a probe not caught yet.
+fn scene_probe(i: u32, n: vec3<f32>) -> vec4<f32> {
+    let at = vec2<i32>(i32(i % 256u), i32(i / 256u * 6u));
+    let x = textureLoad(scene_probes, at + vec2<i32>(0, select(1, 0, n.x >= 0.0)), 0);
+    let y = textureLoad(scene_probes, at + vec2<i32>(0, select(3, 2, n.y >= 0.0)), 0);
+    let z = textureLoad(scene_probes, at + vec2<i32>(0, select(5, 4, n.z >= 0.0)), 0);
+    let share = n * n;
+    return x * share.x + y * share.y + z * share.z;
+}
+
+// `scene_ambient` for the point `world`: within the light probes (`Lights::probes`), the light
+// they caught bouncing around there, from the eight around it; fading into `scene_ambient`
+// over half a cell past the volume's edge, and where they are not caught yet.
+fn scene_ambient_at(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let around = scene_ambient(n);
+    if scene.probes_cell.w == 0.0 {
+        return around;
+    }
+    let cell = scene.probes_cell.xyz;
+    let last = vec3<f32>(scene.probes_counts.xyz) - 1.0;
+    let g = (world - scene.probes_min.xyz) / cell - 0.5;
+    let base = clamp(floor(g), vec3<f32>(0.0), max(last - 1.0, vec3<f32>(0.0)));
+    let f = clamp(g - base, vec3<f32>(0.0), vec3<f32>(1.0));
+    var sum = vec3<f32>(0.0);
+    var caught = 0.0;
+    var all = 0.0;
+    for (var c = 0u; c < 8u; c++) {
+        let step = vec3<f32>(f32(c & 1u), f32((c >> 1u) & 1u), f32((c >> 2u) & 1u));
+        let p = min(base + step, last);
+        var w = select(1.0 - f.x, f.x, step.x > 0.0) * select(1.0 - f.y, f.y, step.y > 0.0) * select(1.0 - f.z, f.z, step.z > 0.0);
+        // Probes behind the surface see what is on its other side: count them less.
+        let to = scene.probes_min.xyz + (p + 0.5) * cell - world;
+        let facing = 0.5 * (dot(to, n) * inverseSqrt(max(dot(to, to), 1e-8)) + 1.0);
+        w *= facing * facing + 0.05;
+        let counts = scene.probes_counts.xyz;
+        let i = u32(p.x) + counts.x * (u32(p.y) + counts.y * u32(p.z));
+        let probe = scene_probe(i, n);
+        sum += probe.rgb * w * probe.a;
+        caught += w * probe.a;
+        all += w;
+    }
+    if caught <= 0.0 {
+        return around;
+    }
+    let outside = max(max(-g - 0.5, g - last - 0.5), vec3<f32>(0.0));
+    let inside = clamp(1.0 - 2.0 * max(outside.x, max(outside.y, outside.z)), 0.0, 1.0);
+    let probed = sum / caught * scene.probes_min.w;
+    return mix(around, probed, inside * caught / all);
 }
 
 // Light from the environment arriving from the unit direction `d`, blurred as a surface of
@@ -449,7 +510,7 @@ fn scene_lit_pbr_surface(world: vec3<f32>, n: vec3<f32>, f0: vec3<f32>, roughnes
     let s = SceneSurface(v, 0.0, f0, clamp(roughness, 0.045, 1.0), scatter);
     var lit = scene_direct_lit(world, n, s);
     let mirrored = scene_env_brdf(f0, s.roughness, max(dot(n, v), 1e-4));
-    lit.diffuse += scene_ambient(n) * occlusion * (vec3<f32>(1.0) - mirrored);
+    lit.diffuse += scene_ambient_at(world, n) * occlusion * (vec3<f32>(1.0) - mirrored);
     lit.specular += scene_reflected(reflect(-v, n), s.roughness) * occlusion * mirrored;
     return lit;
 }

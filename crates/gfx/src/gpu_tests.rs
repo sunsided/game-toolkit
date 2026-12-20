@@ -878,6 +878,7 @@ fn draw_quads_and_cast(
     entries.extend(ShadowMaps::layout_entries());
     entries.extend(Clusters::layout_entries());
     entries.extend(crate::ibl::Ibl::layout_entries());
+    entries.push(crate::probes::Probes::layout_entry());
     let scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
         entries: &entries,
@@ -899,7 +900,8 @@ fn draw_quads_and_cast(
         usage: wgpu::BufferUsages::UNIFORM,
     });
     let ibl = crate::ibl::Ibl::new(device);
-    let scene_bg = shadows.bind_group(device, &scene_bgl, &scene_buf, (&clusters, &ibl));
+    let probes = crate::probes::Probes::new(device);
+    let scene_bg = shadows.bind_group(device, &scene_bgl, &scene_buf, (&clusters, &ibl, &probes));
     let scene_uniform_bgl = uniform_layout(device, wgpu::ShaderStages::VERTEX_FRAGMENT);
     let scene_uniform_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
@@ -4765,5 +4767,67 @@ fn motion_vectors_follow_instances_and_the_camera_but_not_the_jitter() {
         gfx.set_post_effect_enabled(probe, true);
         let got = motion(&mut gfx, still);
         assert!(still_at(&got), "{msaa_samples}x: starts over: {got:?}");
+    }
+}
+
+/// Light probes catch light bouncing off the scene: a ceiling that no light reaches turns red
+/// above a lit red floor, and stays dark without them.
+#[test]
+fn light_probes_catch_light_bouncing_off_a_lit_floor() {
+    for probes in [false, true] {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let config = crate::GraphicsConfig {
+            depth_format: Some(wgpu::TextureFormat::Depth32Float),
+            msaa_samples: 4,
+            hdr: true,
+            ..Default::default()
+        };
+        let mut gfx = crate::Graphics::offscreen(gpu, [32, 32], &config);
+        // A square of 4 by 4 in the xz plane, facing `up`.
+        let square = |gfx: &mut crate::Graphics, y: f32, up: f32| {
+            let corners = [[-2.0, -2.0], [2.0, -2.0], [2.0, 2.0], [-2.0, 2.0]];
+            let vertices = corners.map(|[x, z]| crate::MeshVertex::new([x, y, z], [0.0, up, 0.0]));
+            gfx.create_mesh(&vertices, &[0_u16, 1, 2, 0, 2, 3])
+        };
+        let floor = square(&mut gfx, 0.0, 1.0);
+        let ceiling = square(&mut gfx, 1.0, -1.0);
+        gfx.lights = crate::Lights {
+            ambient: Color::BLACK,
+            directional: Some(crate::DirectionalLight {
+                direction: [0.0, 1.0, 0.0],
+                color: Color::WHITE,
+                intensity: 1.0,
+                shadow: None,
+            }),
+            probes: probes.then(|| {
+                crate::ProbeVolume::new([0.0, 0.5, 0.0], [4.0, 1.0, 4.0], [2, 2, 2])
+                    .with_per_frame(8)
+            }),
+            ..Default::default()
+        };
+        // From between them, looking up at the ceiling.
+        gfx.camera3d.eye = [0.0, 0.3, 0.0];
+        gfx.camera3d.target = [0.0, 1.0, 0.0];
+        gfx.camera3d.up = [0.0, 0.0, 1.0];
+        // The first frame catches the floor's light; the second shows it on the ceiling.
+        for _ in 0..2 {
+            let mut frame = gfx.begin_frame().expect("a headless frame");
+            let mut painter = frame.painter(&mut gfx);
+            painter.mesh(floor, crate::transform::identity(), [1.0, 0.0, 0.0, 1.0]);
+            painter.mesh(ceiling, crate::transform::identity(), [1.0; 4]);
+            drop(painter);
+            gfx.present(frame);
+        }
+        let [r, g, b, _] = presented(&gfx, [16, 16]);
+        if probes {
+            assert!(
+                r > 40 && r > 2 * g && r > 2 * b,
+                "the ceiling is lit red from below: {r} {g} {b}"
+            );
+        } else {
+            assert!(r < 5 && g < 5 && b < 5, "no light reaches it: {r} {g} {b}");
+        }
     }
 }

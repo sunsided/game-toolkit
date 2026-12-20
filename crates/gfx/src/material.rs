@@ -1183,6 +1183,29 @@ impl MeshBatcher {
         self.record(device, &mut pass, registries, &self.view_runs, stage);
     }
 
+    /// Draw all queued instances into `pass`, whose groups 0 and 1 the caller has bound, with
+    /// the pipelines for `format`: for views the camera's culling does not cover.
+    pub fn record_all(
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        pass: &mut wgpu::RenderPass<'_>,
+        registries: Registries<'_>,
+        (eye, view_proj): ([f32; 3], &Mat4),
+        format: wgpu::TextureFormat,
+    ) {
+        if self.is_empty() {
+            return;
+        }
+        self.upload(
+            device,
+            queue,
+            (eye, view_proj),
+            registries.meshes,
+            (&[], &[]),
+        );
+        self.record(device, pass, registries, &self.runs, Stage::Colour(format));
+    }
+
     /// Draw what the last [`Self::draw`] drew of the opaque instances into the motion
     /// vectors; see [`crate::motion::Motion`].
     pub fn draw_motion(

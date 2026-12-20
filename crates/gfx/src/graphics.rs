@@ -249,6 +249,8 @@ pub struct Graphics {
     clusters: Clusters,
     /// The environment's light (`Lights::environment`), read through `scene_bg`.
     ibl: crate::ibl::Ibl,
+    /// The light probes of `Lights::probes`.
+    probes: crate::probes::Probes,
     /// The scene uniform alone, for the shadow passes' vertex stages.
     scene_uniform_bgl: wgpu::BindGroupLayout,
     scene_uniform_bg: wgpu::BindGroup,
@@ -574,13 +576,16 @@ impl Graphics {
                 ],
                 shadow_maps.to_vec(),
                 crate::ibl::Ibl::layout_entries().to_vec(),
+                vec![crate::probes::Probes::layout_entry()],
             ]
             .concat(),
         });
         let shadows = ShadowMaps::new(&device);
         let clusters = Clusters::new(&device);
         let ibl = crate::ibl::Ibl::new(&device);
-        let scene_bg = shadows.bind_group(&device, &scene_bgl, &scene_buf, (&clusters, &ibl));
+        let probes = crate::probes::Probes::new(&device);
+        let scene_bg =
+            shadows.bind_group(&device, &scene_bgl, &scene_buf, (&clusters, &ibl, &probes));
         let scene_uniform_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene.uniform.bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -728,6 +733,7 @@ impl Graphics {
             shadows,
             clusters,
             ibl,
+            probes,
             mesh_formats,
             meshes,
             mesh_batcher,
@@ -1876,6 +1882,13 @@ impl Graphics {
             self.ibl.prepare(&self.device, &self.queue, &self.lights),
             crate::ibl::SPECULAR_LEVELS,
         );
+        // Probes are caught into the HDR scene's pipelines, depth-tested.
+        let probes = self.lights.probes.as_ref();
+        let probes = probes.filter(|_| self.hdr.is_some() && self.depth_format.is_some());
+        if let Some(volume) = probes {
+            self.scene_uniform = self.scene_uniform.with_probes(volume);
+        }
+        self.probes.prepare(probes);
         if self.lights.sky.is_some() && self.sky_pass.is_none() {
             self.sky_pass = Some(crate::sky::SkyPass::new(
                 &self.device,
@@ -1892,7 +1905,7 @@ impl Graphics {
                 &self.device,
                 &self.scene_bgl,
                 &self.scene_buf,
-                (&self.clusters, &self.ibl),
+                (&self.clusters, &self.ibl, &self.probes),
             );
         }
 
@@ -2695,6 +2708,35 @@ impl Graphics {
                     view_proj: self.scene_camera.view_proj,
                     timer: &self.pass_timer,
                 },
+            );
+        }
+
+        // The probes look around at the meshes of the frame's first flush, before the scene
+        // that they light.
+        if let (true, Some(depth_format)) = (frame.scene_open, self.depth_format) {
+            let setup = crate::probes::CaptureSetup {
+                camera_bgl: &self.camera_bgl,
+                scene_bgl: &self.scene_bgl,
+                format: HDR_FORMAT,
+                depth_format,
+                sample_count: self.sample_count,
+                reversed_z: self.reversed_z,
+            };
+            let registries = Registries {
+                meshes: &self.meshes,
+                textures: &self.textures,
+            };
+            self.probes.catch(
+                (&self.device, &self.queue),
+                &mut encoder,
+                &setup,
+                (&mut self.mesh_batcher, registries),
+                (
+                    &self.scene_bg,
+                    self.camera3d.eye,
+                    &self.scene_camera.view_proj,
+                ),
+                &self.pass_timer,
             );
         }
 

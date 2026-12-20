@@ -33,6 +33,7 @@ mod motion;
 mod painter;
 mod post;
 mod primitives;
+mod probes;
 mod scene_depth;
 mod scene_view;
 mod shadow;
@@ -96,6 +97,7 @@ pub use post::{
     SceneCamera, ShaderEffect,
 };
 pub use primitives::CircleInstance;
+pub use probes::{MAX_PROBES, ProbeVolume};
 pub use scene_view::{ScenePainter, SceneView};
 pub use shadow::ShadowCast;
 pub use sprite::{BlendMode, SpriteInstance};

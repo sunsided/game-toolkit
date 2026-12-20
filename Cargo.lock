@@ -1496,6 +1496,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ex_24_probes"
+version = "0.19.1"
+dependencies = [
+ "env_logger",
+ "game-toolkit",
+]
+
+[[package]]
 name = "extended"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
