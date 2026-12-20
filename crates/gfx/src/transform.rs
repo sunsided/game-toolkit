@@ -79,6 +79,12 @@ pub fn rotation_z(angle: f32) -> Mat4 {
 /// for `f32`). Works in `f64`, so that the inverse of a projection with a near plane close to the
 /// eye still turns depth back into places.
 pub fn inverse(m: &Mat4) -> Option<Mat4> {
+    #[allow(clippy::cast_possible_truncation)] // back to the precision the GPU works in
+    inverse_f64(m).map(|inv| inv.map(|col| col.map(|v| v as f32)))
+}
+
+/// [`inverse`] without rounding the result to `f32`, for products that cancel large terms.
+pub(crate) fn inverse_f64(m: &Mat4) -> Option<[[f64; 4]; 4]> {
     // The inverse of the transpose is the transpose of the inverse, so the columns can be taken
     // as rows throughout.
     let a = m.map(|col| col.map(f64::from));
@@ -128,8 +134,22 @@ pub fn inverse(m: &Mat4) -> Option<Mat4> {
             a[2][0] * s[3] - a[2][1] * s[1] + a[2][2] * s[0],
         ],
     ];
-    #[allow(clippy::cast_possible_truncation)] // back to the precision the GPU works in
-    Some(inv.map(|col| col.map(|v| (v / det) as f32)))
+    Some(inv.map(|col| col.map(|v| v / det)))
+}
+
+/// `a * b`, column-major, in `f64`, rounded to `f32` only at the end.
+pub(crate) fn mul_f64(a: &Mat4, b: &[[f64; 4]; 4]) -> Mat4 {
+    let mut out = [[0.0f32; 4]; 4];
+    for (col, out_col) in out.iter_mut().enumerate() {
+        for (row, slot) in out_col.iter_mut().enumerate() {
+            let s: f64 = (0..4).map(|k| f64::from(a[k][row]) * b[col][k]).sum();
+            #[allow(clippy::cast_possible_truncation)] // back to the precision the GPU works in
+            {
+                *slot = s as f32;
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

@@ -61,7 +61,10 @@ All notable changes to this project are documented here. The format is based on
   everything else moves with the camera. Changes of `Camera3D::shift` are left out, so a
   jittered camera gives motion without the jitter, as temporal anti-aliasing and DLSS want.
   Drawn only while an effect asks, as a pass over the opaque meshes. Example `22_dlaa` uses
-  them, with a turning tower.
+  them, with a turning tower. `Frame::custom_motion` draws into them from a pass of your own
+  (`MotionPass`, `MOTION_WGSL`), for what moves in a vertex stage of yours, such as grass in
+  the wind. The camera's motion goes from clip space to clip space through matrices composed in
+  `f64`, so it stays on the pixel kilometres from the origin.
 
 ### Changed
 

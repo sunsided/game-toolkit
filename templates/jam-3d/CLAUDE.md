@@ -100,7 +100,14 @@ with `fn uses_depth(&self) -> bool { false }`. A temporal effect (TAA, motion bl
 for motion vectors with `fn uses_motion(&self) -> bool { true }` and reads `pass.motion` (where
 each pixel was the frame before minus where it is, in pixels, without the `Camera3D::shift`
 jitter). Moving meshes then say where they were:
-`MeshInstance::new(model, tint).with_previous(last_frames_model)`.
+`MeshInstance::new(model, tint).with_previous(last_frames_model)`. What moves in a vertex stage
+of your own (wind in a `frame.custom` pass) draws its vectors again in
+`frame.custom_motion(&mut ctx.gfx, |m| ..)`: a pipeline on `MotionPass::FORMAT` and
+`DEPTH_FORMAT`, `m.layout` at group 0, WGSL starting with `MOTION_WGSL`, placing the vertex at
+`motion.drawn * world_now` and writing
+`vec4(motion_between(motion.then * world_then, motion.now * world_now), 0.0, 0.0)`: the
+matrices take world positions to clip space, `world_then` is where the vertex was with last
+frame's wind.
 
 ```rust
 let fx = ShaderEffect::new(&ctx.gfx, "invert", r#"

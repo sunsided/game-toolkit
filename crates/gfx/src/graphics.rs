@@ -2503,6 +2503,23 @@ impl Graphics {
 
     /// Flush what the painter has queued, then run `f` on the painter's target right away;
     /// see [`Frame::custom`].
+    /// Flush what the painter has queued, then run `f` on the motion vectors right away; see
+    /// [`Frame::custom_motion`].
+    pub(crate) fn custom_motion_now(
+        &mut self,
+        frame: &mut Frame,
+        f: impl FnOnce(&mut crate::MotionPass<'_>),
+    ) {
+        self.flush_into(frame);
+        let (Some(motion), true) = (self.motion.as_ref(), frame.scene_open) else {
+            return;
+        };
+        let Some(encoder) = frame.encoder.as_mut() else {
+            return;
+        };
+        motion.custom((&self.device, &self.queue), encoder, &self.pass_timer, f);
+    }
+
     pub(crate) fn custom_now(&mut self, frame: &mut Frame, f: impl FnOnce(&mut CustomPass<'_>)) {
         self.flush_into(frame);
         let Some(mut encoder) = frame.encoder.take() else {
