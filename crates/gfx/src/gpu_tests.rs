@@ -3694,7 +3694,9 @@ fn environment_lights_and_mirrors_from_where_it_is_bright() {
         "a sky lights from above: {above} up, {below} down"
     );
 
-    // Blue around +z (the image's edges), red around -z (its middle).
+    // Blue around +z (the image's edges), red around -z (its middle). The other colour leaks in
+    // a little where filtering blurs the image's coarse halves into each other: about a quarter
+    // on a software rasteriser.
     let image = image::RgbImage::from_fn(8, 4, |x, _| {
         if (2..6).contains(&x) {
             image::Rgb([255, 0, 0])
@@ -3718,11 +3720,11 @@ fn environment_lights_and_mirrors_from_where_it_is_bright() {
         (front, (1.0, 0.0), "a mirror facing the camera"),
     ] {
         let [r, _, b, _] = lit(&mut gfx, mesh, surface, pictured.clone());
-        assert!(b > 100 && r < b / 4, "{what} gets blue: {r} red, {b} blue");
+        assert!(b > 100 && r < b / 3, "{what} gets blue: {r} red, {b} blue");
     }
     let [r, _, b, _] = lit(&mut gfx, back, (0.0, 1.0), pictured);
     assert!(
-        r > 100 && b < r / 4,
+        r > 100 && b < r / 3,
         "paint facing -z gets red: {r} red, {b} blue"
     );
 }
