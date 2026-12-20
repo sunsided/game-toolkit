@@ -4669,6 +4669,107 @@ impl crate::PostEffect for MotionProbe {
     }
 }
 
+/// A pass of `Frame::custom_motion` draws into the motion vectors, and the background pass
+/// leaves what it covered alone.
+#[test]
+fn custom_motion_passes_draw_into_the_motion_vectors() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        hdr: true,
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [32, 32], &config);
+    let copy = std::sync::Arc::new(gfx.device().create_buffer(&wgpu::BufferDescriptor {
+        label: Some("test.motion"),
+        size: 256 * 32,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    }));
+    gfx.add_post_effect(crate::PostStage::Scene, MotionProbe { copy: copy.clone() });
+    let quad = lit_quad(&mut gfx);
+    let mut pipeline = None;
+    let mut frame = gfx.begin_frame().expect("a headless frame");
+    frame.painter(&mut gfx).mesh_ex(
+        quad,
+        crate::MeshInstance::new(crate::transform::identity(), [1.0; 4]),
+        crate::MaterialId::DEFAULT,
+    );
+    frame.custom_motion(&mut gfx, |motion| {
+        // The left half, near the camera, moving by (7, -3) pixels on a 32-pixel screen.
+        let source = format!(
+            "{}
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{
+    let p = array(vec2(-1.0, -1.0), vec2(0.0, -1.0), vec2(-1.0, 1.0), vec2(0.0, 1.0));
+    return vec4<f32>(p[i], {}, 1.0);
+}}
+@fragment fn fs() -> @location(0) vec4<f32> {{
+    return vec4<f32>(motion.size.x / 32.0 * vec2<f32>(7.0, -3.0), 0.0, 0.0);
+}}",
+            crate::MOTION_WGSL,
+            if motion.reversed_z { 0.9 } else { 0.1 },
+        );
+        let device = motion.device;
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test.custom_motion"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(motion.layout)],
+            immediate_size: 0,
+        });
+        let made = pipeline.insert(device.create_render_pipeline(
+            &wgpu::RenderPipelineDescriptor {
+                label: Some("test.custom_motion"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: crate::MotionPass::DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(crate::MotionPass::FORMAT.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            },
+        ));
+        motion.pass.set_pipeline(made);
+        motion.pass.draw(0..4, 0..1);
+    });
+    gfx.present(frame);
+    copy.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    gfx.device()
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the copy is read back");
+    let bytes = copy.slice(..).get_mapped_range().expect("mapped");
+    let at = |[x, y]: [usize; 2]| {
+        let texel = &bytes[y * 256 + x * 4..][..4];
+        [&texel[..2], &texel[2..]].map(|h| half::f16::from_le_bytes([h[0], h[1]]).to_f32())
+    };
+    assert_eq!(at([4, 16]), [7.0, -3.0], "the custom pass's vectors");
+    assert_eq!(at([28, 16]), [0.0, 0.0], "the camera stood still");
+}
+
 /// The motion vectors follow a moving instance and the camera, but leave out the lens shift
 /// a jittered camera changes; the sky moves with the camera's turn only.
 #[test]

@@ -28,22 +28,35 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 struct MotionUniform {
     /// World to clip space as the scene was drawn: places the meshes on the same pixels.
     drawn: Mat4,
-    /// Clip to world space of `drawn`, for the scene's depth.
-    inv_drawn: Mat4,
     /// `drawn` without the lens shift, this frame and the frame before.
     now: Mat4,
     then: Mat4,
+    /// Clip space of `drawn` to that of `now` and of `then`, composed in `f64`: the scene's
+    /// depth goes from clip space to clip space without a large world position in between,
+    /// which `f32` would round by more than a pixel kilometres from the origin.
+    drawn_to_now: Mat4,
+    drawn_to_then: Mat4,
     /// Size of the scene in pixels.
     size: [f32; 2],
     _pad: [f32; 2],
 }
 
-const SHADER: &str = "
+/// WGSL for drawing into the motion vectors from a [`Frame::custom_motion`](crate::Frame::custom_motion)
+/// pass: the `motion` uniform at group 0, binding 0 ([`MotionPass::layout`]), and
+/// `motion_between(then, now)`, which turns a place's clip position by `motion.then` and by
+/// `motion.now` into the vector to write, `vec4(motion_between(..), 0.0, 0.0)`. Place the
+/// vertex with `motion.drawn`, as the scene was drawn; give `motion.then` where it was the
+/// frame before (the model, the wind, the bones of then).
+pub const MOTION_WGSL: &str = "
 struct Motion {
+    // World to clip space as the scene was drawn, lens shift (jitter) and all.
     drawn: mat4x4<f32>,
-    inv_drawn: mat4x4<f32>,
+    // `drawn` without the lens shift, this frame and the frame before: for the vectors.
     now: mat4x4<f32>,
     then: mat4x4<f32>,
+    drawn_to_now: mat4x4<f32>,
+    drawn_to_then: mat4x4<f32>,
+    // Size of the scene in pixels.
     size: vec2<f32>,
 };
 @group(0) @binding(0) var<uniform> motion: Motion;
@@ -56,6 +69,9 @@ fn motion_between(then: vec4<f32>, now: vec4<f32>) -> vec2<f32> {
     }
     return (then.xy / then.w - now.xy / now.w) * vec2<f32>(0.5, -0.5) * motion.size;
 }
+";
+
+const SHADER: &str = "
 
 struct MeshIn {
     @location(0) pos: vec3<f32>,
@@ -120,16 +136,47 @@ fn fs_back(in: BackOut) -> @location(0) vec4<f32> {
         d = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0).x;
     }
     let uv = in.clip.xy / motion.size;
-    // Homogeneous all the way, so the far plane (w = 0 without one) moves too.
-    let world = motion.inv_drawn * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
-    return vec4<f32>(motion_between(motion.then * world, motion.now * world), 0.0, 0.0);
+    // Clip space to clip space, homogeneous all the way, so the far plane (w = 0 without one)
+    // moves too.
+    let clip = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    return vec4<f32>(motion_between(motion.drawn_to_then * clip, motion.drawn_to_now * clip), 0.0, 0.0);
 }
 ";
+
+/// A pass of your own on the scene's motion vectors, from
+/// [`Frame::custom_motion`](crate::Frame::custom_motion): for what you draw with vertex stages
+/// the motion pass cannot follow (wind in grass, skinned meshes, custom passes), so temporal
+/// effects see it move. Draw it again into [`Self::pass`] with a pipeline of
+/// [`Self::FORMAT`], depth [`Self::DEPTH_FORMAT`] tested as the scene is (`Greater` with
+/// [`Self::reversed_z`], else `Less`) and written, one sample, [`Self::layout`] at group 0;
+/// the shader starts with [`MOTION_WGSL`] and writes `vec4(motion_between(then, now), 0, 0)`.
+/// The depth holds the opaque meshes the motion pass drew, so they and yours cover each other.
+pub struct MotionPass<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    /// Onto the motion vectors and their depth, with the `motion` uniform bound at group 0.
+    pub pass: wgpu::RenderPass<'static>,
+    /// The layout of group 0, the `motion` uniform of [`MOTION_WGSL`].
+    pub layout: &'a wgpu::BindGroupLayout,
+    /// Depth is reversed: 1 at the near plane, 0 at the far plane.
+    pub reversed_z: bool,
+    /// Size of the motion vectors in pixels, the scene's.
+    pub size: [u32; 2],
+}
+
+impl MotionPass<'_> {
+    /// Format of the motion vectors: `Rg16Float`.
+    pub const FORMAT: wgpu::TextureFormat = MOTION_FORMAT;
+    /// Format of their depth: `Depth32Float`.
+    pub const DEPTH_FORMAT: wgpu::TextureFormat = DEPTH_FORMAT;
+}
 
 /// The motion vectors of the frame and the passes that draw them.
 pub(crate) struct Motion {
     uniform: wgpu::Buffer,
     group: wgpu::BindGroup,
+    /// The layout of `group`, for the pipelines of custom motion passes.
+    layout: wgpu::BindGroupLayout,
     depth_layout: wgpu::BindGroupLayout,
     /// Bound as the scene's depth where it cannot be read.
     no_depth: wgpu::TextureView,
@@ -205,7 +252,8 @@ impl Motion {
             })
             .create_view(&Default::default());
         let far = crate::target::depth_clear(reversed_z);
-        let source = format!("fn motion_far() -> f32 {{ return {far:.1}; }}\n{SHADER}");
+        let source =
+            format!("fn motion_far() -> f32 {{ return {far:.1}; }}\n{MOTION_WGSL}{SHADER}");
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("motion"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -265,6 +313,7 @@ impl Motion {
             ),
             uniform,
             group,
+            layout,
             depth_layout,
             no_depth,
             reversed_z,
@@ -295,11 +344,13 @@ impl Motion {
         };
         let now = crate::post::SceneCamera::new(&centred, self.reversed_z, None).view_proj;
         let then = self.last.replace(now).unwrap_or(now);
+        let back = crate::transform::inverse_f64(&drawn).unwrap_or_default();
         let uniform = MotionUniform {
             drawn,
-            inv_drawn: crate::transform::inverse(&drawn).unwrap_or_default(),
             now,
             then,
+            drawn_to_now: crate::transform::mul_f64(&now, &back),
+            drawn_to_then: crate::transform::mul_f64(&then, &back),
             size: size.map(|s| s as f32),
             _pad: [0.0; 2],
         };
@@ -390,6 +441,31 @@ impl Motion {
         Some((pass, &self.meshes))
     }
 
+    /// A pass for [`crate::Frame::custom_motion`]: the motion vectors and their depth, loaded
+    /// (cleared first in the frame), with the uniform bound at group 0.
+    pub fn custom<'s>(
+        &'s self,
+        (device, queue): (&'s wgpu::Device, &'s wgpu::Queue),
+        encoder: &mut wgpu::CommandEncoder,
+        timer: &PassTimer,
+        f: impl FnOnce(&mut MotionPass<'_>),
+    ) {
+        let Some(size) = self.targets.as_ref().filter(|_| self.on).map(|t| t.0) else {
+            return;
+        };
+        let Some(pass) = self.begin(encoder, "motion.custom", timer) else {
+            return;
+        };
+        f(&mut MotionPass {
+            device,
+            queue,
+            pass: pass.forget_lifetime(),
+            layout: &self.layout,
+            reversed_z: self.reversed_z,
+            size,
+        });
+    }
+
     /// Fill in what no mesh covers from the scene's `depth` (the far plane where it is
     /// `None`), and return the motion vectors of the frame.
     pub fn finish(
@@ -414,5 +490,47 @@ impl Motion {
         pass.draw(0..3, 0..1);
         drop(pass);
         Some(vectors)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::transform::{Mat4, inverse, inverse_f64, mul_f64};
+
+    /// `m * p` in `f32`, as the GPU computes it.
+    fn apply(m: &Mat4, p: [f32; 4]) -> [f32; 4] {
+        std::array::from_fn(|row| (0..4).map(|k| m[k][row] * p[k]).sum())
+    }
+
+    /// Where `p` lands on a screen 1920 pixels wide, in pixels from its middle.
+    fn pixels(clip: [f32; 4]) -> [f32; 2] {
+        [clip[0] / clip[3] * 960.0, clip[1] / clip[3] * 960.0]
+    }
+
+    /// Twenty kilometres from the origin, a place of the scene's depth still lands on the
+    /// right pixel of the frame before: clip to clip space in one matrix composed in `f64`,
+    /// where a round trip through world space in `f32` misses by a good part of a pixel.
+    #[test]
+    fn far_from_the_origin_the_camera_motion_stays_on_the_pixel() {
+        let camera = |x: f32| {
+            let camera = crate::Camera3D {
+                eye: [x, 1.7, 0.0],
+                target: [x + 3.0, 1.0, -2.0],
+                ..crate::Camera3D::new(16.0 / 9.0)
+            };
+            crate::post::SceneCamera::new(&camera, true, None).view_proj
+        };
+        let (drawn, then) = (camera(20_000.0), camera(20_000.1));
+        // A place 2.5 m ahead on the ground, as the scene's depth holds it.
+        let clip = apply(&drawn, [20_002.0, 0.0, -1.5, 1.0]);
+        let clip = clip.map(|v| v / clip[3]);
+        let exact = pixels(apply(&then, [20_002.0, 0.0, -1.5, 1.0]));
+
+        let composed = pixels(apply(&mul_f64(&then, &inverse_f64(&drawn).unwrap()), clip));
+        let naive = pixels(apply(&then, apply(&inverse(&drawn).unwrap(), clip)));
+        let off = |p: [f32; 2]| (p[0] - exact[0]).hypot(p[1] - exact[1]);
+        assert!(off(composed) < 0.01, "{composed:?} vs {exact:?}");
+        // What the uniform guards against: here almost half a pixel, more farther out.
+        assert!(off(naive) > 0.1, "{naive:?} vs {exact:?}");
     }
 }

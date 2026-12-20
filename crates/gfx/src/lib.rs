@@ -91,6 +91,7 @@ pub use material::{
     MATERIAL_WGSL, MaterialBlend, MaterialDesc, MaterialId,
 };
 pub use mesh::{MESH_WGSL, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshVertex};
+pub use motion::{MOTION_WGSL, MotionPass};
 pub use painter::Painter;
 pub use post::{
     BAYER_WGSL, PostEffect, PostEffectId, PostGlobals, PostPass, PostStage, SHADER_PRELUDE,

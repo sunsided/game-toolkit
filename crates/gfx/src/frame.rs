@@ -48,6 +48,20 @@ impl Frame {
         gfx.custom_now(self, f);
     }
 
+    /// Draw into the scene's motion vectors now, after the meshes queued so far (it flushes
+    /// them first): for what moves in ways the motion pass cannot follow, such as grass in the
+    /// wind of a `frame.custom` pass of your own. See [`MotionPass`](crate::MotionPass). `f`
+    /// runs only while a scene effect reads the motion vectors
+    /// ([`PostEffect::uses_motion`](crate::PostEffect::uses_motion)) and the HDR scene is
+    /// open, before the first 2D content.
+    pub fn custom_motion(
+        &mut self,
+        gfx: &mut Graphics,
+        f: impl FnOnce(&mut crate::MotionPass<'_>),
+    ) {
+        gfx.custom_motion_now(self, f);
+    }
+
     /// Draw meshes into `view` as `camera` sees them: the returned painter queues them, and
     /// dropping it clears the view ([`ScenePainter::clear`](crate::ScenePainter::clear) sets
     /// the colour) and draws them, right away. The
