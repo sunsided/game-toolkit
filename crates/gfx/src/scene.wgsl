@@ -235,9 +235,9 @@ fn scene_shade_pbr(light: vec3<f32>, l: vec3<f32>, n: vec3<f32>, s: SceneSurface
     var diffuse = arriving;
     if s.scatter.a > 0.0 {
         // Wrapped diffuse: light scattered under the skin reaches past the terminator, the
-        // more of it the more a channel scatters, and the lit side gives that much up.
+        // further the more a channel scatters. The lit side keeps its full light.
         let w = s.scatter.rgb;
-        diffuse = light * clamp((vec3<f32>(dot(n, l)) + w) / ((1.0 + w) * (1.0 + w)), vec3<f32>(0.0), vec3<f32>(1.0));
+        diffuse = light * clamp((vec3<f32>(dot(n, l)) + w) / (1.0 + w), vec3<f32>(0.0), vec3<f32>(1.0));
     }
     return SceneLit(diffuse * (vec3<f32>(1.0) - fresnel), arriving * fresnel * distribution * visibility);
 }
@@ -249,6 +249,14 @@ fn scene_transmitted(light: vec3<f32>, l: vec3<f32>, n: vec3<f32>, s: SceneSurfa
     let h = normalize(l + n * 0.3);
     let forward = pow(clamp(dot(s.v, -h), 0.0, 1.0), 4.0);
     return light * (forward + 0.2 * max(-dot(n, l), 0.0));
+}
+
+// Which way the shadow lookup for light from `l` moves off a surface facing `n`: along the
+// normal, except where a scattering surface turns away from the light. There the normal points
+// into the surface's own shadow and would take the light that wraps past the terminator; it
+// moves towards the light instead.
+fn scene_shadow_normal(n: vec3<f32>, l: vec3<f32>, s: SceneSurface) -> vec3<f32> {
+    return select(n, l, s.scatter.a > 0.0 && dot(n, l) < 0.0);
 }
 
 // `scene_shade` or `scene_shade_pbr`, as `s` asks.
@@ -339,7 +347,7 @@ fn scene_points_lit_surface(world: vec3<f32>, n: vec3<f32>, s: SceneSurface) -> 
         let reach = scene_point_reach(p.pos_range, world);
         let share = reach.w * scene_cone(p.cone, p.shadow.w, reach.xyz);
         if share > 0.0 && (dot(n, reach.xyz) > 0.0 || s.scatter.a > 0.0) {
-            let light = p.color.rgb * share * scene_point_lit(p, world, n);
+            let light = p.color.rgb * share * scene_point_lit(p, world, scene_shadow_normal(n, reach.xyz, s));
             let one = scene_shade_surface(light, reach.xyz, n, s);
             lit.diffuse += one.diffuse;
             lit.specular += one.specular;
@@ -403,7 +411,7 @@ fn scene_direct_lit(world: vec3<f32>, n: vec3<f32>, s: SceneSurface) -> SceneLit
     var lit = scene_points_lit_surface(world, n, s);
     let l = scene.dir_direction.xyz;
     if dot(n, l) > 0.0 || s.scatter.a > 0.0 {
-        let light = scene.dir_color.rgb * scene_dir_lit(world, n);
+        let light = scene.dir_color.rgb * scene_dir_lit(world, scene_shadow_normal(n, l, s));
         let one = scene_shade_surface(light, l, n, s);
         lit.diffuse += one.diffuse;
         lit.specular += one.specular;
@@ -462,8 +470,7 @@ fn scene_pbr_subsurface(world: vec3<f32>, n: vec3<f32>, base: vec3<f32>, metalli
     let deep = max(scatter, 0.0) * (1.0 - m);
     // The base colour's own channels wrap furthest: red under skin, green in a leaf.
     let wrap = 0.5 * base / max(max(base.r, max(base.g, base.b)), 1e-4);
-    let s = vec4<f32>(select(vec3<f32>(0.0), wrap, deep > 0.0), deep);
-    let lit = scene_lit_pbr_surface(world, n, mix(vec3<f32>(0.04), base, m), roughness, occlusion, s);
+    let lit = scene_lit_pbr_surface(world, n, mix(vec3<f32>(0.04), base, m), roughness, occlusion, vec4<f32>(wrap, deep));
     return base * (1.0 - m) * lit.diffuse + lit.specular;
 }
 

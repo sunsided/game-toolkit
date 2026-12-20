@@ -454,8 +454,8 @@ once, then `p.mesh_ex(mesh, MeshInstance::new(model, color).with_pbr(metallic, r
 `p.mesh_textured(..)` for a base colour texture. That texture's normal map
 (`ctx.gfx.set_normal_map`) and surface map (`ctx.gfx.set_surface_map(texture, Some(orm))`: red
 ambient occlusion, green roughness, blue metallic, as glTF packs them; load it with
-`ctx.load_texture_linear`) scale the factors. `.with_subsurface(distance)` after `.with_pbr(..)`
-lets light under the surface for skin, wax, marble, jade or leaves: `distance` is how far it
+`ctx.load_texture_linear`) scale the factors. `.with_subsurface(distance)` (before or after
+`.with_pbr(..)`) lets light under the surface for skin, wax, marble, jade or leaves: `distance` is how far it
 travels inside, in world units (a leaf 0.1, a wax candle 0.3). Shadow lines turn soft and tinted
 by the base colour, and parts thinner than `distance` glow lit from behind; only shadow-casting
 lights tell thin from thick. Your own WGSL: `scene_pbr_subsurface(world, normal, base, metallic,
