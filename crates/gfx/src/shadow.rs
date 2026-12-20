@@ -268,7 +268,7 @@ impl ShadowMaps {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         scene: &wgpu::Buffer,
-        (clusters, ibl): (&Clusters, &crate::ibl::Ibl),
+        (clusters, ibl, probes): (&Clusters, &crate::ibl::Ibl, &crate::probes::Probes),
     ) -> wgpu::BindGroup {
         let dir = self.directional.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -311,6 +311,7 @@ impl ShadowMaps {
             }
         }));
         entries.extend(ibl.bind_group_entries());
+        entries.push(probes.bind_group_entry());
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene.bg"),
             layout,

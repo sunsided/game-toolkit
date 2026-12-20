@@ -282,6 +282,13 @@ tasks:
       - task: run
         vars: {EXAMPLE: ex_23_pbr}
 
+  example:probes:
+    desc: Run the light probes example (bounce light in a room with coloured walls)
+    aliases: [run:probes]
+    cmds:
+      - task: run
+        vars: {EXAMPLE: ex_24_probes}
+
   example:dlaa:
     desc: Run the DLAA example (NVIDIA RTX + Vulkan; needs DLSS_SDK, VULKAN_SDK defaults to /usr)
     aliases: [run:dlaa]

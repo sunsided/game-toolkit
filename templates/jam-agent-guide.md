@@ -445,7 +445,12 @@ mirror it. `let studio = ctx.load_environment("studio.hdr")?;` once, then
 `Environment::image(studio)` does the same with an equirectangular image (a Radiance `.hdr`;
 its middle looks along -z, its top straight up), `.with_intensity(0.3)` to scale it. It is not
 drawn behind the scene. Changing the environment redraws its light, a few milliseconds; keep
-it between frames. The default
+it between frames. `probes: Some(ProbeVolume::new(center, size, [6, 4, 6]))` (needs HDR and a
+depth buffer) fills a box with light probes that catch light bouncing off the scene: inside a
+room, walls tint what stands near them and sides the lights miss are lit by the walls around
+them. `.with_per_frame(n)` probes look around again each frame (default 1; each draws the
+frame's meshes six times into a tiny target), so the bounce follows moving lights with a delay.
+Space probes about a room's or pillar's width apart and keep them out of walls. The default
 is the classic look: a white light from the upper right plus 25% ambient, no fog, no sky. Your own
 shaders get the same lighting by prepending `SCENE_WGSL` and binding
 `ctx.gfx.scene_bind_group()` at group 1: `scene_light(world, normal)` and

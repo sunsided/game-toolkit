@@ -194,6 +194,10 @@ pub struct Lights {
     /// Surroundings that light the scene from all around in place of [`Self::ambient`]:
     /// brighter from where they are bright, and mirrored by physically based materials.
     pub environment: Option<Environment>,
+    /// A grid of light probes that catch the light bouncing off the scene, in place of
+    /// [`Self::ambient`] and [`Self::environment`]'s diffuse light within it; see
+    /// [`ProbeVolume`](crate::ProbeVolume). Needs HDR and a depth buffer.
+    pub probes: Option<crate::ProbeVolume>,
 }
 
 /// A sky behind the 3D scene, in place of the clear colour: a gradient from the horizon up
@@ -245,6 +249,7 @@ impl Default for Lights {
             fog: None,
             sky: None,
             environment: None,
+            probes: None,
         }
     }
 }
@@ -305,6 +310,12 @@ pub(crate) struct SceneUniform {
     /// x: brightness of the environment, 0 without one; y: the specular cube's level for
     /// roughness 1.
     environment: [f32; 4],
+    /// The light probes: xyz the volume's lowest corner, w how bright their light counts.
+    probes_min: [f32; 4],
+    /// xyz: the size of a probe's cell; w: 1 while the probes are in use, else 0.
+    probes_cell: [f32; 4],
+    /// xyz: probes along each axis.
+    probes_counts: [u32; 4],
 }
 
 /// Edge length of each directional shadow map, in texels.
@@ -586,7 +597,19 @@ impl SceneUniform {
             sky_horizon,
             sky_ground,
             environment: [0.0; 4],
+            probes_min: [0.0; 4],
+            probes_cell: [0.0; 4],
+            probes_counts: [0; 4],
         }
+    }
+
+    /// Light the scene from the probes of `volume`.
+    pub(crate) fn with_probes(mut self, volume: &crate::ProbeVolume) -> Self {
+        let (min, cell, counts) = volume.grid();
+        self.probes_min = [min[0], min[1], min[2], volume.intensity.max(0.0)];
+        self.probes_cell = [cell[0], cell[1], cell[2], 1.0];
+        self.probes_counts = [counts[0], counts[1], counts[2], 0];
+        self
     }
 }
 
@@ -656,7 +679,7 @@ mod tests {
         let outer = 4 * MAX_DIRECTIONAL_SHADOWS + 2;
         assert_eq!(
             size_of::<SceneUniform>(),
-            (12 + 4 * MAX_POINT_LIGHTS + outer + 8) * 16
+            (12 + 4 * MAX_POINT_LIGHTS + outer + 11) * 16
         );
     }
 
