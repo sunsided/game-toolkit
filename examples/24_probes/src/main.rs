@@ -5,7 +5,9 @@
 //! is still lit by the walls around it. Without probes those sides get the flat ambient light.
 //!
 //! Each frame four of the 144 probes look around again, so the bounce follows the lamp within
-//! about half a second. Runs natively and in the browser.
+//! about half a second. Where the GPU traces rays (`PROBE_TRACING`, asked for natively by
+//! `tracing_device`), all of them trace each frame instead, and keep the light from leaking
+//! through the walls. Runs natively and in the browser.
 //!
 //! Keys: G toggles the probes, Space pauses the lamp, Esc quits.
 
@@ -84,6 +86,7 @@ impl Game for Probes {
 
     fn render(&mut self, ctx: &mut Context, frame: &mut Frame) {
         let lamp = ctx.gfx.lights.points[0].position;
+        let traced = ctx.gfx.traces_probes();
         let mut p = frame.painter(&mut ctx.gfx);
         p.clear([0.0, 0.0, 0.0, 1.0]);
         let white = [0.8, 0.8, 0.78, 1.0];
@@ -112,7 +115,11 @@ impl Game for Probes {
         // The lamp, bright enough to bloom.
         p.mesh(self.cube, place(lamp, [0.15; 3]), [4.0, 3.8, 3.4, 1.0]);
 
-        let state = if self.probes { "on" } else { "off" };
+        let state = match (self.probes, traced) {
+            (false, _) => "off",
+            (true, false) => "on",
+            (true, true) => "on, traced",
+        };
         let hud = format!("24_probes: light probes {state}. G toggles them, Space the lamp");
         p.text([16.0, 16.0], &hud, 20.0, [0.9, 0.9, 0.9, 1.0]);
     }
@@ -165,6 +172,29 @@ fn main() -> Result<()> {
         depth_format: Some(wgpu::TextureFormat::Depth32Float),
         msaa_samples: 4,
         hdr: true,
+        #[cfg(not(target_arch = "wasm32"))]
+        device_factory: Some(std::sync::Arc::new(tracing_device)),
         ..Default::default()
     })
+}
+
+/// The device the toolkit would make, with `PROBE_TRACING` where the adapter has it, so the
+/// probes trace rays.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(unsafe_code)]
+fn tracing_device(
+    adapter: &wgpu::Adapter,
+    desc: &wgpu::DeviceDescriptor<'_>,
+) -> Result<(wgpu::Device, wgpu::Queue)> {
+    let mut desc = desc.clone();
+    if adapter.features().contains(PROBE_TRACING) {
+        desc.required_features |= PROBE_TRACING;
+        desc.required_limits = desc
+            .required_limits
+            .using_minimum_supported_acceleration_structure_values();
+        // SAFETY: the toolkit uses the experimental features only through wgpu's own
+        // validated ray-query API, which is what they are enabled for.
+        desc.experimental_features = unsafe { wgpu::ExperimentalFeatures::enabled() };
+    }
+    Ok(pollster::block_on(adapter.request_device(&desc))?)
 }

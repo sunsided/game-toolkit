@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Light probes trace rays on a device with `PROBE_TRACING` (wgpu's experimental ray queries,
+  asked for in your own `device_factory`): every probe each frame, shadowed by the meshes
+  themselves, and with what each probe sees along its axes, which keeps light from leaking
+  through walls. Rays see each mesh in its instance tint; transparent instances let them
+  through. `Graphics::traces_probes` says whether they are on; `examples/24_probes` asks for
+  them natively where the GPU has them.
+
 ### Fixed
 
 - On the GL backend (WebGL2 among them) an environment's diffuse light and its blurrier

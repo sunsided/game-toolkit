@@ -255,7 +255,9 @@ impl Bounds {
 
 pub(crate) struct MeshGpu {
     pub vertex_buf: wgpu::Buffer,
-    vertex_count: usize,
+    pub vertex_count: usize,
+    /// Counts the rewrites of its vertices, for the probes' ray tracing to rebuild its own copy.
+    pub revision: u32,
     pub bounds: Bounds,
     pub index_buf: wgpu::Buffer,
     pub index_format: wgpu::IndexFormat,
@@ -282,16 +284,25 @@ impl MeshRegistry {
         vertices: &[MeshVertex],
         indices: &[I],
     ) -> MeshId {
+        // What the light probes trace rays against is built from the mesh's own buffers.
+        let traced = if device
+            .features()
+            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+        {
+            wgpu::BufferUsages::BLAS_INPUT
+        } else {
+            wgpu::BufferUsages::empty()
+        };
         let vertex_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mesh.vertices"),
             contents: bytemuck::cast_slice(vertices),
             // COPY_DST so `update_vertices` can rewrite deforming meshes in place.
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | traced,
         });
         let index_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mesh.indices"),
             contents: bytemuck::cast_slice(indices),
-            usage: wgpu::BufferUsages::INDEX,
+            usage: wgpu::BufferUsages::INDEX | traced,
         });
         let id = MeshId(self.next);
         self.next += 1;
@@ -300,6 +311,7 @@ impl MeshRegistry {
             MeshGpu {
                 vertex_buf,
                 vertex_count: vertices.len(),
+                revision: 0,
                 bounds: Bounds::of(vertices),
                 index_buf,
                 index_format: I::FORMAT,
@@ -342,6 +354,7 @@ impl MeshRegistry {
             return;
         }
         mesh.bounds = Bounds::of(vertices);
+        mesh.revision = mesh.revision.wrapping_add(1);
         queue.write_buffer(&mesh.vertex_buf, 0, bytemuck::cast_slice(vertices));
     }
 }

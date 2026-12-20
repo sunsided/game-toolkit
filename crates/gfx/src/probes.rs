@@ -7,6 +7,12 @@
 //! the environment where no mesh is. A fragment pass then folds the cube into an ambient cube:
 //! for each of the six axis directions, the light arriving on a surface facing it. Those land in
 //! a small texture that the scene shader reads (`scene_ambient_at`), so it runs on WebGL2 too.
+//!
+//! On a device with [`PROBE_TRACING`] the probes trace rays instead ([`trace`]): all of them
+//! each frame, and they also keep how far each direction is open, against light leaking
+//! through walls.
+
+mod trace;
 
 use bytemuck::{Pod, Zeroable};
 
@@ -24,6 +30,22 @@ const ROW: u32 = 256;
 pub const MAX_PROBES: u32 = ROW * 16;
 /// The scene bind group's binding of the probe texture.
 const BINDING: u32 = 12;
+/// Rows of the probe texture that hold their light: six for each probe of a column. As many
+/// rows below hold how far each direction is open, for traced probes.
+const LIGHT_ROWS: u32 = MAX_PROBES / ROW * 6;
+
+/// The device features with which light probes trace rays instead of drawing the scene around
+/// each one: then every probe looks around again each frame, whatever
+/// [`ProbeVolume::per_frame`] says, and light no longer leaks through walls. Rays see each
+/// instance in its tint only, without its textures or a material's own vertex stage, and pass
+/// transparent ones.
+///
+/// They are experimental in wgpu: ask for them, and for the limits of
+/// `wgpu::Limits::using_minimum_supported_acceleration_structure_values`, in your own
+/// [`DeviceFactory`](crate::DeviceFactory), with `wgpu::ExperimentalFeatures::enabled()`.
+/// [`Graphics::traces_probes`](crate::Graphics::traces_probes) says whether they are on.
+pub const PROBE_TRACING: wgpu::Features = wgpu::Features::EXPERIMENTAL_RAY_QUERY
+    .union(wgpu::Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN);
 
 /// A box of light probes in the world, for [`Lights::probes`](crate::Lights::probes): `counts`
 /// probes along each axis, spread evenly over the box `size` around `center`, one in the middle
@@ -34,7 +56,8 @@ const BINDING: u32 = 12;
 /// frame's first flush, so the light follows moving lights and objects with a delay. The probes
 /// are coarse: space them about as far apart as the scene's rooms and pillars are wide. Keep
 /// them out of walls (a probe inside one sees only its dark inside) and the box over open
-/// space; light can leak through a wall thinner than a cell.
+/// space; light can leak through a wall thinner than a cell. With [`PROBE_TRACING`] all of
+/// them look around each frame, and light keeps to its side of a wall.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ProbeVolume {
     pub center: [f32; 3],
@@ -140,6 +163,18 @@ fn probe_direction(inv: mat4x4<f32>, frag: vec2<f32>, size: f32) -> vec3<f32> {
 }
 ";
 
+const SKY: &str = "
+// What a probe sees in the unit direction `d` where no mesh is: the sky's gradient (its sun is
+// the directional light, which the meshes count already), else the environment or the ambient
+// light.
+fn probe_sky(d: vec3<f32>) -> vec3<f32> {
+    if scene.sky_zenith.a > 0.0 {
+        return scene_sky_gradient(d, scene.sky_zenith.rgb, scene.sky_horizon.rgb, scene.sky_ground.rgb);
+    }
+    return scene_reflected(d, 1.0);
+}
+";
+
 const BACKGROUND: &str = "
 @group(0) @binding(0) var<uniform> face: Face;
 
@@ -148,15 +183,9 @@ fn vs_back(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return probe_full_screen(i);
 }
 
-// What a probe sees where no mesh is: the sky's gradient (its sun is the directional light,
-// which the meshes count already), else the environment or the ambient light.
 @fragment
 fn fs_back(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
-    let d = probe_direction(face.inv_view_proj, frag.xy, FACE);
-    if scene.sky_zenith.a > 0.0 {
-        return vec4<f32>(scene_sky_gradient(d, scene.sky_zenith.rgb, scene.sky_horizon.rgb, scene.sky_ground.rgb), 1.0);
-    }
-    return vec4<f32>(scene_reflected(d, 1.0), 1.0);
+    return vec4<f32>(probe_sky(probe_direction(face.inv_view_proj, frag.xy, FACE)), 1.0);
 }
 ";
 
@@ -224,6 +253,8 @@ pub(crate) struct Probes {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     capture: Option<Capture>,
+    /// What traces the probes, on a device with [`PROBE_TRACING`].
+    tracer: Option<trace::Tracer>,
     /// The volume the texture holds the probes of.
     volume: Option<ProbeVolume>,
     /// Whether the texture still holds the probes of another volume.
@@ -245,25 +276,30 @@ pub(crate) struct CaptureSetup<'a> {
 }
 
 impl Probes {
-    pub fn new(device: &wgpu::Device) -> Self {
+    /// The probe texture, and on a device with [`PROBE_TRACING`] what traces them with the
+    /// scene's bind group layout `scene_bgl`.
+    pub fn new(device: &wgpu::Device, scene_bgl: &wgpu::BindGroupLayout) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("probes"),
             size: wgpu::Extent3d {
                 width: ROW,
-                height: MAX_PROBES / ROW * 6,
+                height: LIGHT_ROWS * 2,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: crate::hdr::HDR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         Self {
             view: texture.create_view(&Default::default()),
             texture,
             capture: None,
+            tracer: trace::supported(device).then(|| trace::Tracer::new(device, scene_bgl)),
             volume: None,
             stale: false,
             next: 0,
@@ -290,6 +326,11 @@ impl Probes {
             binding: BINDING,
             resource: wgpu::BindingResource::TextureView(&self.view),
         }
+    }
+
+    /// Whether the probes trace rays; see [`PROBE_TRACING`].
+    pub fn traced(&self) -> bool {
+        self.tracer.is_some()
     }
 
     /// Start a frame lit by `volume`: a new volume starts from no probes caught.
@@ -344,6 +385,17 @@ impl Probes {
             return;
         }
         self.caught = true;
+        if let Some(tracer) = self.tracer.as_mut() {
+            tracer.trace(
+                (device, queue),
+                encoder,
+                (batcher, registries.meshes),
+                scene,
+                &volume,
+                &self.texture,
+            );
+            return;
+        }
         let count = volume.count();
         let per_frame = volume.per_frame.clamp(1, count) as usize;
         let capture = self
@@ -562,7 +614,7 @@ impl Capture {
         };
         let background = module(
             "probes.background",
-            &[&size, crate::SCENE_WGSL, SHADER, BACKGROUND],
+            &[&size, crate::SCENE_WGSL, SHADER, SKY, BACKGROUND],
         );
         let reduce = module("probes.reduce", &[&size, SHADER, REDUCE]);
         let pipeline = |module: &wgpu::ShaderModule,

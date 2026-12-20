@@ -100,7 +100,7 @@ pub use post::{
     SceneCamera, ShaderEffect,
 };
 pub use primitives::CircleInstance;
-pub use probes::{MAX_PROBES, ProbeVolume};
+pub use probes::{MAX_PROBES, PROBE_TRACING, ProbeVolume};
 pub use scene_view::{ScenePainter, SceneView};
 pub use shadow::ShadowCast;
 pub use sprite::{BlendMode, SpriteInstance};

@@ -444,7 +444,11 @@ depth buffer) fills a box with light probes that catch light bouncing off the sc
 room, walls tint what stands near them and sides the lights miss are lit by the walls around
 them. `.with_per_frame(n)` probes look around again each frame (default 1; each draws the
 frame's meshes six times into a tiny target), so the bounce follows moving lights with a delay.
-Space probes about a room's or pillar's width apart and keep them out of walls.
+Space probes about a room's or pillar's width apart and keep them out of walls. On a GPU that
+traces rays they trace instead, all of them each frame, and light no longer leaks through walls:
+ask for `PROBE_TRACING` natively in your own `AppConfig::device_factory` (see `PROBE_TRACING`'s
+docs and `examples/24_probes`; it takes `unsafe`, as wgpu's ray queries are experimental), and
+`ctx.gfx.traces_probes()` says whether it is on. Traced rays see each mesh in its tint only.
 `occlusion: Some(Occlusion::new(0.5).with_contact_shadows(0.3))` (needs HDR and a depth buffer)
 darkens creases, corners and the ground under things where the ambient light cannot reach
 (radius 0.5 units), and adds small shadows towards the directional light (0.3 units long) where
