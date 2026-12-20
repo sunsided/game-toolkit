@@ -8,6 +8,17 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- Textures of a material's own: `MaterialDesc::with_material_textures(n)` gives its shader
+  `material_texture_0` to `material_texture_<n - 1>` (texture arrays) and a repeating,
+  trilinear `material_sampler` at group 3, bound once for the material beside the per-draw
+  texture. `Graphics::create_texture_array` (and `_linear`) makes the arrays from RGBA8 layers,
+  with mipmaps, and keeps their layer count clear of those WebGL2 takes for other textures;
+  `Graphics::set_material_textures` binds them, `remove_texture_array` drops one. Such a
+  material cannot also have a normal or surface map, and each one made is a material of its
+  own. `MaterialDesc` gains the `material_textures` field.
+
+### Added
+
 - Light probes trace rays on a device with `PROBE_TRACING` (wgpu's experimental ray queries,
   asked for in your own `device_factory`): every probe each frame, shadowed by the meshes
   themselves, and with what each probe sees along its axes, which keeps light from leaking

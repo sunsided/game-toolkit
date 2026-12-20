@@ -30,7 +30,7 @@ use crate::shapes::ShapeBatcher;
 use crate::sprite::SpriteBatcher;
 use crate::target::Targets;
 use crate::text::TextSystem;
-use crate::texture::{TextureFilter, TextureId, TextureRegistry, TextureWrap};
+use crate::texture::{TextureArrayId, TextureFilter, TextureId, TextureRegistry, TextureWrap};
 use crate::transform::Mat4;
 #[cfg(feature = "vector")]
 use crate::vector::VectorPass;
@@ -1784,6 +1784,62 @@ impl Graphics {
         self.textures.set_surface_map(texture, surface_map);
     }
 
+    /// Make a texture array from `layers` pictures of `width` x `height`, each RGBA8 colours
+    /// (sRGB) as [`Self::create_texture_rgba`] takes them, for a material's own textures
+    /// ([`MaterialDesc::with_material_textures`], [`Self::set_material_textures`]). Shaders
+    /// pick a layer by its index: `textureSample(material_texture_0, material_sampler, uv,
+    /// layer)`. It gets its smaller levels (mipmaps) right away. Any number of layers works on
+    /// every backend: where WebGL2 would take the count for another kind of texture, the
+    /// toolkit adds an unused layer. Errs when a layer's bytes do not fit the size, or for a
+    /// size or more layers than the device takes (256 on WebGL2).
+    pub fn create_texture_array(
+        &mut self,
+        [width, height]: [u32; 2],
+        layers: &[&[u8]],
+        label: Option<&str>,
+    ) -> Result<TextureArrayId> {
+        let gpu = (&self.device, &self.queue);
+        self.textures
+            .create_array(gpu, [width, height], layers, (label, false))
+    }
+
+    /// [`Self::create_texture_array`] for pictures that are values, not colours: normal maps,
+    /// heights; see [`Self::load_texture_linear`].
+    pub fn create_texture_array_linear(
+        &mut self,
+        [width, height]: [u32; 2],
+        layers: &[&[u8]],
+        label: Option<&str>,
+    ) -> Result<TextureArrayId> {
+        let gpu = (&self.device, &self.queue);
+        self.textures
+            .create_array(gpu, [width, height], layers, (label, true))
+    }
+
+    /// Drop a texture array; `false` if it was unknown. A material bound to it keeps it until
+    /// it is given others.
+    pub fn remove_texture_array(&mut self, id: TextureArrayId) -> bool {
+        self.textures.remove_array(id)
+    }
+
+    /// Bind `arrays` as the textures of `material`'s own, in the order of its
+    /// `material_texture_0`, `material_texture_1` and so on, for all its draws. The material
+    /// must have been made with [`MaterialDesc::with_material_textures`] of as many. Returns
+    /// `false`, logged and changing nothing, when it was not, or an array is unknown.
+    pub fn set_material_textures(
+        &mut self,
+        material: MaterialId,
+        arrays: &[TextureArrayId],
+    ) -> bool {
+        let views: Option<Vec<_>> = arrays.iter().map(|&id| self.textures.array(id)).collect();
+        let Some(views) = views else {
+            log::warn!("set_material_textures: unknown texture array in {arrays:?}");
+            return false;
+        };
+        self.mesh_batcher
+            .set_material_textures(&self.device, material, &views)
+    }
+
     /// Compile a mesh material from your own WGSL (see [`MaterialDesc`]) for
     /// [`Painter::mesh_ex`](crate::Painter::mesh_ex). It gets a pipeline for every target
     /// meshes draw into (and the HDR scene) and, if it casts shadows, one for the shadow
@@ -1791,7 +1847,8 @@ impl Graphics {
     /// device error on the web, like any wgpu validation error.
     ///
     /// The same description again gives the material made for it the first time, so a
-    /// loader may ask for its material with every model.
+    /// loader may ask for its material with every model; but one with textures of its own
+    /// ([`MaterialDesc::with_material_textures`]) is a new material each time.
     pub fn create_material(&mut self, desc: &MaterialDesc<'_>) -> MaterialId {
         if desc.normal_mapped || desc.surface_mapped {
             self.textures
