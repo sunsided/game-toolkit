@@ -73,6 +73,7 @@ pub enum MaterialBlend {
 
 /// A material: your fragment stage (and optionally vertex stage) for toolkit meshes.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct MaterialDesc<'a> {
     pub label: &'a str,
     /// WGSL compiled after [`MATERIAL_WGSL`]. It defines

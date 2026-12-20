@@ -235,14 +235,12 @@ impl Game for App {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<App>(AppConfig {
-        title: "03_primitives".into(),
-        width: 800,
-        height: 600,
-        // 4x MSAA smooths the SDF circle and thin-line edges; the depth buffer is allocated
-        // but unused by the 2D pipelines (exercises the depth path without changing output).
-        msaa_samples: 4,
-        depth_format: Some(wgpu::TextureFormat::Depth32Float),
-        ..Default::default()
-    })
+    run::<App>(
+        AppConfig::new("03_primitives")
+            .with_size(800, 600)
+            // 4x MSAA smooths the SDF circle and thin-line edges; the depth buffer is allocated
+            // but unused by the 2D pipelines (exercises the depth path without changing output).
+            .with_msaa_samples(4)
+            .with_depth_format(wgpu::TextureFormat::Depth32Float),
+    )
 }

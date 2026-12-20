@@ -245,72 +245,44 @@ impl LitScene {
                 r * (t * 0.5 + phase).sin(),
             ]
         };
-        ctx.gfx.lights = Lights {
-            ambient: Color::hex(0x8090c0),
-            ambient_intensity: 0.08,
-            directional: Some(DirectionalLight {
-                direction: [-0.3, 1.0, 0.4],
-                color: Color::hex(0x9fb4ff),
-                intensity: 0.15,
-                shadow: Some(DirectionalShadow {
-                    center: [0.0, 1.0, 0.0],
-                    radius: 6.0,
-                }),
-            }),
-            points: vec![
-                PointLight {
-                    position: orbit(0.0, 2.2),
-                    color: Color::hex(0xff9a40),
-                    intensity: 12.0,
-                    range: 7.0,
-                    shadow: Some(PointShadow {
-                        near: 0.1,
-                        ..PointShadow::default()
-                    }),
-                    cone: None,
-                },
-                PointLight {
-                    position: orbit(std::f32::consts::PI, 2.2),
-                    color: Color::hex(0x40c0ff),
-                    intensity: 8.0,
-                    range: 6.0,
-                    shadow: Some(PointShadow {
-                        near: 0.1,
-                        ..PointShadow::default()
-                    }),
-                    cone: None,
-                },
-            ],
-            fog: self.fog.then_some(Fog {
-                color: Color::rgb(0.05, 0.06, 0.1),
-                density: 0.03,
-                height: Some(HeightFog {
-                    base: 0.0,
-                    falloff: 0.6,
-                    density: 0.25,
-                }),
-            }),
-            sky: None,
-            environment: None,
-            probes: None,
-            occlusion: None,
-        };
+        ctx.gfx.lights = Lights::default()
+            .with_ambient(Color::hex(0x8090c0))
+            .with_ambient_intensity(0.08)
+            .with_directional(
+                DirectionalLight::new([-0.3, 1.0, 0.4], Color::hex(0x9fb4ff), 0.15)
+                    .with_shadow(DirectionalShadow::new([0.0, 1.0, 0.0], 6.0)),
+            )
+            .with_points(vec![
+                PointLight::new(orbit(0.0, 2.2), Color::hex(0xff9a40), 12.0, 7.0)
+                    .with_shadow(PointShadow::default().with_near(0.1)),
+                PointLight::new(
+                    orbit(std::f32::consts::PI, 2.2),
+                    Color::hex(0x40c0ff),
+                    8.0,
+                    6.0,
+                )
+                .with_shadow(PointShadow::default().with_near(0.1)),
+            ])
+            .with_fog(
+                self.fog.then_some(
+                    Fog::new(Color::rgb(0.05, 0.06, 0.1), 0.03)
+                        .with_height(HeightFog::new(0.0, 0.6, 0.25)),
+                ),
+            );
     }
 }
 
 fn main() -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     env_logger::init();
-    run::<LitScene>(AppConfig {
-        title: "20_lit_scene".into(),
-        width: 1280,
-        height: 720,
-        canvas_id: Some("game".into()),
-        // Nothing to preload: no manifest needed on the web.
-        web_preload: Some(Vec::new()),
-        depth_format: Some(wgpu::TextureFormat::Depth32Float),
-        msaa_samples: 4,
-        hdr: true,
-        ..Default::default()
-    })
+    run::<LitScene>(
+        AppConfig::new("20_lit_scene")
+            .with_size(1280, 720)
+            .with_canvas_id("game")
+            // Nothing to preload: no manifest needed on the web.
+            .with_web_preload(Vec::new())
+            .with_depth_format(wgpu::TextureFormat::Depth32Float)
+            .with_msaa_samples(4)
+            .with_hdr(true),
+    )
 }

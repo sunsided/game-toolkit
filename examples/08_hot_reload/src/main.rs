@@ -57,11 +57,9 @@ impl Game for HotReload {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<HotReload>(AppConfig {
-        title: "08_hot_reload".into(),
-        width: 700,
-        height: 700,
-        asset_root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets"),
-        ..Default::default()
-    })
+    run::<HotReload>(
+        AppConfig::new("08_hot_reload")
+            .with_size(700, 700)
+            .with_asset_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets")),
+    )
 }

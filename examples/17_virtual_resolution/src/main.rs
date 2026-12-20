@@ -125,12 +125,10 @@ impl Game for App {
 fn main() -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     env_logger::init();
-    run::<App>(AppConfig {
-        title: "17_virtual_resolution".into(),
-        width: 1280,
-        height: 720,
-        virtual_resolution: Some(CANVAS),
-        border_color: Color::rgb(0.05, 0.05, 0.07),
-        ..Default::default()
-    })
+    run::<App>(
+        AppConfig::new("17_virtual_resolution")
+            .with_size(1280, 720)
+            .with_virtual_resolution(CANVAS)
+            .with_border_color(Color::rgb(0.05, 0.05, 0.07)),
+    )
 }

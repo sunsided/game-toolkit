@@ -80,21 +80,19 @@ fn skin(skinned: &Skinned, matrices: &[Mat4]) -> Vec<MeshVertex> {
         // need more than this.
         let normal = along(vertex.normal, 0.0);
         let length = normal.iter().map(|c| c * c).sum::<f32>().sqrt();
-        MeshVertex {
-            pos: along(vertex.pos, 1.0),
-            normal: if length > 0.0 {
-                normal.map(|c| c / length)
-            } else {
-                vertex.normal
-            },
-            ..*vertex
+        let mut posed = *vertex;
+        posed.pos = along(vertex.pos, 1.0);
+        if length > 0.0 {
+            posed.normal = normal.map(|c| c / length);
         }
+        posed
     });
     posed.collect()
 }
 
 /// One mesh of a [`Model`] with its material, where its node puts it.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Part {
     /// Index of its node in [`ModelData::nodes`].
     pub node: usize,
@@ -434,10 +432,9 @@ impl Model {
 impl Part {
     /// The part's instance with the model at `transform`.
     pub fn placed(&self, transform: &Mat4) -> MeshInstance {
-        MeshInstance {
-            model: mul(transform, &self.instance.model),
-            ..self.instance
-        }
+        let mut instance = self.instance;
+        instance.model = mul(transform, &self.instance.model);
+        instance
     }
 }
 

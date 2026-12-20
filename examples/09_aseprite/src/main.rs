@@ -68,11 +68,9 @@ impl Game for AsepriteDemo {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<AsepriteDemo>(AppConfig {
-        title: "09_aseprite".into(),
-        width: 800,
-        height: 600,
-        asset_root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets"),
-        ..Default::default()
-    })
+    run::<AsepriteDemo>(
+        AppConfig::new("09_aseprite")
+            .with_size(800, 600)
+            .with_asset_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets")),
+    )
 }

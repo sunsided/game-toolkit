@@ -202,13 +202,11 @@ fn main() -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     env_logger::init();
 
-    run::<TouchDemo>(AppConfig {
-        title: "15_touch".into(),
-        width: 960,
-        height: 540,
-        canvas_id: Some("game".into()),
-        // No assets: skip the manifest fetch on the web.
-        web_preload: Some(Vec::new()),
-        ..Default::default()
-    })
+    run::<TouchDemo>(
+        AppConfig::new("15_touch")
+            .with_size(960, 540)
+            .with_canvas_id("game")
+            // No assets: skip the manifest fetch on the web.
+            .with_web_preload(Vec::new()),
+    )
 }

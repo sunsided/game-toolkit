@@ -71,11 +71,9 @@ impl Game for Sprite {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<Sprite>(AppConfig {
-        title: "02_sprite".into(),
-        width: 800,
-        height: 600,
-        asset_root: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets"),
-        ..Default::default()
-    })
+    run::<Sprite>(
+        AppConfig::new("02_sprite")
+            .with_size(800, 600)
+            .with_asset_root(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets")),
+    )
 }

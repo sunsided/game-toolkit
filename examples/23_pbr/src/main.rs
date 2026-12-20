@@ -299,53 +299,30 @@ fn light(ctx: &mut Context, t: f32) {
             3.5 * (t * 0.4 + phase).sin(),
         ]
     };
-    ctx.gfx.lights = Lights {
-        ambient: Color::hex(0xb8c4d8),
-        ambient_intensity: 0.35,
-        directional: Some(DirectionalLight {
-            direction: [-0.5, 0.8, 0.3],
-            color: Color::hex(0xfff2e0),
-            intensity: 1.6,
-            shadow: Some(DirectionalShadow {
-                center: [0.0, 0.5, 0.0],
-                radius: 5.0,
-            }),
-        }),
-        points: vec![
-            PointLight {
-                position: lamp(0.0),
-                color: Color::hex(0xff9a50),
-                intensity: 10.0,
-                range: 8.0,
-                shadow: None,
-                cone: None,
-            },
-            PointLight {
-                position: lamp(std::f32::consts::PI),
-                color: Color::hex(0x50b0ff),
-                intensity: 8.0,
-                range: 8.0,
-                shadow: None,
-                cone: None,
-            },
-        ],
-        ..Default::default()
-    };
+    ctx.gfx.lights = Lights::default()
+        .with_ambient(Color::hex(0xb8c4d8))
+        .with_ambient_intensity(0.35)
+        .with_directional(
+            DirectionalLight::new([-0.5, 0.8, 0.3], Color::hex(0xfff2e0), 1.6)
+                .with_shadow(DirectionalShadow::new([0.0, 0.5, 0.0], 5.0)),
+        )
+        .with_points(vec![
+            PointLight::new(lamp(0.0), Color::hex(0xff9a50), 10.0, 8.0),
+            PointLight::new(lamp(std::f32::consts::PI), Color::hex(0x50b0ff), 8.0, 8.0),
+        ]);
 }
 
 fn main() -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     env_logger::init();
-    run::<Pbr>(AppConfig {
-        title: "23_pbr".into(),
-        width: 1280,
-        height: 720,
-        canvas_id: Some("game".into()),
-        // The crate's assets/ natively; "assets" next to index.html on the web.
-        asset_root: asset_root!(),
-        depth_format: Some(wgpu::TextureFormat::Depth32Float),
-        msaa_samples: 4,
-        hdr: true,
-        ..Default::default()
-    })
+    run::<Pbr>(
+        AppConfig::new("23_pbr")
+            .with_size(1280, 720)
+            .with_canvas_id("game")
+            // The crate's assets/ natively; "assets" next to index.html on the web.
+            .with_asset_root(asset_root!())
+            .with_depth_format(wgpu::TextureFormat::Depth32Float)
+            .with_msaa_samples(4)
+            .with_hdr(true),
+    )
 }

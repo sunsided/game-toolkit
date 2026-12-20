@@ -37,6 +37,7 @@ mod primitives;
 mod probes;
 mod scene_depth;
 mod scene_view;
+mod setters;
 mod shadow;
 mod shapes;
 mod sky;

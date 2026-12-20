@@ -19,6 +19,7 @@ const METER_SIZE: u32 = 256;
 
 /// Exposure and bloom of the HDR scene ([`crate::Graphics::tonemap`]), read each frame.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Tonemap {
     /// Scales the scene before the tonemap: above 1 brightens, below 1 darkens. With
     /// [`Self::auto_exposure`] it scales the metered exposure, as a camera's exposure
@@ -37,11 +38,21 @@ pub struct Tonemap {
     pub auto_exposure: Option<AutoExposure>,
 }
 
+crate::with_setters!(Tonemap {
+    with_exposure(exposure): f32,
+    with_bloom_threshold(bloom_threshold): f32,
+    with_bloom_knee(bloom_knee): f32,
+    with_bloom_strength(bloom_strength): f32,
+    with_curve(curve): TonemapCurve,
+    with_auto_exposure(auto_exposure): Some(AutoExposure),
+});
+
 /// An exposure that follows the scene ([`Tonemap::auto_exposure`]), as an eye or a camera
 /// adapts: it meters the mean brightness of the scene (the geometric mean of its luminance,
 /// so a few bright lights don't darken everything) and eases the exposure towards the one
 /// that brings that mean to [`Self::key`]. Runs on the GPU, a few small passes a frame.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct AutoExposure {
     /// The brightness the scene's mean is brought to: 0.18 is a mid grey; higher for a
     /// brighter picture.
@@ -54,6 +65,13 @@ pub struct AutoExposure {
     /// two thirds of the way. The first metered frame takes it at once.
     pub speed: f32,
 }
+
+crate::with_setters!(AutoExposure {
+    with_key(key): f32,
+    with_min(min): f32,
+    with_max(max): f32,
+    with_speed(speed): f32,
+});
 
 /// A mid grey, between 1/16 and 16 times, two thirds of the way in half a second.
 impl Default for AutoExposure {

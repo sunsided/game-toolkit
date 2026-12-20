@@ -157,10 +157,5 @@ impl Game for App {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<App>(AppConfig {
-        title: "10_gamepad".into(),
-        width: 880,
-        height: 500,
-        ..Default::default()
-    })
+    run::<App>(AppConfig::new("10_gamepad").with_size(880, 500))
 }

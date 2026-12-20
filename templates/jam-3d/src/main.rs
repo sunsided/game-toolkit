@@ -62,18 +62,17 @@ impl Game for Game1 {
 fn main() -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     env_logger::init();
-    run::<Game1>(AppConfig {
-        title: "{{project-name}}".into(),
-        width: 1280,
-        height: 720,
+    // A separate binding keeps the chain below rustfmt-stable for any project-name length.
+    let title = "{{project-name}}";
+    let config = AppConfig::new(title)
+        .with_size(1280, 720)
         // 3D needs a depth buffer; MSAA smooths the cube edges.
-        depth_format: Some(wgpu::TextureFormat::Depth32Float),
-        msaa_samples: 4,
+        .with_depth_format(wgpu::TextureFormat::Depth32Float)
+        .with_msaa_samples(4)
         // The crate's assets/ natively (so `cargo run` works from anywhere); on the web,
         // "assets" next to index.html.
-        asset_root: asset_root!(),
+        .with_asset_root(asset_root!())
         // On the web, render into index.html's <canvas id="game">.
-        canvas_id: Some("game".into()),
-        ..Default::default()
-    })
+        .with_canvas_id("game");
+    run::<Game1>(config)
 }

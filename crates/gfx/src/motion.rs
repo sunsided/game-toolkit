@@ -151,6 +151,7 @@ fn fs_back(in: BackOut) -> @location(0) vec4<f32> {
 /// [`Self::reversed_z`], else `Less`) and written, one sample, [`Self::layout`] at group 0;
 /// the shader starts with [`MOTION_WGSL`] and writes `vec4(motion_between(then, now), 0, 0)`.
 /// The depth holds the opaque meshes the motion pass drew, so they and yours cover each other.
+#[non_exhaustive]
 pub struct MotionPass<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,

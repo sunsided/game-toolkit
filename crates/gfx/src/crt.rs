@@ -27,6 +27,7 @@ pub enum CrtMask {
 /// dither patterns into the colours the artists meant. Wants a few window pixels per source
 /// line; below about two the gaps fade out instead of aliasing.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct CrtBeam {
     /// Beam height (Gaussian sigma, in source lines) for black.
     pub min: f32,
@@ -37,10 +38,24 @@ pub struct CrtBeam {
     pub blur: f32,
 }
 
+impl CrtBeam {
+    /// A beam `min` to `max` wide, blurred by `blur`; see the fields.
+    pub fn new(min: f32, max: f32, blur: f32) -> Self {
+        Self { min, max, blur }
+    }
+}
+
+crate::with_setters!(CrtBeam {
+    with_min(min): f32,
+    with_max(max): f32,
+    with_blur(blur): f32,
+});
+
 /// A picture of the game's own for the CRT to show instead of the canvas, see
 /// [`CrtEffect::with_source`]: an emulated screen or a video frame, one texel per dot and
 /// line, so scanlines and blur follow its lines rather than the canvas rows.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct CrtSource {
     /// Painter texture with the picture, uploaded each frame with `update_texture_rgba`.
     pub texture: TextureId,
@@ -54,6 +69,15 @@ pub struct CrtSource {
 }
 
 impl CrtSource {
+    /// `region` of `texture`, shown at `rect`; see the fields.
+    pub fn new(texture: TextureId, rect: [f32; 4], region: [f32; 4]) -> Self {
+        Self {
+            texture,
+            rect,
+            region,
+        }
+    }
+
     /// This source with its region cut to a texture of `size`; `None` if there is no picture
     /// to show (the comparisons also reject NaN).
     fn fitted(mut self, size: [u32; 2]) -> Option<Self> {
@@ -96,6 +120,7 @@ impl BloomSource {
 /// Settings for [`CrtEffect`]. Start from a preset and adjust: every value is safe to change
 /// at runtime through [`CrtEffect::settings_mut`].
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct CrtSettings {
     /// How dark the gaps between canvas rows get, `0..=1`.
     pub scanlines: f32,
@@ -131,6 +156,23 @@ pub struct CrtSettings {
     /// `0` for square.
     pub corner_radius: f32,
 }
+
+crate::with_setters!(CrtSettings {
+    with_scanlines(scanlines): f32,
+    with_mask(mask): CrtMask,
+    with_mask_strength(mask_strength): f32,
+    with_mask_size(mask_size): f32,
+    with_bloom(bloom): f32,
+    with_bloom_source(bloom_source): BloomSource,
+    with_persistence(persistence): f32,
+    with_curvature(curvature): f32,
+    with_vignette(vignette): f32,
+    with_brightness(brightness): f32,
+    with_sharpness(sharpness): f32,
+    with_beam(beam): Some(CrtBeam),
+    with_monochrome(monochrome): Some(Color),
+    with_corner_radius(corner_radius): f32,
+});
 
 impl Default for CrtSettings {
     fn default() -> Self {
@@ -236,11 +278,7 @@ impl CrtSettings {
             vignette: 0.25,
             brightness: 1.15,
             sharpness: 1.0,
-            beam: Some(CrtBeam {
-                min: 0.3,
-                max: 0.55,
-                blur: 0.55,
-            }),
+            beam: Some(CrtBeam::new(0.3, 0.55, 0.55)),
             monochrome: Some(phosphor),
             corner_radius: 0.03,
         }
@@ -387,7 +425,7 @@ impl CrtEffect {
     ///
     /// ```ignore
     /// let screen = ctx.gfx.create_texture_rgba(640, 400, &pixels, Some("screen"));
-    /// let source = CrtSource { texture: screen, rect: [80.0, 60.0, 1280.0, 960.0], region: [0.0, 0.0, 640.0, 400.0] };
+    /// let source = CrtSource::new(screen, [80.0, 60.0, 1280.0, 960.0], [0.0, 0.0, 640.0, 400.0]);
     /// let crt = CrtEffect::new(&ctx.gfx, CrtSettings::pc_monitor()).with_source(source);
     /// ctx.gfx.add_post_effect(PostStage::Window, crt);
     /// ```
@@ -444,25 +482,14 @@ mod tests {
 
     #[test]
     fn beam_max_is_clamped_to_min() {
-        let s = CrtSettings {
-            beam: Some(CrtBeam {
-                min: 0.5,
-                max: 0.2,
-                blur: 0.6,
-            }),
-            ..CrtSettings::arcade()
-        };
+        let s = CrtSettings::arcade().with_beam(CrtBeam::new(0.5, 0.2, 0.6));
         let [min, max, ..] = s.params(false, None).beam;
         assert_eq!((min, max), (0.5, 0.5));
     }
 
     #[test]
     fn source_region_is_cut_to_the_texture() {
-        let source = |rect, region| CrtSource {
-            texture: TextureId(0),
-            rect,
-            region,
-        };
+        let source = |rect, region| CrtSource::new(TextureId(0), rect, region);
         let rect = [0.0, 0.0, 64.0, 64.0];
         let fit = |r| source(rect, r).fitted([8, 4]).map(|s| s.region);
         assert_eq!(fit([2.0, 1.0, 4.0, 2.0]), Some([2.0, 1.0, 4.0, 2.0]));
@@ -485,10 +512,7 @@ mod tests {
 
     #[test]
     fn index_mask_falls_back_to_luminance_without_an_indexed_canvas() {
-        let s = CrtSettings {
-            bloom_source: BloomSource::indices([5]),
-            ..CrtSettings::arcade()
-        };
+        let s = CrtSettings::arcade().with_bloom_source(BloomSource::indices([5]));
         assert_eq!(s.params(false, None).bloom_from_indices, 0);
         assert_eq!(s.params(true, None).bloom_from_indices, 1);
         assert_eq!(s.params(true, None).emissive[0][0], 1 << 5);

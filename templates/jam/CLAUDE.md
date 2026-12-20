@@ -55,7 +55,7 @@ at `None`: the world runs its own fixed phases (see the `game-toolkit-ecs` docs)
 
 ## Virtual resolution (pixel art)
 
-Set `virtual_resolution: Some((320, 180))` in `AppConfig` to draw everything into a small canvas
+Chain `.with_virtual_resolution((320, 180))` onto `AppConfig` to draw everything into a small canvas
 that is scaled onto the window with crisp pixels. `scale_mode`: `ScaleMode::Integer` (default;
 whole multiples, the leftover window is `border_color`), `ScaleMode::Fit` (fractional, keeps
 aspect) or `ScaleMode::Stretch`; `scale_filter`: `ScaleFilter::Nearest` (default) or `Linear`.
@@ -134,11 +134,11 @@ Implement `PostEffect` for multi-pass effects. Feature `crt`: `CrtEffect::new(&c
 CrtSettings::arcade())` (also `subtle`, `consumer_tv`, `pc_monitor`) in `PostStage::Window`, with
 scanlines locked to canvas rows; it also makes fractional `ScaleMode::Fit` look even. Its bloom
 follows brightness, or only chosen palette entries on an indexed canvas:
-`bloom_source: BloomSource::indices(LAVA..LAVA + 8)`. `beam: Some(CrtBeam { min, max, blur })`
+`.with_bloom_source(BloomSource::indices(LAVA..LAVA + 8))`. `.with_beam(CrtBeam::new(min, max, blur))`
 models the electron beam (lines that widen with brightness, a horizontal blur that melts
-dithering), `monochrome: Some(color)` makes a green or amber screen
+dithering), `.with_monochrome(color)` makes a green or amber screen
 (`CrtSettings::monochrome_monitor(color)`), `corner_radius` rounds the tube.
-`.with_source(CrtSource { texture, rect, region })` filters a texture of your own (an emulated
+`.with_source(CrtSource::new(texture, rect, region))` filters a texture of your own (an emulated
 screen) into a rectangle instead of the canvas, with scanlines on its lines.
 
 ## Indexed colour (feature `indexed`)
@@ -438,12 +438,11 @@ cleared to `0.0`, `Greater`; check `pass.reversed_z()`): better depth precision 
 recreates it, so build the bind group inside the pass.
 
 Lighting: `ctx.gfx.lights` (`Lights`) holds `ambient` + `ambient_intensity`, an optional
-`directional: DirectionalLight { direction, color, intensity, shadow }`,
-`points: Vec<PointLight { position, color, intensity, range, shadow, cone }>` (a spot light with
-`cone: Some(SpotCone { direction, inner, outer })`, angles in radians from the axis; fill the
-rest with `..Default::default()`) and an optional
-`fog: Fog { color, density, height: Option<HeightFog { base, falloff, density }> }`, and
-`sky: Some(Sky::default())` (or `Sky { zenith, horizon, ground, sun_size, sun_intensity }`) puts a
+`directional: DirectionalLight::new(direction, color, intensity)` (plus `.with_shadow(..)`),
+`points: Vec<PointLight>` (`PointLight::new(position, color, intensity, range)`, a spot light with
+`.with_cone(SpotCone::new(direction, inner, outer))`, angles in radians from the axis) and an
+optional `fog: Fog::new(color, density)` (`.with_height(HeightFog::new(base, falloff, density))`),
+and `sky: Some(Sky::default())` (fields `zenith`, `horizon`, `ground`, `sun_size`, `sun_intensity`) puts a
 gradient with the sun's disc behind the scene, in place of the clear colour; give the fog the
 horizon's colour. `environment: Some(Environment::sky())` lights the scene from that sky (or
 the default sky) in place of `ambient`: more from above than below, and physically based metals
@@ -554,19 +553,19 @@ portal the material reads the texel under each pixel,
 (`ctx.gfx.resize_scene_view(view, w, h)` does nothing when the size is unchanged). Draw only what
 lies beyond the portal into its view. Views cast no shadows and can't show themselves.
 
-Shadows: `shadow: Some(DirectionalShadow { center, radius })` on the directional light
+Shadows: `.with_shadow(DirectionalShadow::new(center, radius))` on the directional light
 shadows meshes inside that ball (smaller is sharper; follow the player with `center`, and keep
 `radius` constant while it moves, so edges stay still), and
-`shadow: Some(PointShadow::default())` (or `PointShadow { near, ..Default::default() }`) on up
+`.with_shadow(PointShadow::default())` (or `PointShadow::default().with_near(near)`) on up
 to `MAX_POINT_SHADOWS` (4) point lights shadows within their `range`. Each redraws a cube of six
 maps every frame; a light that stands still among still casters (a street lamp) can keep it with
-`keep: Some(n)`, drawn once and reused until `n`, its position, range or `near` change (bump `n`
+`.with_keep(n)`, drawn once and reused until `n`, its position, range or `near` change (bump `n`
 when casters near it move). Every mesh drawn with
 `p.mesh` casts and receives; meshes of the frame's first painter that draws any cast, later
 ones only receive. `scene_light` in your own shaders includes them. For crisp shadows nearby and
 complete ones far away, add larger areas around the first (cascades), smallest first, up to
-`MAX_DIRECTIONAL_SHADOWS` (4) in all: `ctx.gfx.outer_shadows = vec![DirectionalShadow { center,
-radius: 60.0 }]`. Each is another pass; give materials with their own `vs_main`
+`MAX_DIRECTIONAL_SHADOWS` (4) in all: `ctx.gfx.outer_shadows = vec![DirectionalShadow::new(center,
+60.0)]`. Each is another pass; give materials with their own `vs_main`
 `.with_vertex_reach(metres)`, the most it moves a vertex, so areas can skip what they don't need.
 
 Meshes the camera cannot see are not drawn (the box around each instance against the camera's
@@ -588,9 +587,9 @@ brighter than white (`intensity` above 1), then blooms the bright parts and tone
 before the 2D layers draw on top: ACES by default, or AgX with
 `ctx.gfx.tonemap.curve = TonemapCurve::Agx` (softer, and very bright colours fade to white
 instead of clipping to their hue). The clear colour goes through the tonemap too, so fog of the
-same colour meets it seamlessly. Tune `ctx.gfx.tonemap` (`Tonemap { exposure,
-bloom_threshold, bloom_knee, bloom_strength, curve, auto_exposure }`; strength `0.0` turns bloom
-off) any frame. `auto_exposure: Some(AutoExposure::default())` meters the scene each frame and
+same colour meets it seamlessly. Tune `ctx.gfx.tonemap` (fields `exposure`,
+`bloom_threshold`, `bloom_knee`, `bloom_strength`, `curve`, `auto_exposure`; strength `0.0` turns
+bloom off) any frame. `auto_exposure: Some(AutoExposure::default())` meters the scene each frame and
 eases the exposure, as an eye adapts, towards bringing its mean brightness to `key` (0.18, mid
 grey), within `min`..`max` (1/16 to 16 times), at `speed` per second; `exposure` then scales
 the metered exposure. Dark backgrounds count too: lower `key` if a night scene gets too bright.
@@ -619,18 +618,22 @@ size scene passes then draw at.
 fn main() -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     env_logger::init();
-    run::<MyGame>(AppConfig {
-        title: "my-jam".into(),
-        width: 1280,
-        height: 720,
-        // The crate's assets/ natively (so `cargo run` works from any directory),
-        // "assets" next to index.html on the web:
-        asset_root: asset_root!(),
-        canvas_id: Some("game".into()), // web: render into index.html's <canvas id="game">
-        ..Default::default()
-    })
+    run::<MyGame>(
+        AppConfig::new("my-jam")
+            .with_size(1280, 720)
+            // The crate's assets/ natively (so `cargo run` works from any directory),
+            // "assets" next to index.html on the web:
+            .with_asset_root(asset_root!())
+            .with_canvas_id("game"), // web: render into index.html's <canvas id="game">
+    )
 }
 ```
+
+The toolkit's settings structs (`AppConfig`, `GraphicsConfig`, `Lights`, `PointLight`, `Fog`,
+`Tonemap`, `CrtSettings`, `MaterialDesc`, `MeshInstance`, ...) are `#[non_exhaustive]`: struct
+literals and `..Default::default()` don't compile. Start from `Type::new(..)` or
+`Type::default()` and chain `with_<field>(value)` setters (an `Option` field's setter takes the
+value, or `None`), or assign fields on a `let mut` value.
 
 All fields: `title`, `width`, `height`, `vsync` (default `true`), `fixed_timestep: Option<Duration>`
 (default `None`), `max_frame_time: Duration` (default 250 ms; caps `dt`), `asset_root` (default `./assets`), `web_preload: Option<Vec<String>>` (web: files to

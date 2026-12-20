@@ -22,6 +22,7 @@ pub const MESH_WGSL: &str = include_str!("mesh_prelude.wgsl");
 /// zero, `color` white and `data` zero.
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct MeshVertex {
     pub pos: [f32; 3],
     pub normal: [f32; 3],
@@ -120,6 +121,7 @@ pub(crate) const PREVIOUS_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::Vert
 /// One instance of a mesh: a column-major model matrix, a tint colour and free parameters.
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct MeshInstance {
     pub model: Mat4,
     /// sRGB tint.
@@ -232,6 +234,7 @@ mod sealed {
 /// (laid out as [`MeshVertex::LAYOUT`]), your instances at slot 1 ([`MeshInstance::LAYOUT`]),
 /// and draw `0..index_count` from `indices` in `index_format`.
 #[derive(Copy, Clone, Debug)]
+#[non_exhaustive]
 pub struct MeshBuffers<'a> {
     pub vertices: &'a wgpu::Buffer,
     pub indices: &'a wgpu::Buffer,

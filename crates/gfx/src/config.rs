@@ -54,6 +54,7 @@ pub type DeviceFactory = std::sync::Arc<
 /// Construct it with `..Default::default()` so fields added in future minor releases don't
 /// break your call site. Games usually set these through `AppConfig`, which forwards them.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct GraphicsConfig {
     pub vsync: bool,
     /// Depth attachment format, `None` for none. See `AppConfig::depth_format`.
@@ -85,14 +86,7 @@ pub struct GraphicsConfig {
     ///
     /// ```
     /// # use game_toolkit_gfx::{GraphicsConfig, wgpu};
-    /// let config = GraphicsConfig {
-    ///     backends: if cfg!(target_arch = "wasm32") {
-    ///         wgpu::Backends::GL
-    ///     } else {
-    ///         wgpu::Backends::PRIMARY
-    ///     },
-    ///     ..Default::default()
-    /// };
+    /// let config = GraphicsConfig::default();
     /// ```
     pub backends: wgpu::Backends,
     /// Device limits the game needs beyond the toolkit's own. `None` (default) requires only
@@ -173,6 +167,65 @@ pub struct GraphicsConfig {
     pub border_color: Color,
 }
 
+impl GraphicsConfig {
+    /// Sets [`Self::device_hook`]: `hook` edits the device request; see [`DeviceHook`].
+    #[must_use]
+    pub fn with_device_hook(
+        mut self,
+        hook: impl Fn(&wgpu::Adapter, &mut wgpu::DeviceDescriptor<'_>) + Send + Sync + 'static,
+    ) -> Self {
+        self.device_hook = Some(std::sync::Arc::new(hook));
+        self
+    }
+
+    /// Sets [`Self::instance_factory`]: `factory` makes the wgpu instance; see
+    /// [`InstanceFactory`].
+    #[must_use]
+    pub fn with_instance_factory(
+        mut self,
+        factory: impl Fn(wgpu::InstanceDescriptor) -> wgpu::Instance + Send + Sync + 'static,
+    ) -> Self {
+        self.instance_factory = Some(std::sync::Arc::new(factory));
+        self
+    }
+
+    /// Sets [`Self::device_factory`]: `factory` opens the device; see [`DeviceFactory`].
+    #[must_use]
+    pub fn with_device_factory(
+        mut self,
+        factory: impl Fn(
+            &wgpu::Adapter,
+            &wgpu::DeviceDescriptor<'_>,
+        ) -> anyhow::Result<(wgpu::Device, wgpu::Queue)>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.device_factory = Some(std::sync::Arc::new(factory));
+        self
+    }
+}
+
+crate::with_setters!(GraphicsConfig {
+    with_vsync(vsync): bool,
+    with_depth_format(depth_format): Some(wgpu::TextureFormat),
+    with_msaa_samples(msaa_samples): u32,
+    with_hdr(hdr): bool,
+    with_reversed_z(reversed_z): bool,
+    with_power_preference(power_preference): wgpu::PowerPreference,
+    with_backends(backends): wgpu::Backends,
+    with_required_limits(required_limits): Some(wgpu::Limits),
+    with_required_features(required_features): wgpu::Features,
+    with_preferred_limits(preferred_limits): Some(wgpu::Limits),
+    with_preferred_features(preferred_features): wgpu::Features,
+    with_continue_without_requirements(continue_without_requirements): bool,
+    with_experimental_features(experimental_features): wgpu::ExperimentalFeatures,
+    with_virtual_resolution(virtual_resolution): Some((u32, u32)),
+    with_scale_mode(scale_mode): ScaleMode,
+    with_scale_filter(scale_filter): ScaleFilter,
+    with_border_color(border_color): Color,
+});
+
 impl Default for GraphicsConfig {
     fn default() -> Self {
         Self {
@@ -236,6 +289,7 @@ impl fmt::Debug for GraphicsConfig {
 
 /// One device limit the adapter can't provide.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MissingLimit {
     /// The `wgpu::Limits` field, e.g. `max_storage_buffers_per_shader_stage`.
     pub name: &'static str,
@@ -255,6 +309,7 @@ pub struct MissingLimit {
 /// [`Graphics::supports_compute`](crate::Graphics::supports_compute) and
 /// `ctx.gfx.device().limits()` in `Game::init`.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DeviceRequirementsError {
     /// The adapter's name, as wgpu reports it.
     pub adapter: String,
@@ -464,13 +519,10 @@ mod tests {
 
     #[test]
     fn game_limits_raise_only_what_they_ask_for() {
-        let config = GraphicsConfig {
-            required_limits: Some(wgpu::Limits {
-                max_storage_buffers_per_shader_stage: 8,
-                ..wgpu::Limits::downlevel_defaults()
-            }),
-            ..Default::default()
-        };
+        let config = GraphicsConfig::default().with_required_limits(wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 8,
+            ..wgpu::Limits::downlevel_defaults()
+        });
         let adapter = wgpu::Limits::default();
         let (limits, _) = merged_requirements(
             &config,
@@ -574,13 +626,13 @@ mod tests {
     #[test]
     fn granted_ray_tracing_follows_the_adapter_limits() {
         let (adapter, adapter_features) = ray_adapter();
-        let required = |features| GraphicsConfig {
-            required_features: features,
-            required_limits: Some(wgpu::Limits {
-                max_tlas_instance_count: 1 << 25,
-                ..wgpu::Limits::downlevel_defaults()
-            }),
-            ..Default::default()
+        let required = |features| {
+            GraphicsConfig::default()
+                .with_required_features(features)
+                .with_required_limits(wgpu::Limits {
+                    max_tlas_instance_count: 1 << 25,
+                    ..wgpu::Limits::downlevel_defaults()
+                })
         };
         let merge = |config: &GraphicsConfig| {
             merged_requirements(
@@ -635,10 +687,8 @@ mod tests {
         let (adapter, adapter_features) = mesh_adapter();
         // The crate forbids unsafe code, so the test can't make the token. The required
         // path doesn't need it here: the token only matters to `request_device`.
-        let config = GraphicsConfig {
-            required_features: wgpu::Features::EXPERIMENTAL_MESH_SHADER,
-            ..Default::default()
-        };
+        let config = GraphicsConfig::default()
+            .with_required_features(wgpu::Features::EXPERIMENTAL_MESH_SHADER);
         let (limits, features) = merged_requirements(
             &config,
             wgpu::Backend::Vulkan,
@@ -681,10 +731,8 @@ mod tests {
     #[test]
     fn preferred_experimental_features_need_the_token() {
         let (adapter, adapter_features) = mesh_adapter();
-        let config = GraphicsConfig {
-            preferred_features: wgpu::Features::EXPERIMENTAL_MESH_SHADER,
-            ..Default::default()
-        };
+        let config = GraphicsConfig::default()
+            .with_preferred_features(wgpu::Features::EXPERIMENTAL_MESH_SHADER);
         let (limits, features) = merged_requirements(
             &config,
             wgpu::Backend::Vulkan,
@@ -701,10 +749,8 @@ mod tests {
     #[test]
     fn required_experimental_features_need_the_token() {
         let (adapter, adapter_features) = mesh_adapter();
-        let config = GraphicsConfig {
-            required_features: wgpu::Features::EXPERIMENTAL_MESH_SHADER,
-            ..Default::default()
-        };
+        let config = GraphicsConfig::default()
+            .with_required_features(wgpu::Features::EXPERIMENTAL_MESH_SHADER);
         let usable = usable_features(&config, adapter_features);
         let (limits, features) =
             merged_requirements(&config, wgpu::Backend::Vulkan, &adapter, usable, true);
@@ -776,14 +822,12 @@ mod tests {
 
     #[test]
     fn preferred_limits_are_clamped_to_the_adapter() {
-        let config = GraphicsConfig {
-            preferred_limits: Some(wgpu::Limits {
+        let config = GraphicsConfig::default()
+            .with_preferred_limits(wgpu::Limits {
                 max_storage_buffers_per_shader_stage: 8,
                 ..wgpu::Limits::downlevel_defaults()
-            }),
-            preferred_features: wgpu::Features::SHADER_F16 | wgpu::Features::TIMESTAMP_QUERY,
-            ..Default::default()
-        };
+            })
+            .with_preferred_features(wgpu::Features::SHADER_F16 | wgpu::Features::TIMESTAMP_QUERY);
         // A WebGPU-class adapter has the limit and one of the features.
         let webgpu = wgpu::Limits::default();
         let (limits, features) = merged_requirements(
@@ -825,14 +869,12 @@ mod tests {
 
     #[test]
     fn without_required_leaves_out_only_the_required_part() {
-        let config = GraphicsConfig {
-            required_limits: Some(wgpu::Limits {
+        let config = GraphicsConfig::default()
+            .with_required_limits(wgpu::Limits {
                 max_storage_buffers_per_shader_stage: 8,
                 ..wgpu::Limits::downlevel_defaults()
-            }),
-            required_features: wgpu::Features::SHADER_F16,
-            ..Default::default()
-        };
+            })
+            .with_required_features(wgpu::Features::SHADER_F16);
         let gl = wgpu::Limits::downlevel_webgl2_defaults();
         let (limits, features) = merged_requirements(
             &config,

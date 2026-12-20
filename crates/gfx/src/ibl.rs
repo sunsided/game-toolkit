@@ -24,6 +24,7 @@ pub struct EnvironmentId(u32);
 /// roughness. Changing the environment redraws its light in the next frame, which takes a few
 /// milliseconds; changing [`Self::intensity`] costs nothing.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Environment {
     /// The image to light with; `None` for the gradient of [`Lights::sky`] (or
     /// [`crate::Sky::default`] without one), without the sun, which is the directional light already.

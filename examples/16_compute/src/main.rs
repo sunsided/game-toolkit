@@ -284,10 +284,8 @@ impl Game for Life {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<Life>(AppConfig {
-        title: "16_compute".into(),
-        width: (WIDTH as f32 * SCALE) as u32,
-        height: (HEIGHT as f32 * SCALE) as u32,
-        ..Default::default()
-    })
+    run::<Life>(AppConfig::new("16_compute").with_size(
+        (WIDTH as f32 * SCALE) as u32,
+        (HEIGHT as f32 * SCALE) as u32,
+    ))
 }

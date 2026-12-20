@@ -77,10 +77,5 @@ impl Game for VectorDemo {
 
 fn main() -> Result<()> {
     env_logger::init();
-    run::<VectorDemo>(AppConfig {
-        title: "12_vector".into(),
-        width: 800,
-        height: 600,
-        ..Default::default()
-    })
+    run::<VectorDemo>(AppConfig::new("12_vector").with_size(800, 600))
 }

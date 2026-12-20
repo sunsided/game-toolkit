@@ -192,10 +192,7 @@ fn linear_factors_become_srgb_tints() {
 /// A headless `Graphics`, or `None` on a machine without a GPU, unless the tests are told
 /// to need one (`GPU_TESTS_REQUIRED`, as in CI).
 fn graphics() -> Option<Graphics> {
-    let config = GraphicsConfig {
-        depth_format: Some(wgpu::TextureFormat::Depth32Float),
-        ..Default::default()
-    };
+    let config = GraphicsConfig::default().with_depth_format(wgpu::TextureFormat::Depth32Float);
     match pollster::block_on(Graphics::headless(32, 32, &config)) {
         Ok(gfx) => Some(gfx),
         Err(e) if std::env::var_os("GPU_TESTS_REQUIRED").is_some() => panic!("no GPU: {e:#}"),
@@ -220,16 +217,9 @@ fn uploaded_model_draws_its_parts() {
     again.remove(&mut gfx);
 
     // All the light there is comes straight at the quad.
-    gfx.lights = Lights {
-        ambient_intensity: 0.0,
-        directional: Some(DirectionalLight {
-            direction: [0.0, 0.0, 1.0],
-            color: Color::WHITE,
-            intensity: 1.0,
-            shadow: None,
-        }),
-        ..Default::default()
-    };
+    gfx.lights = Lights::default()
+        .with_ambient_intensity(0.0)
+        .with_directional(DirectionalLight::new([0.0, 0.0, 1.0], Color::WHITE, 1.0));
     let mut frame = gfx.begin_frame().expect("a headless frame");
     let mut painter = frame.painter(&mut gfx);
     model.draw(&mut painter, identity());
@@ -440,11 +430,9 @@ fn animated_model_moves_its_skinned_mesh() {
     assert_eq!((model.animation("jump"), model.duration(7)), (None, 0.0));
     let bone = model.node("bone").expect("it is in the file");
 
-    gfx.lights = Lights {
-        ambient_intensity: 1.0,
-        directional: None,
-        ..Default::default()
-    };
+    gfx.lights = Lights::default()
+        .with_ambient_intensity(1.0)
+        .with_directional(None);
     // Which of the columns 13, 19 and 25 of the middle row show the quad: it is 11 pixels
     // wide, around column 16 where it was bound.
     let shown = |gfx: &mut Graphics, model: &crate::Model| {
@@ -490,11 +478,9 @@ fn skinned_mesh_turns_about_its_bone() {
     assert_eq!(data.skins[0].inverse_bind, [translation([0.0, -1.0, 0.0])]);
     let mut model = data.upload(&mut gfx);
 
-    gfx.lights = Lights {
-        ambient_intensity: 1.0,
-        directional: None,
-        ..Default::default()
-    };
+    gfx.lights = Lights::default()
+        .with_ambient_intensity(1.0)
+        .with_directional(None);
     // Whether the quad shows below left of the middle and far above right of it.
     let shown = |gfx: &mut Graphics, model: &crate::Model| {
         let mut frame = gfx.begin_frame().expect("a headless frame");

@@ -35,6 +35,7 @@ const QUAD_INDICES: &[u16] = &[0, 1, 2, 0, 2, 3];
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable, Debug)]
+#[non_exhaustive]
 pub struct SpriteInstance {
     pub pos: [f32; 2],
     pub size: [f32; 2],

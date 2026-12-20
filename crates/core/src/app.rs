@@ -12,9 +12,12 @@ use crate::{Game, Time};
 
 /// Runtime configuration passed to [`run`].
 ///
-/// Construct it with `..Default::default()` so new fields added in future minor releases don't
-/// break your call site: `AppConfig { title: "game".into(), ..Default::default() }`.
+/// Make it with [`AppConfig::new`] (or `Default`) and the `with_*` setters, e.g.
+/// `AppConfig::new("game").with_size(960, 540).with_hdr(true)`, or assign its fields. It is
+/// `#[non_exhaustive]`: a struct literal doesn't compile, so a field added in a later release
+/// can't break your call site.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct AppConfig {
     pub title: String,
     pub width: u32,
@@ -162,31 +165,135 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// The defaults, with the window titled `title`.
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Sets [`Self::title`].
+    #[must_use]
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
+    }
+
+    /// Sets [`Self::width`] and [`Self::height`].
+    #[must_use]
+    pub fn with_size(mut self, width: u32, height: u32) -> Self {
+        self.width = width;
+        self.height = height;
+        self
+    }
+
+    /// Sets [`Self::device_hook`]: `hook` edits the device request; see [`game_toolkit_gfx::DeviceHook`].
+    #[must_use]
+    pub fn with_device_hook(
+        mut self,
+        hook: impl Fn(&wgpu::Adapter, &mut wgpu::DeviceDescriptor<'_>) + Send + Sync + 'static,
+    ) -> Self {
+        self.device_hook = Some(Arc::new(hook));
+        self
+    }
+
+    /// Sets [`Self::instance_factory`]: `factory` makes the wgpu instance; see
+    /// [`game_toolkit_gfx::InstanceFactory`].
+    #[must_use]
+    pub fn with_instance_factory(
+        mut self,
+        factory: impl Fn(wgpu::InstanceDescriptor) -> wgpu::Instance + Send + Sync + 'static,
+    ) -> Self {
+        self.instance_factory = Some(Arc::new(factory));
+        self
+    }
+
+    /// Sets [`Self::device_factory`]: `factory` opens the device; see [`game_toolkit_gfx::DeviceFactory`].
+    #[must_use]
+    pub fn with_device_factory(
+        mut self,
+        factory: impl Fn(
+            &wgpu::Adapter,
+            &wgpu::DeviceDescriptor<'_>,
+        ) -> Result<(wgpu::Device, wgpu::Queue)>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.device_factory = Some(Arc::new(factory));
+        self
+    }
+
+    /// Sets [`Self::canvas_id`].
+    #[must_use]
+    pub fn with_canvas_id(mut self, id: impl Into<String>) -> Self {
+        self.canvas_id = Some(id.into());
+        self
+    }
+
+    /// Sets [`Self::asset_root`].
+    #[must_use]
+    pub fn with_asset_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
+        self.asset_root = root.into();
+        self
+    }
+}
+
+game_toolkit_gfx::with_setters!(AppConfig {
+    with_width(width): u32,
+    with_height(height): u32,
+    with_vsync(vsync): bool,
+    with_fixed_timestep(fixed_timestep): Some(Duration),
+    with_max_frame_time(max_frame_time): Duration,
+    with_web_preload(web_preload): Some(Vec<String>),
+    with_web_css_size(web_css_size): bool,
+    with_random_seed(random_seed): u64,
+    with_depth_format(depth_format): Some(wgpu::TextureFormat),
+    with_reversed_z(reversed_z): bool,
+    with_power_preference(power_preference): wgpu::PowerPreference,
+    with_backends(backends): wgpu::Backends,
+    with_msaa_samples(msaa_samples): u32,
+    with_hdr(hdr): bool,
+    with_touch_emulates_mouse(touch_emulates_mouse): bool,
+    with_required_limits(required_limits): Some(wgpu::Limits),
+    with_required_features(required_features): wgpu::Features,
+    with_preferred_limits(preferred_limits): Some(wgpu::Limits),
+    with_preferred_features(preferred_features): wgpu::Features,
+    with_continue_without_requirements(continue_without_requirements): bool,
+    with_experimental_features(experimental_features): wgpu::ExperimentalFeatures,
+    with_virtual_resolution(virtual_resolution): Some((u32, u32)),
+    with_scale_mode(scale_mode): game_toolkit_gfx::ScaleMode,
+    with_scale_filter(scale_filter): game_toolkit_gfx::ScaleFilter,
+    with_border_color(border_color): game_toolkit_gfx::Color,
+});
+
+impl AppConfig {
     /// The [`GraphicsConfig`](game_toolkit_gfx::GraphicsConfig) this config creates the
     /// renderer with.
     pub fn graphics_config(&self) -> game_toolkit_gfx::GraphicsConfig {
-        game_toolkit_gfx::GraphicsConfig {
-            vsync: self.vsync,
-            depth_format: self.depth_format,
-            msaa_samples: self.msaa_samples,
-            hdr: self.hdr,
-            reversed_z: self.reversed_z,
-            power_preference: self.power_preference,
-            backends: self.backends,
-            required_limits: self.required_limits.clone(),
-            required_features: self.required_features,
-            preferred_limits: self.preferred_limits.clone(),
-            preferred_features: self.preferred_features,
-            continue_without_requirements: self.continue_without_requirements,
-            experimental_features: self.experimental_features,
-            device_hook: self.device_hook.clone(),
-            instance_factory: self.instance_factory.clone(),
-            device_factory: self.device_factory.clone(),
-            virtual_resolution: self.virtual_resolution,
-            scale_mode: self.scale_mode,
-            scale_filter: self.scale_filter,
-            border_color: self.border_color,
-        }
+        let mut config = game_toolkit_gfx::GraphicsConfig::default();
+        config.vsync = self.vsync;
+        config.depth_format = self.depth_format;
+        config.msaa_samples = self.msaa_samples;
+        config.hdr = self.hdr;
+        config.reversed_z = self.reversed_z;
+        config.power_preference = self.power_preference;
+        config.backends = self.backends;
+        config.required_limits = self.required_limits.clone();
+        config.required_features = self.required_features;
+        config.preferred_limits = self.preferred_limits.clone();
+        config.preferred_features = self.preferred_features;
+        config.continue_without_requirements = self.continue_without_requirements;
+        config.experimental_features = self.experimental_features;
+        config.device_hook = self.device_hook.clone();
+        config.instance_factory = self.instance_factory.clone();
+        config.device_factory = self.device_factory.clone();
+        config.virtual_resolution = self.virtual_resolution;
+        config.scale_mode = self.scale_mode;
+        config.scale_filter = self.scale_filter;
+        config.border_color = self.border_color;
+        config
     }
 }
 
@@ -733,12 +840,10 @@ mod tests {
         );
         assert_eq!(defaults.backends, wgpu::Backends::PRIMARY);
 
-        let config = AppConfig {
-            power_preference: wgpu::PowerPreference::LowPower,
-            backends: wgpu::Backends::GL,
-            ..Default::default()
-        }
-        .graphics_config();
+        let config = AppConfig::default()
+            .with_power_preference(wgpu::PowerPreference::LowPower)
+            .with_backends(wgpu::Backends::GL)
+            .graphics_config();
         assert_eq!(config.power_preference, wgpu::PowerPreference::LowPower);
         assert_eq!(config.backends, wgpu::Backends::GL);
     }

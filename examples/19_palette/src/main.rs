@@ -253,11 +253,9 @@ impl Game for App {
 fn main() -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     env_logger::init();
-    run::<App>(AppConfig {
-        title: "19_palette".into(),
-        width: 960,
-        height: 720,
-        virtual_resolution: Some(CANVAS),
-        ..Default::default()
-    })
+    run::<App>(
+        AppConfig::new("19_palette")
+            .with_size(960, 720)
+            .with_virtual_resolution(CANVAS),
+    )
 }

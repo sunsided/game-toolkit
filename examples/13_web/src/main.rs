@@ -150,15 +150,13 @@ fn main() -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     env_logger::init();
 
-    run::<Web>(AppConfig {
-        title: "13_web".into(),
-        width: 960,
-        height: 540,
-        // The crate's assets/ natively; "assets" next to index.html on the web.
-        asset_root: asset_root!(),
-        canvas_id: Some("game".into()),
-        ..Default::default()
-    })
+    run::<Web>(
+        AppConfig::new("13_web")
+            .with_size(960, 540)
+            // The crate's assets/ natively; "assets" next to index.html on the web.
+            .with_asset_root(asset_root!())
+            .with_canvas_id("game"),
+    )
 }
 
 #[cfg(test)]
