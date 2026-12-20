@@ -96,7 +96,11 @@ With `hdr: true` a third stage, `PostStage::Scene`, runs on the HDR 3D scene bef
 tonemap; its `PostPass` also has `depth` and `camera` (a `SceneCamera`), for fog or ambient
 occlusion. Implement `PostEffect` for it; `ShaderEffect` doesn't bind the depth. With MSAA the
 depth is a copy that costs a pass over the scene: an effect of yours that doesn't read it says so
-with `fn uses_depth(&self) -> bool { false }`.
+with `fn uses_depth(&self) -> bool { false }`. A temporal effect (TAA, motion blur, DLSS) asks
+for motion vectors with `fn uses_motion(&self) -> bool { true }` and reads `pass.motion` (where
+each pixel was the frame before minus where it is, in pixels, without the `Camera3D::shift`
+jitter). Moving meshes then say where they were:
+`MeshInstance::new(model, tint).with_previous(last_frames_model)`.
 
 ```rust
 let fx = ShaderEffect::new(&ctx.gfx, "invert", r#"

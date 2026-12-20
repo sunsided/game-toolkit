@@ -29,6 +29,7 @@ mod lights;
 mod lines;
 mod material;
 mod mesh;
+mod motion;
 mod painter;
 mod post;
 mod primitives;

@@ -85,11 +85,17 @@ pub struct MeshInstance {
     /// Free per-instance values for your own shaders, e.g. a random phase or an opacity. The
     /// built-in shader ignores them.
     pub params: [f32; 4],
+    /// Where `model` was the frame before, for the motion vectors of scene effects that ask
+    /// for them ([`PostEffect::uses_motion`](crate::PostEffect::uses_motion)); set it with
+    /// [`Self::with_previous`]. All zeros, as [`Self::new`] leaves it, means the instance did
+    /// not move.
+    pub previous: Mat4,
 }
 
 impl MeshInstance {
     /// Instance buffer layout: the model matrix's columns at shader locations 5 to 8, `color`
-    /// at 9 and `params` at 10. See [`MESH_WGSL`].
+    /// at 9, `params` at 10 and the columns of `previous` at 11 to 14. See [`MESH_WGSL`],
+    /// which leaves `previous` out.
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: size_of::<MeshInstance>() as u64,
         step_mode: wgpu::VertexStepMode::Instance,
@@ -100,6 +106,10 @@ impl MeshInstance {
             8 => Float32x4,
             9 => Float32x4,
             10 => Float32x4,
+            11 => Float32x4,
+            12 => Float32x4,
+            13 => Float32x4,
+            14 => Float32x4,
         ],
     };
 
@@ -108,7 +118,14 @@ impl MeshInstance {
             model,
             color,
             params: [0.0; 4],
+            previous: [[0.0; 4]; 4],
         }
+    }
+
+    /// The model matrix of the frame before, for moving instances; see [`Self::previous`].
+    pub fn with_previous(mut self, previous: Mat4) -> Self {
+        self.previous = previous;
+        self
     }
 
     pub fn with_params(mut self, params: [f32; 4]) -> Self {

@@ -278,6 +278,8 @@ struct Material {
     surface_mapped: bool,
     /// How far its vertex stage moves a vertex at most; `None` if that is unknown.
     vertex_reach: Option<f32>,
+    /// Whether it has a vertex stage of its own, which the motion pass cannot follow.
+    own_vertices: bool,
     /// Whether its instances draw nearest first within a mesh.
     sort_instances: bool,
     /// One per colour format.
@@ -410,6 +412,7 @@ impl Material {
             } else {
                 Some(0.0)
             },
+            own_vertices: has_own_vertices,
             sort_instances: desc.sort_instances,
             pipelines: setup.formats.iter().map(|&f| (f, pipeline(f))).collect(),
             shadow,
@@ -434,16 +437,25 @@ enum Maps {
 
 /// Which of a material's pipelines a pass uses.
 #[derive(Copy, Clone)]
-enum Stage {
+enum Stage<'a> {
     Shadow,
     Colour(wgpu::TextureFormat),
+    /// The motion pass, with its one pipeline for all materials it can draw.
+    Motion(&'a wgpu::RenderPipeline),
 }
 
 impl Material {
-    /// The pipeline for `stage`; `None` for a shadow pass of a material that casts none.
-    fn pipeline(&self, stage: Stage) -> Option<&wgpu::RenderPipeline> {
+    /// The pipeline for `stage`; `None` for a shadow pass of a material that casts none, and
+    /// for the motion pass of one it cannot draw.
+    fn pipeline<'a>(&'a self, stage: Stage<'a>) -> Option<&'a wgpu::RenderPipeline> {
         match stage {
             Stage::Shadow => self.shadow.as_ref(),
+            // shortcut: cut-outs would move as whole cards and an own vertex stage is not
+            // followed, so both keep the camera's motion of what is behind them; give the
+            // materials a motion entry point if games need theirs.
+            Stage::Motion(p) => {
+                (self.blend == MaterialBlend::Opaque && !self.own_vertices).then_some(p)
+            }
             Stage::Colour(format) => {
                 let found = self.pipelines.iter().find(|(f, _)| *f == format);
                 if found.is_none() {
@@ -1024,7 +1036,7 @@ impl MeshBatcher {
         pass: &mut wgpu::RenderPass<'_>,
         registries: Registries<'_>,
         runs: &[Run],
-        stage: Stage,
+        stage: Stage<'_>,
     ) {
         pass.set_vertex_buffer(1, self.instance_vb.slice(..));
         // The set whose buffer holds the instances; `None` for the batcher's own.
@@ -1044,7 +1056,8 @@ impl MeshBatcher {
             }
             // A shadow pipeline has a texture group only where its `fs_shadow` may read it.
             let is_colour = matches!(stage, Stage::Colour(_));
-            if m.textured && (is_colour || m.shadow_textured) {
+            let is_shadow = matches!(stage, Stage::Shadow);
+            if m.textured && (is_colour || is_shadow && m.shadow_textured) {
                 let texture = run.texture.unwrap_or(registries.textures.white());
                 if bound_texture != Some(texture) {
                     pass.set_bind_group(2, registries.textures.bind_group(texture), &[]);
@@ -1168,6 +1181,31 @@ impl MeshBatcher {
         pass.set_bind_group(0, binds.camera, &[]);
         pass.set_bind_group(1, binds.scene, &[]);
         self.record(device, &mut pass, registries, &self.view_runs, stage);
+    }
+
+    /// Draw what the last [`Self::draw`] drew of the opaque instances into the motion
+    /// vectors; see [`crate::motion::Motion`].
+    pub fn draw_motion(
+        &self,
+        device: &wgpu::Device,
+        registries: Registries<'_>,
+        encoder: &mut wgpu::CommandEncoder,
+        motion: &crate::motion::Motion,
+        timer: &PassTimer,
+    ) {
+        if self.is_empty() {
+            return;
+        }
+        let Some((mut pass, pipeline)) = motion.begin_meshes(encoder, timer) else {
+            return;
+        };
+        self.record(
+            device,
+            &mut pass,
+            registries,
+            &self.view_runs,
+            Stage::Motion(pipeline),
+        );
     }
 
     /// Take the queued draws that sample `texture` out of the queue. Returns how many.
