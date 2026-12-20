@@ -40,15 +40,15 @@ pub mod prelude {
     pub use game_toolkit_gfx::{
         Align, BAYER_WGSL, BitmapFont, BlendMode, Camera, Camera2D, Camera3D, CircleInstance,
         Color, CustomPass, DeviceFactory, DeviceHook, DeviceRequirementsError, DirectionalLight,
-        DirectionalShadow, Fog, Frame, Glyph, Graphics, GridLayout, HDR_FORMAT, HeightFog,
-        InstanceFactory, InstanceSetId, Layer, Lights, MATERIAL_NORMAL_MAP_WGSL,
-        MATERIAL_SURFACE_MAP_WGSL, MATERIAL_TEXTURE_WGSL, MATERIAL_WGSL, MAX_DIRECTIONAL_SHADOWS,
-        MAX_POINT_LIGHTS, MAX_POINT_SHADOWS, MESH_WGSL, Mat4, MaterialBlend, MaterialDesc,
-        MaterialId, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshVertex, Painter, PassTiming,
-        PointLight, PointShadow, PostEffect, PostEffectId, PostPass, PostStage, Ray, SCENE_WGSL,
-        ScaleFilter, ScaleMode, SceneCamera, ScenePainter, SceneView, ShaderEffect, ShadowCast,
-        Sky, SpotCone, SpriteInstance, TextureFilter, TextureId, TextureWrap, Tilemap, Tonemap,
-        TonemapCurve, transform, wgpu,
+        DirectionalShadow, Environment, EnvironmentId, Fog, Frame, Glyph, Graphics, GridLayout,
+        HDR_FORMAT, HeightFog, InstanceFactory, InstanceSetId, Layer, Lights,
+        MATERIAL_NORMAL_MAP_WGSL, MATERIAL_SURFACE_MAP_WGSL, MATERIAL_TEXTURE_WGSL, MATERIAL_WGSL,
+        MAX_DIRECTIONAL_SHADOWS, MAX_POINT_LIGHTS, MAX_POINT_SHADOWS, MESH_WGSL, Mat4,
+        MaterialBlend, MaterialDesc, MaterialId, MeshBuffers, MeshId, MeshIndex, MeshInstance,
+        MeshVertex, Painter, PassTiming, PointLight, PointShadow, PostEffect, PostEffectId,
+        PostPass, PostStage, Ray, SCENE_WGSL, ScaleFilter, ScaleMode, SceneCamera, ScenePainter,
+        SceneView, ShaderEffect, ShadowCast, Sky, SpotCone, SpriteInstance, TextureFilter,
+        TextureId, TextureWrap, Tilemap, Tonemap, TonemapCurve, transform, wgpu,
     };
     #[cfg(feature = "gamepad")]
     pub use game_toolkit_input::{Axis, Button, Gamepad, GamepadId};

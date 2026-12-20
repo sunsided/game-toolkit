@@ -92,7 +92,8 @@ env_logger  = "0.11"
 pollster    = "1"
 wgpu        = "30"
 winit       = "0.30"
-image       = { version = "0.25", default-features = false, features = ["png"] }
+image       = { version = "0.25", default-features = false, features = ["png", "hdr"] }
+half        = { version = "2.7", default-features = false }
 # Indexed PNGs without image's RGBA conversion; same version image uses.
 png         = "0.18"
 kira        = "0.12"

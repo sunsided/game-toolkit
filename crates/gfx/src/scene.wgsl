@@ -46,6 +46,9 @@ struct Scene {
     sky_horizon: vec4<f32>,
     // rgb: the sky below the horizon; a: brightness of the sun's disc.
     sky_ground: vec4<f32>,
+    // x: brightness of the environment (`Lights::environment`), 0 without one; y: the
+    // `scene_specular` level for roughness 1.
+    environment: vec4<f32>,
 };
 
 // Clusters across, up and into the picture.
@@ -66,6 +69,11 @@ const SCENE_CLUSTER_ROW: u32 = 1024u;
 @group(1) @binding(6) var scene_cluster_lists: texture_2d<u32>;
 @group(1) @binding(7) var scene_cube_shadow_2: texture_depth_cube;
 @group(1) @binding(8) var scene_cube_shadow_3: texture_depth_cube;
+// The environment's light (`ibl.rs`): arriving on a surface facing each direction, and from each
+// direction blurred for a roughness per level.
+@group(1) @binding(9) var scene_irradiance: texture_cube<f32>;
+@group(1) @binding(10) var scene_specular: texture_cube<f32>;
+@group(1) @binding(11) var scene_environment_sampler: sampler;
 
 // World to the clip space of the directional shadow area `i`.
 fn scene_dir_shadow_view(i: i32) -> mat4x4<f32> {
@@ -336,8 +344,29 @@ fn scene_points_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 fn scene_lit(world: vec3<f32>, n: vec3<f32>, shininess: f32) -> SceneLit {
     let v = normalize(scene.eye_time.xyz - world);
     var lit = scene_direct_lit(world, n, scene_phong(v, shininess));
-    lit.diffuse += scene.ambient.rgb;
+    lit.diffuse += scene_ambient(n);
     return lit;
+}
+
+// Light arriving from all around on a surface facing `n` (unit length), as diffuse light: the
+// environment's (`Lights::environment`), else the ambient light.
+fn scene_ambient(n: vec3<f32>) -> vec3<f32> {
+    if scene.environment.x > 0.0 {
+        let e = textureSampleLevel(scene_irradiance, scene_environment_sampler, n, 0.0).rgb;
+        return e * scene.environment.x;
+    }
+    return scene.ambient.rgb;
+}
+
+// Light from the environment arriving from the unit direction `d`, blurred as a surface of
+// perceptual `roughness` mirrors it; the ambient light without an environment.
+fn scene_reflected(d: vec3<f32>, roughness: f32) -> vec3<f32> {
+    if scene.environment.x > 0.0 {
+        let level = clamp(roughness, 0.0, 1.0) * scene.environment.y;
+        let e = textureSampleLevel(scene_specular, scene_environment_sampler, d, level).rgb;
+        return e * scene.environment.x;
+    }
+    return scene.ambient.rgb;
 }
 
 // The directional light and the point lights on a surface `s` at `world` facing `n`, with
@@ -365,17 +394,17 @@ fn scene_env_brdf(f0: vec3<f32>, roughness: f32, nv: f32) -> vec3<f32> {
 // What the scene's lights give a physically based surface at `world` facing `n` (unit
 // length): reflectance `f0` head-on (0.04 for most non-metals, the base colour for metals),
 // perceptual `roughness` 0 (mirror) to 1, and `occlusion` (1 open, 0 shut in) for the ambient
-// light. The ambient light stands in for surroundings to mirror, so metals are not black. Use
-// it as `base * (1 - metallic) * lit.diffuse + lit.specular`, or call `scene_pbr`.
+// light. It mirrors the environment (`Lights::environment`), or the ambient light without one,
+// so metals are not black. Use it as `base * (1 - metallic) * lit.diffuse + lit.specular`, or
+// call `scene_pbr`.
 fn scene_lit_pbr(world: vec3<f32>, n: vec3<f32>, f0: vec3<f32>, roughness: f32, occlusion: f32) -> SceneLit {
     let v = normalize(scene.eye_time.xyz - world);
     // Below about 0.045 the highlight of a small light falls between the pixels.
     let s = SceneSurface(v, 0.0, f0, clamp(roughness, 0.045, 1.0));
     var lit = scene_direct_lit(world, n, s);
-    let ambient = scene.ambient.rgb * occlusion;
     let mirrored = scene_env_brdf(f0, s.roughness, max(dot(n, v), 1e-4));
-    lit.diffuse += ambient * (vec3<f32>(1.0) - mirrored);
-    lit.specular += ambient * mirrored;
+    lit.diffuse += scene_ambient(n) * occlusion * (vec3<f32>(1.0) - mirrored);
+    lit.specular += scene_reflected(reflect(-v, n), s.roughness) * occlusion * mirrored;
     return lit;
 }
 
@@ -397,14 +426,20 @@ fn scene_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 // The colour of the sky (`Lights::sky`) in the unit direction `d`, with the disc of the sun
 // where the directional light comes from; black without a sky.
 fn scene_sky(d: vec3<f32>) -> vec3<f32> {
-    let above = mix(scene.sky_horizon.rgb, scene.sky_zenith.rgb, sqrt(max(d.y, 0.0)));
-    var sky = mix(above, scene.sky_ground.rgb, smoothstep(0.0, 0.15, -d.y));
+    var sky = scene_sky_gradient(d, scene.sky_zenith.rgb, scene.sky_horizon.rgb, scene.sky_ground.rgb);
     let edge = scene.sky_horizon.a;
     if edge < 1.0 {
         let disc = smoothstep(edge, mix(edge, 1.0, 0.3), dot(d, scene.dir_direction.xyz));
         sky += scene.dir_color.rgb * scene.sky_ground.a * disc;
     }
     return sky;
+}
+
+// A sky's gradient in the unit direction `d`, without the sun: `zenith` straight up, `horizon`
+// at eye level, `ground` below.
+fn scene_sky_gradient(d: vec3<f32>, zenith: vec3<f32>, horizon: vec3<f32>, ground: vec3<f32>) -> vec3<f32> {
+    let above = mix(horizon, zenith, sqrt(max(d.y, 0.0)));
+    return mix(above, ground, smoothstep(0.0, 0.15, -d.y));
 }
 
 // How much of the view from the eye to `world` the fog hides, 0..1: uniform haze plus the

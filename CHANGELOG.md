@@ -28,6 +28,14 @@ All notable changes to this project are documented here. The format is based on
   `MaterialDesc::with_surface_map` lets your own materials read it (`mesh_surface(in)`,
   `MATERIAL_SURFACE_MAP_WGSL`). Your own WGSL gets `scene_pbr` and `scene_lit_pbr`; Blinn-Phong
   materials stay as they were. Example `23_pbr`.
+- Image-based lighting. `Lights::environment` lights the scene from its surroundings in place of
+  the flat ambient light: `Environment::sky()` from the sky's gradient, `Environment::image(id)`
+  from an equirectangular image loaded with `ctx.load_environment` (or
+  `Graphics::load_environment` / `load_environment_bytes`; Radiance `.hdr` now decodes). Its
+  diffuse light comes from an irradiance cube, and physically based materials mirror a
+  prefiltered cube, sharp or blurred by their roughness. Your own WGSL reads them with
+  `scene_ambient(normal)` and `scene_reflected(direction, roughness)`. Example `23_pbr` switches
+  between the ambient light, the sky and a studio image with E.
 
 ### Changed
 
@@ -35,6 +43,8 @@ All notable changes to this project are documented here. The format is based on
   texture and its strength. Metals now mirror the ambient light instead of keeping a third of
   their diffuse light, so models look different. `MaterialData` has the new fields
   `metallic_roughness_texture`, `occlusion_texture` and `occlusion_strength`.
+- `Lights` has a new field, `environment`: add `environment: None` or `..Default::default()`
+  where a literal named every field.
 - `MaterialDesc` has a new field, `surface_mapped`: write `MaterialDesc::new(..)` with the
   `with_*` methods where a literal named every field.
 

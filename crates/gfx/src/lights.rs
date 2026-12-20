@@ -7,6 +7,7 @@ use crate::camera3d::{Camera, Camera3D};
 use crate::casters::ShadowArea;
 use crate::clusters::ClusterView;
 use crate::color::Color;
+use crate::ibl::Environment;
 use crate::transform::{Mat4, identity, mul, scale};
 
 /// How many [`PointLight`]s every pixel looks at. Further ones are sorted into clusters of the
@@ -175,7 +176,7 @@ pub struct HeightFog {
 /// plus ambient light, and no fog: the look the mesh path has always had.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lights {
-    /// Light arriving from everywhere.
+    /// Light arriving from everywhere. An [`Self::environment`] takes its place.
     pub ambient: Color,
     /// Scales [`Self::ambient`].
     pub ambient_intensity: f32,
@@ -190,6 +191,9 @@ pub struct Lights {
     pub fog: Option<Fog>,
     /// The sky behind the scene; `None` leaves the clear colour there.
     pub sky: Option<Sky>,
+    /// Surroundings that light the scene from all around in place of [`Self::ambient`]:
+    /// brighter from where they are bright, and mirrored by physically based materials.
+    pub environment: Option<Environment>,
 }
 
 /// A sky behind the 3D scene, in place of the clear colour: a gradient from the horizon up
@@ -240,6 +244,7 @@ impl Default for Lights {
             points: Vec::new(),
             fog: None,
             sky: None,
+            environment: None,
         }
     }
 }
@@ -297,6 +302,9 @@ pub(crate) struct SceneUniform {
     sky_horizon: [f32; 4],
     /// rgb: the sky below the horizon; a: brightness of the sun's disc.
     sky_ground: [f32; 4],
+    /// x: brightness of the environment, 0 without one; y: the specular cube's level for
+    /// roughness 1.
+    environment: [f32; 4],
 }
 
 /// Edge length of each directional shadow map, in texels.
@@ -461,6 +469,13 @@ pub(crate) fn linear(color: Color, intensity: f32) -> [f32; 4] {
 }
 
 impl SceneUniform {
+    /// The same scene lit by an environment of `brightness` (0 for none) whose specular cube
+    /// has `levels` levels.
+    pub(crate) fn with_environment(mut self, brightness: f32, levels: u32) -> Self {
+        self.environment = [brightness, levels.saturating_sub(1) as f32, 0.0, 0.0];
+        self
+    }
+
     /// The same scene seen from `eye` with the camera `view_proj`.
     pub(crate) fn seen_from(mut self, [x, y, z]: [f32; 3], view_proj: &Mat4) -> Self {
         self.eye_time = [x, y, z, self.eye_time[3]];
@@ -570,6 +585,7 @@ impl SceneUniform {
             sky_zenith,
             sky_horizon,
             sky_ground,
+            environment: [0.0; 4],
         }
     }
 }
@@ -635,12 +651,12 @@ mod tests {
     #[test]
     fn uniform_matches_the_wgsl_struct_size() {
         // 7 vec4s, a mat4, a vec4, 8 point lights of 4 vec4s, then a mat4 per outer area and a
-        // vec4, the same for the clusters, and a mat4 and 3 vec4s for the sky: std140-compatible
-        // without padding.
+        // vec4, the same for the clusters, a mat4 and 3 vec4s for the sky, and a vec4 for the
+        // environment: std140-compatible without padding.
         let outer = 4 * MAX_DIRECTIONAL_SHADOWS + 2;
         assert_eq!(
             size_of::<SceneUniform>(),
-            (12 + 4 * MAX_POINT_LIGHTS + outer + 7) * 16
+            (12 + 4 * MAX_POINT_LIGHTS + outer + 8) * 16
         );
     }
 

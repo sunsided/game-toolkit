@@ -22,6 +22,7 @@ mod frustum;
 mod gpu_tests;
 mod graphics;
 mod hdr;
+mod ibl;
 #[cfg(feature = "indexed")]
 mod indexed;
 mod lights;
@@ -73,6 +74,7 @@ pub use draw::{RectDraw, SpriteDraw, TextDraw};
 pub use frame::Frame;
 pub use graphics::Graphics;
 pub use hdr::{HDR_FORMAT, Tonemap, TonemapCurve};
+pub use ibl::{Environment, EnvironmentId};
 #[cfg(feature = "indexed")]
 pub use indexed::{
     INDEX_WGSL, IndexedImage, MAX_PALETTE_CYCLES, PALETTE_ROWS, Palette, PaletteCycle,

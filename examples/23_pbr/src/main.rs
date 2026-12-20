@@ -6,15 +6,29 @@
 //! rougher up to chalky). The floor
 //! takes its look from textures: a base colour, and a surface map (`Graphics::set_surface_map`)
 //! whose tiles alternate between polished copper and rough stone, with dark grout in its
-//! occlusion channel. A warm and a cool lamp circle the spheres; the ambient light stands in
-//! for surroundings to mirror.
+//! occlusion channel. A warm and a cool lamp circle the spheres. What the metals mirror is the
+//! surroundings (`Lights::environment`), switched with E: the flat ambient light, the sky, or
+//! a studio (`assets/studio.hdr`, an equirectangular HDR image: a softbox above, a warm strip
+//! light on one side and a cool one on the other).
 //!
-//! Keys: Space pauses the orbit, T switches the tonemap between AgX and ACES, Esc quits.
+//! Keys: Space pauses the orbit, E switches the surroundings, T the tonemap between AgX and
+//! ACES, Esc quits.
 
 use game_toolkit::prelude::*;
 
 /// Spheres along each side of the grid.
 const STEPS: usize = 5;
+
+/// What lights the scene from all around.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Surroundings {
+    /// The flat ambient light, the same from everywhere.
+    Ambient,
+    /// The sky, drawn behind the scene too.
+    Sky,
+    /// The studio image.
+    Studio,
+}
 
 struct Pbr {
     sphere: MeshId,
@@ -22,6 +36,8 @@ struct Pbr {
     material: MaterialId,
     /// The floor's base colour, with its surface map paired.
     tiles: TextureId,
+    studio: EnvironmentId,
+    surroundings: Surroundings,
     orbit: bool,
     angle: f32,
 }
@@ -108,6 +124,7 @@ impl Game for Pbr {
             ctx.gfx.set_texture_filter(id, TextureFilter::Smooth);
         }
         ctx.gfx.set_surface_map(tiles, Some(orm));
+        let studio = ctx.load_environment("studio.hdr")?;
 
         ctx.gfx.tonemap.curve = TonemapCurve::Agx;
         ctx.gfx.tonemap.exposure = 1.4;
@@ -118,6 +135,8 @@ impl Game for Pbr {
             floor,
             material,
             tiles,
+            studio,
+            surroundings: Surroundings::Studio,
             orbit: true,
             angle: 0.6,
         })
@@ -129,6 +148,13 @@ impl Game for Pbr {
         }
         if ctx.input.key_pressed(Key::Space) {
             self.orbit = !self.orbit;
+        }
+        if ctx.input.key_pressed(Key::KeyE) {
+            self.surroundings = match self.surroundings {
+                Surroundings::Ambient => Surroundings::Sky,
+                Surroundings::Sky => Surroundings::Studio,
+                Surroundings::Studio => Surroundings::Ambient,
+            };
         }
         if ctx.input.key_pressed(Key::KeyT) {
             let tonemap = &mut ctx.gfx.tonemap;
@@ -144,10 +170,23 @@ impl Game for Pbr {
         ctx.gfx.camera3d.eye = [7.5 * s, 3.2, 7.5 * c];
         let t = ctx.time.elapsed.as_secs_f32();
         light(ctx, t);
+        match self.surroundings {
+            Surroundings::Ambient => {}
+            Surroundings::Sky => {
+                ctx.gfx.lights.sky = Some(Sky::default());
+                ctx.gfx.lights.environment = Some(Environment::sky());
+            }
+            Surroundings::Studio => {
+                // The softbox alone gives about four times the flat ambient light.
+                ctx.gfx.lights.environment =
+                    Some(Environment::image(self.studio).with_intensity(0.3));
+            }
+        }
     }
 
     fn render(&mut self, ctx: &mut Context, frame: &mut Frame) {
         let curve = ctx.gfx.tonemap.curve;
+        let surroundings = self.surroundings;
         let hdr = ctx.gfx.hdr_active();
         let mut p = frame.painter(&mut ctx.gfx);
         p.clear([0.05, 0.05, 0.07, 1.0]);
@@ -182,7 +221,7 @@ impl Game for Pbr {
         p.text(
             [16.0, 16.0],
             &format!(
-                "23_pbr ({status}, {curve:?}): metallic 0 to 1 along -z, roughness 0 to 1 along +x. Space orbit, T tonemap"
+                "23_pbr ({status}, {curve:?}, {surroundings:?}): metallic 0 to 1 along -z, roughness 0 to 1 along +x. Space orbit, E surroundings, T tonemap"
             ),
             18.0,
             [0.9, 0.9, 0.95, 1.0],
@@ -242,8 +281,8 @@ fn main() -> Result<()> {
         width: 1280,
         height: 720,
         canvas_id: Some("game".into()),
-        // Nothing to preload: no manifest needed on the web.
-        web_preload: Some(Vec::new()),
+        // The crate's assets/ natively; "assets" next to index.html on the web.
+        asset_root: asset_root!(),
         depth_format: Some(wgpu::TextureFormat::Depth32Float),
         msaa_samples: 4,
         hdr: true,
