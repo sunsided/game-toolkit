@@ -123,6 +123,18 @@ impl MeshInstance {
     pub fn with_pbr(self, metallic: f32, roughness: f32) -> Self {
         self.with_params([metallic, roughness, 1.0, 0.0])
     }
+
+    /// Lets light under the surface of [`MaterialDesc::pbr`](crate::MaterialDesc::pbr), as
+    /// into skin, wax, marble, jade or leaves: `distance` is how far it travels inside, in
+    /// world units; 0 turns it off. Light wraps softly past the shadow line, tinted by the base
+    /// colour, and parts thinner than `distance` glow when lit from behind, unless something
+    /// else shadows their far side. Only lights that cast shadows can tell thin from thick:
+    /// the others come through whatever the depth. Metals do not scatter. Call after
+    /// [`Self::with_pbr`]; sets the last of [`Self::params`].
+    pub fn with_subsurface(mut self, distance: f32) -> Self {
+        self.params[3] = distance;
+        self
+    }
 }
 
 /// An index type [`crate::Graphics::create_mesh`] accepts: `u16`, or `u32` for meshes with more

@@ -36,6 +36,13 @@ All notable changes to this project are documented here. The format is based on
   prefiltered cube, sharp or blurred by their roughness. Your own WGSL reads them with
   `scene_ambient(normal)` and `scene_reflected(direction, roughness)`. Example `23_pbr` switches
   between the ambient light, the sky and a studio image with E.
+- Subsurface scattering for the physically based material: `MeshInstance::with_subsurface(distance)`
+  (your own WGSL: `scene_pbr_subsurface`) lets light travel `distance` world units under the
+  surface, for skin, wax, marble, jade or leaves. Diffuse light wraps past the shadow line,
+  tinted by the base colour, and light from behind comes through where the far side, that deep,
+  is lit, so a shadow-casting light still tells a thin leaf from a thick block, and an occluder
+  still blocks it. It works per material in the forward pass, also on WebGL2. Example `23_pbr`
+  shows wax, jade and a leaf (S).
 - Auto exposure. `Tonemap::auto_exposure: Some(AutoExposure { key, min, max, speed })` meters
   the HDR scene every frame (the geometric mean of its luminance, reduced on the GPU without a
   read-back, so it runs on WebGL2 too) and eases the exposure towards the one that brings it to
