@@ -915,6 +915,7 @@ fn draw_quads_and_cast(
         scene_bgl: &scene_bgl,
         scene_uniform_bgl: &scene_uniform_bgl,
         texture_bgl: &textures.layout,
+        maps_bgl: &textures.maps_layout,
         sample_count: 1,
         depth_format: depth.map(|_| DEPTH_FORMAT),
         reversed_z: depth == Some(true),
@@ -3444,6 +3445,104 @@ fn replaced_texture_keeps_its_kind_of_pixels() {
         assert_eq!(format(&textures, id), expected);
         assert_eq!(textures.get(id).map(|t| t.size), Some([2, 2]));
     }
+}
+
+/// The physically based material: a smooth metal mirrors a light that shines in from the
+/// side away from the eye and stays dark, where rough paint spreads it; the surface map's
+/// metallic and roughness scale the factors, and its occlusion shuts out the ambient light,
+/// which a metal mirrors rather than going black.
+#[test]
+fn pbr_material_mirrors_metal_spreads_paint_and_reads_its_surface_map() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig {
+        depth_format: Some(wgpu::TextureFormat::Depth32Float),
+        ..Default::default()
+    };
+    let mut gfx = crate::Graphics::offscreen(gpu, [32, 32], &config);
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    let vertices = corners.map(|[x, y]: [f32; 2]| {
+        crate::MeshVertex::new([x, y, 0.0], [0.0, 0.0, 1.0]).with_uv([x * 0.5 + 0.5, 0.5 - y * 0.5])
+    });
+    let quad = gfx.create_mesh(&vertices, &[0_u16, 1, 2, 0, 2, 3]);
+    let pbr = gfx.create_material(&crate::MaterialDesc::pbr());
+    let with_map = |gfx: &mut crate::Graphics, orm: Option<[u8; 4]>| {
+        let texture = gfx.create_texture_rgba(1, 1, &[255; 4], None);
+        let map = orm.map(|texel| gfx.create_texture_rgba_linear(1, 1, &texel, None));
+        gfx.set_surface_map(texture, map);
+        texture
+    };
+    let plain = with_map(&mut gfx, None);
+    let not_metal = with_map(&mut gfx, Some([255, 255, 0, 255]));
+    let shut_in = with_map(&mut gfx, Some([0, 255, 255, 255]));
+
+    // How bright the white quad is with `texture`, metallic and roughness factors, under a
+    // directional light from `side` (none for `None`) and an ambient light of `ambient`.
+    let lit = |gfx: &mut crate::Graphics,
+               texture,
+               (metallic, roughness): (f32, f32),
+               side: Option<[f32; 3]>,
+               ambient: f32| {
+        gfx.lights = crate::Lights {
+            ambient: Color::WHITE,
+            ambient_intensity: ambient,
+            directional: side.map(|direction| crate::DirectionalLight {
+                direction,
+                color: Color::WHITE,
+                intensity: 1.0,
+                shadow: None,
+            }),
+            ..Default::default()
+        };
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        let instance = crate::MeshInstance::new(crate::transform::identity(), [1.0; 4])
+            .with_pbr(metallic, roughness);
+        frame
+            .painter(gfx)
+            .mesh_textured(quad, instance, pbr, texture);
+        gfx.present(frame);
+        presented(gfx, [16, 16])[0]
+    };
+    let aside = Some([1.0, 0.0, 1.0]);
+    let head_on = Some([0.0, 0.0, 1.0]);
+
+    let paint = lit(&mut gfx, plain, (0.0, 1.0), aside, 0.0);
+    let metal_aside = lit(&mut gfx, plain, (1.0, 0.2), aside, 0.0);
+    let metal_head_on = lit(&mut gfx, plain, (1.0, 0.2), head_on, 0.0);
+    assert!(paint > 150, "paint spreads light from the side: {paint}");
+    // Only the tail of its highlight reaches the eye: about 2% of the light, 39 in sRGB.
+    assert!(
+        metal_aside < paint / 3,
+        "a smooth metal mirrors it away: {metal_aside} vs paint {paint}"
+    );
+    assert!(
+        metal_head_on > 200,
+        "and mirrors it back head-on: {metal_head_on}"
+    );
+
+    let unmetal = lit(&mut gfx, not_metal, (1.0, 1.0), aside, 0.0);
+    assert!(
+        unmetal.abs_diff(paint) <= 3,
+        "metallic 0 in the map: paint, {unmetal} vs {paint}"
+    );
+
+    let metal_ambient = lit(&mut gfx, plain, (1.0, 0.2), None, 1.0);
+    let shut = lit(&mut gfx, shut_in, (1.0, 0.2), None, 1.0);
+    assert!(
+        metal_ambient > 150,
+        "a metal mirrors the ambient light: {metal_ambient}"
+    );
+    assert_eq!(shut, 0, "occlusion 0 in the map shuts it out");
+
+    // A map paired after the texture was drawn takes over.
+    let dark = gfx.create_texture_rgba_linear(1, 1, &[0, 255, 255, 255], None);
+    gfx.set_surface_map(plain, Some(dark));
+    assert_eq!(
+        lit(&mut gfx, plain, (1.0, 0.2), None, 1.0),
+        0,
+        "the new map counts"
+    );
 }
 
 /// A material with a normal map lights a fragment along the normal its texture's map gives:

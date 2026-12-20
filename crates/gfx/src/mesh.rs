@@ -115,6 +115,14 @@ impl MeshInstance {
         self.params = params;
         self
     }
+
+    /// The factors of [`MaterialDesc::pbr`](crate::MaterialDesc::pbr): `metallic` 0
+    /// (plastic, wood, stone) to 1 (metal), `roughness` 0 (mirror) to 1 (chalk), each times its
+    /// surface map's value; the surface map's occlusion darkens the ambient light fully. Sets
+    /// [`Self::params`].
+    pub fn with_pbr(self, metallic: f32, roughness: f32) -> Self {
+        self.with_params([metallic, roughness, 1.0, 0.0])
+    }
 }
 
 /// An index type [`crate::Graphics::create_mesh`] accepts: `u16`, or `u32` for meshes with more

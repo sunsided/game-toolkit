@@ -36,6 +36,11 @@ pub const MATERIAL_TEXTURE_WGSL: &str = include_str!("mesh_texture.wgsl");
 /// for reference, like [`MATERIAL_WGSL`].
 pub const MATERIAL_NORMAL_MAP_WGSL: &str = include_str!("mesh_normal_map.wgsl");
 
+/// WGSL added after [`MATERIAL_NORMAL_MAP_WGSL`] for a material with a surface map
+/// ([`MaterialDesc::with_surface_map`]): `mesh_surface(in)`, and the map at group 3 beside the
+/// normal map. Here for reference, like [`MATERIAL_WGSL`].
+pub const MATERIAL_SURFACE_MAP_WGSL: &str = include_str!("mesh_surface_map.wgsl");
+
 /// A mesh material from [`crate::Graphics::create_material`], for
 /// [`crate::Painter::mesh_ex`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -95,6 +100,12 @@ pub struct MaterialDesc<'a> {
     /// [`Graphics::set_normal_map`](crate::Graphics::set_normal_map), flat where there is
     /// none. Such a material is textured too.
     pub normal_mapped: bool,
+    /// Whether the fragment stage reads a surface map, the occlusion, roughness and metallic
+    /// values of a physically based material: `mesh_surface(in)` is then in scope
+    /// ([`MATERIAL_SURFACE_MAP_WGSL`]). The map is the one paired with the draw's texture by
+    /// [`Graphics::set_surface_map`](crate::Graphics::set_surface_map), white where there is
+    /// none. Such a material is textured and normal-mapped too.
+    pub surface_mapped: bool,
     /// How far its own `vs_main` moves a vertex at most from where `mesh_vertex` puts it, in
     /// world units and in any direction. (What it moves along the light only while it draws
     /// shadow maps does not count.) With it, the scene pass skips the instances the camera
@@ -126,6 +137,7 @@ impl<'a> MaterialDesc<'a> {
             casts_shadows: true,
             textured: false,
             normal_mapped: false,
+            surface_mapped: false,
             vertex_reach: None,
             cull_mode: None,
             sort_instances: false,
@@ -158,6 +170,26 @@ impl<'a> MaterialDesc<'a> {
         self.textured = true;
         self.normal_mapped = true;
         self
+    }
+
+    /// Sample a texture, its normal map and its surface map in the fragment stage; see
+    /// [`Self::surface_mapped`].
+    pub fn with_surface_map(mut self) -> Self {
+        self.textured = true;
+        self.normal_mapped = true;
+        self.surface_mapped = true;
+        self
+    }
+
+    /// The toolkit's physically based material (metallic-roughness, as glTF has it): the
+    /// draw's texture times the tint is the base colour, its normal map tilts the normals, and
+    /// its surface map (see [`Graphics::set_surface_map`](crate::Graphics::set_surface_map))
+    /// scales the instance's factors: set them with
+    /// [`MeshInstance::with_pbr`](crate::MeshInstance::with_pbr). Lit by GGX highlights, with
+    /// the ambient light standing in for surroundings to mirror. Opaque; change that with
+    /// [`Self::with_blend`].
+    pub fn pbr() -> Self {
+        Self::new("mesh.pbr", include_str!("mesh_pbr.wgsl")).with_surface_map()
     }
 
     /// Bound how far the vertex stage moves a vertex; see [`Self::vertex_reach`].
@@ -225,6 +257,8 @@ pub(crate) struct PipelineSetup<'a> {
     pub scene_uniform_bgl: &'a wgpu::BindGroupLayout,
     /// Group 2 of textured materials: the texture registry's texture and sampler.
     pub texture_bgl: &'a wgpu::BindGroupLayout,
+    /// Group 3 of materials with a surface map: the normal map and the surface map.
+    pub maps_bgl: &'a wgpu::BindGroupLayout,
     pub sample_count: u32,
     pub depth_format: Option<wgpu::TextureFormat>,
     /// Depth test for reversed Z (`Greater`) instead of standard Z (`Less`).
@@ -240,6 +274,8 @@ struct Material {
     shadow_textured: bool,
     /// Its colour pipelines bind the texture's normal map at group 3.
     normal_mapped: bool,
+    /// They bind the normal map and the surface map at group 3 instead.
+    surface_mapped: bool,
     /// How far its vertex stage moves a vertex at most; `None` if that is unknown.
     vertex_reach: Option<f32>,
     /// Whether its instances draw nearest first within a mesh.
@@ -253,12 +289,16 @@ struct Material {
 impl Material {
     fn new(device: &wgpu::Device, setup: &PipelineSetup<'_>, desc: &MaterialDesc<'_>) -> Self {
         let mut source = String::from(MATERIAL_WGSL);
-        let textured = desc.textured || desc.normal_mapped;
+        let normal_mapped = desc.normal_mapped || desc.surface_mapped;
+        let textured = desc.textured || normal_mapped;
         if textured {
             source.push_str(MATERIAL_TEXTURE_WGSL);
         }
-        if desc.normal_mapped {
+        if normal_mapped {
             source.push_str(MATERIAL_NORMAL_MAP_WGSL);
+        }
+        if desc.surface_mapped {
+            source.push_str(MATERIAL_SURFACE_MAP_WGSL);
         }
         source.push_str(desc.wgsl);
         // shortcut: a text search, so a `vs_main` in a comment counts; parse with naga if
@@ -275,7 +315,9 @@ impl Material {
         if textured {
             groups.push(Some(setup.texture_bgl));
         }
-        if desc.normal_mapped {
+        if desc.surface_mapped {
+            groups.push(Some(setup.maps_bgl));
+        } else if normal_mapped {
             groups.push(Some(setup.texture_bgl));
         }
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -361,7 +403,8 @@ impl Material {
             blend: desc.blend,
             textured,
             shadow_textured,
-            normal_mapped: desc.normal_mapped,
+            normal_mapped,
+            surface_mapped: desc.surface_mapped,
             vertex_reach: if has_own_vertices {
                 desc.vertex_reach
             } else {
@@ -378,6 +421,15 @@ impl Material {
 // shortcut: a text search, as for `vs_main`: an `fs_shadow` in a comment counts.
 fn has_shadow_fragment(wgsl: &str) -> bool {
     wgsl.contains("fn fs_shadow")
+}
+
+/// What group 3 of a colour pass holds.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Maps {
+    /// This normal map.
+    Normal(TextureId),
+    /// The normal map and the surface map of this texture.
+    Of(TextureId),
 }
 
 /// Which of a material's pipelines a pass uses.
@@ -968,6 +1020,7 @@ impl MeshBatcher {
     /// Draw `runs` into `pass`, with each material's pipeline for `stage`.
     fn record(
         &self,
+        device: &wgpu::Device,
         pass: &mut wgpu::RenderPass<'_>,
         registries: Registries<'_>,
         runs: &[Run],
@@ -978,7 +1031,7 @@ impl MeshBatcher {
         let mut bound_set = None;
         let mut bound = None;
         let mut bound_texture = None;
-        let mut bound_normal_map = None;
+        let mut bound_maps = None;
         for run in runs {
             let (material, _, id) = run.key;
             let m = &self.materials[material.0 as usize];
@@ -997,11 +1050,25 @@ impl MeshBatcher {
                     pass.set_bind_group(2, registries.textures.bind_group(texture), &[]);
                     bound_texture = Some(texture);
                 }
-                let map = (m.normal_mapped && is_colour)
-                    .then(|| registries.textures.normal_map_of(texture));
-                if let Some(map) = map.filter(|map| bound_normal_map != Some(*map)) {
-                    pass.set_bind_group(3, registries.textures.bind_group(map), &[]);
-                    bound_normal_map = Some(map);
+                let maps = match (is_colour, m.surface_mapped, m.normal_mapped) {
+                    (false, ..) => None,
+                    (true, true, _) => Some(Maps::Of(texture)),
+                    (true, false, true) => {
+                        Some(Maps::Normal(registries.textures.normal_map_of(texture)))
+                    }
+                    (true, false, false) => None,
+                };
+                if let Some(maps) = maps.filter(|maps| bound_maps != Some(*maps)) {
+                    match maps {
+                        Maps::Normal(id) => {
+                            pass.set_bind_group(3, registries.textures.bind_group(id), &[]);
+                        }
+                        Maps::Of(texture) => {
+                            let group = registries.textures.maps_bind_group(device, texture);
+                            pass.set_bind_group(3, &group, &[]);
+                        }
+                    }
+                    bound_maps = Some(maps);
                 }
             }
             let Some(mesh) = registries.meshes.map.get(&id) else {
@@ -1064,7 +1131,7 @@ impl MeshBatcher {
                 Some(face) => self.face_runs.get(face),
             };
             let runs = picked.unwrap_or(&self.runs);
-            self.record(&mut pass, registries, runs, Stage::Shadow);
+            self.record(device, &mut pass, registries, runs, Stage::Shadow);
         }
     }
 
@@ -1100,7 +1167,7 @@ impl MeshBatcher {
         });
         pass.set_bind_group(0, binds.camera, &[]);
         pass.set_bind_group(1, binds.scene, &[]);
-        self.record(&mut pass, registries, &self.view_runs, stage);
+        self.record(device, &mut pass, registries, &self.view_runs, stage);
     }
 
     /// Take the queued draws that sample `texture` out of the queue. Returns how many.

@@ -100,10 +100,10 @@ pub struct Part {
     pub node: usize,
     pub mesh: MeshId,
     pub material: MaterialId,
-    /// The base colour texture, with its normal map; `None` draws white.
+    /// The base colour texture, with its normal map and surface map; `None` draws white.
     pub texture: Option<TextureId>,
     /// The node's place in the model, the base colour as an sRGB tint, and what the material
-    /// reads: the alpha cutoff, the roughness and the metallic factor.
+    /// reads: the alpha cutoff, the roughness and metallic factors, and the occlusion strength.
     pub instance: MeshInstance,
 }
 
@@ -129,7 +129,7 @@ fn material_of(gfx: &mut Graphics, m: &MaterialData) -> MaterialId {
         ),
     };
     let desc = MaterialDesc::new(label, source)
-        .with_normal_map()
+        .with_surface_map()
         .with_blend(blend)
         .with_cull_mode((!m.double_sided).then_some(game_toolkit_gfx::wgpu::Face::Back));
     gfx.create_material(&desc)
@@ -154,8 +154,8 @@ impl ModelData {
         // A mesh is made once however many nodes show it; a skinned one for each node, as
         // each is posed by itself.
         let mut shared: HashMap<(usize, usize), MeshId> = HashMap::new();
-        // A base colour texture brings its normal map along, so each pair is a texture.
-        let mut pairs: HashMap<(Option<usize>, Option<usize>), Option<TextureId>> = HashMap::new();
+        // A base colour texture brings its maps along, so each combination is a texture.
+        let mut combined: HashMap<Maps, Option<TextureId>> = HashMap::new();
         for (node, world) in world.iter().enumerate() {
             let (Some(world), Some(mesh)) = (world, self.nodes[node].mesh) else {
                 continue;
@@ -175,10 +175,15 @@ impl ModelData {
                     None => *shared.entry((mesh, i)).or_insert_with(|| make(gfx)),
                 };
                 let m = &self.materials[primitive.material];
-                let pair = (m.base_color_texture, m.normal_texture);
-                let texture = *pairs
-                    .entry(pair)
-                    .or_insert_with(|| self.upload_pair(gfx, &mut model.textures, pair));
+                let maps = Maps {
+                    base: m.base_color_texture,
+                    normal: m.normal_texture,
+                    metallic_roughness: m.metallic_roughness_texture,
+                    occlusion: m.occlusion_texture,
+                };
+                let texture = *combined
+                    .entry(maps)
+                    .or_insert_with(|| self.upload_maps(gfx, &mut model.textures, maps));
                 let cutoff = match m.alpha {
                     AlphaMode::Mask(cutoff) => cutoff,
                     AlphaMode::Opaque | AlphaMode::Blend => 0.0,
@@ -203,7 +208,7 @@ impl ModelData {
                         cutoff,
                         m.roughness,
                         m.metallic,
-                        0.0,
+                        m.occlusion_strength,
                     ]),
                 });
             }
@@ -212,13 +217,13 @@ impl ModelData {
         model
     }
 
-    /// The texture a material with this base colour texture and normal map draws with:
-    /// `None` without either, a white one for a normal map alone.
-    fn upload_pair(
+    /// The texture a material with these textures draws with, its normal map and surface map
+    /// paired with it: `None` without any, a white one for maps alone.
+    fn upload_maps(
         &self,
         gfx: &mut Graphics,
         made: &mut Vec<TextureId>,
-        (base, normal): (Option<usize>, Option<usize>),
+        maps: Maps,
     ) -> Option<TextureId> {
         let mut upload = |gfx: &mut Graphics, texture: &TextureData, linear: bool| {
             let (width, height, rgba) = (texture.width, texture.height, &texture.rgba);
@@ -237,8 +242,17 @@ impl ModelData {
             made.push(id);
             id
         };
-        let normal = normal.map(|normal| upload(gfx, &self.textures[normal], true));
-        let color = match (base, normal) {
+        let normal = maps
+            .normal
+            .map(|normal| upload(gfx, &self.textures[normal], true));
+        let texture = |i: Option<usize>| i.map(|i| &self.textures[i]);
+        let surface = surface_map(
+            texture(maps.metallic_roughness),
+            texture(maps.occlusion),
+            maps.metallic_roughness == maps.occlusion,
+        )
+        .map(|surface| upload(gfx, &surface, true));
+        let color = match (maps.base, normal.or(surface)) {
             (Some(base), _) => upload(gfx, &self.textures[base], false),
             (None, Some(_)) => {
                 let white = TextureData {
@@ -255,8 +269,49 @@ impl ModelData {
         if normal.is_some() {
             gfx.set_normal_map(color, normal);
         }
+        if surface.is_some() {
+            gfx.set_surface_map(color, surface);
+        }
         Some(color)
     }
+}
+
+/// The textures of a glTF material, as indices into [`ModelData::textures`].
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
+struct Maps {
+    base: Option<usize>,
+    normal: Option<usize>,
+    metallic_roughness: Option<usize>,
+    occlusion: Option<usize>,
+}
+
+/// The toolkit's surface map (occlusion in red, roughness in green, metallic in blue) from a
+/// glTF metallic-roughness texture and occlusion texture; `None` without either. `shared`
+/// says they are one texture, packed so already. Otherwise the occlusion's red goes into the
+/// red of the other (whose red glTF leaves undefined), taken at the nearest texel where their
+/// sizes differ; without an occlusion texture, red is 255.
+fn surface_map(
+    metallic_roughness: Option<&TextureData>,
+    occlusion: Option<&TextureData>,
+    shared: bool,
+) -> Option<TextureData> {
+    if shared {
+        return metallic_roughness.cloned();
+    }
+    let mut surface = metallic_roughness.or(occlusion)?.clone();
+    let (width, height) = (surface.width as usize, surface.height as usize);
+    for (i, texel) in surface.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        if metallic_roughness.is_none() {
+            // Roughness and metallic come from the factors alone.
+            texel[1..].fill(255);
+        }
+        texel[0] = occlusion.map_or(255, |o| {
+            let (ow, oh) = (o.width as usize, o.height as usize);
+            let (x, y) = ((i % width) * ow / width, (i / width) * oh / height);
+            o.rgba[(y * ow + x) * 4]
+        });
+    }
+    Some(surface)
 }
 
 impl Model {
@@ -390,6 +445,43 @@ impl Part {
 mod tests {
     use super::*;
     use game_toolkit_gfx::transform::translation;
+
+    /// A texture of the given size and RGBA texels.
+    fn texture(width: u32, height: u32, rgba: &[u8]) -> TextureData {
+        TextureData {
+            width,
+            height,
+            rgba: rgba.to_vec(),
+            wrap: Default::default(),
+            smooth: true,
+        }
+    }
+
+    /// The surface map takes roughness and metallic from glTF's texture, occlusion from the
+    /// occlusion texture's red at the nearest texel, and white where a texture is missing; a
+    /// shared texture is packed so already.
+    #[test]
+    fn surface_map_packs_occlusion_roughness_and_metallic() {
+        let mr = texture(2, 1, &[9, 10, 20, 255, 9, 30, 40, 255]);
+        let occlusion = texture(1, 1, &[77, 0, 0, 255]);
+        let map = |mr, o, shared| surface_map(mr, o, shared).map(|t| t.rgba);
+
+        assert_eq!(map(None, None, true), None);
+        assert_eq!(map(None, None, false), None);
+        assert_eq!(map(Some(&mr), Some(&mr), true), Some(mr.rgba.clone()));
+        assert_eq!(
+            map(Some(&mr), Some(&occlusion), false),
+            Some(vec![77, 10, 20, 255, 77, 30, 40, 255])
+        );
+        assert_eq!(
+            map(Some(&mr), None, false),
+            Some(vec![255, 10, 20, 255, 255, 30, 40, 255])
+        );
+        assert_eq!(
+            map(None, Some(&occlusion), false),
+            Some(vec![77, 255, 255, 255])
+        );
+    }
 
     /// A vertex goes where its joints take it, by their weights; one without weights stays.
     #[test]

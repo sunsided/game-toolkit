@@ -13,11 +13,11 @@
 //!
 //! What is read: triangle meshes with positions, normals (made up where missing), the first
 //! UV set and vertex colours; the node hierarchy of the default scene; and of each material
-//! the base colour factor and texture, the normal map, the alpha mode and cutoff,
-//! `doubleSided`, and metallic and roughness as factors. The lighting is the toolkit's, not
-//! physically based: roughness sets the size of the highlight, and metallic tints it and
-//! dims the diffuse light (there are no surroundings for a metal to mirror). Emission,
-//! occlusion, the metallic-roughness texture, other UV sets, cameras and lights are left out.
+//! the base colour factor and texture, the normal map, the metallic and roughness factors and
+//! texture, the occlusion texture and its strength, the alpha mode and cutoff, and
+//! `doubleSided`. They are lit physically based, by the toolkit's GGX shading
+//! (`scene_pbr`), with the ambient light standing in for surroundings to mirror. Emission,
+//! other UV sets, cameras and lights are left out.
 //!
 //! Animations move, turn and scale nodes, and skins move the vertices of a mesh with their
 //! joints: [`Model::animate`] poses the model at a time of one. The vertices of a skinned

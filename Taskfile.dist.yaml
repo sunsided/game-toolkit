@@ -275,6 +275,13 @@ tasks:
       - task: run
         vars: {EXAMPLE: ex_21_noneuclidean}
 
+  example:pbr:
+    desc: Run the physically based materials example (metallic-roughness sweep, surface maps, AgX)
+    aliases: [run:pbr]
+    cmds:
+      - task: run
+        vars: {EXAMPLE: ex_23_pbr}
+
   example:dlaa:
     desc: Run the DLAA example (NVIDIA RTX + Vulkan; needs DLSS_SDK, VULKAN_SDK defaults to /usr)
     aliases: [run:dlaa]
