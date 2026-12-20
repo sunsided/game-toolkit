@@ -72,6 +72,10 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let world = motion.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
     // Homogeneous all the way, so the far plane (w = 0 without one) reprojects too.
     let clip = motion.previous_view_proj * world;
+    // Behind last frame's camera: no place on screen to come from.
+    if clip.w <= 0.0 {
+        return vec4<f32>(0.0);
+    }
     let ndc = clip.xy / clip.w;
     let previous = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     return vec4<f32>((previous - uv) * motion.size + motion.jitter_delta, 0.0, 0.0);
@@ -295,6 +299,9 @@ impl Dlaa {
             return false;
         };
         self.ensure(pass);
+        if self.dlss.is_none() {
+            return false;
+        }
         self.motion_vectors(pass, depth);
         let (Some(dlss), Some(targets)) = (self.dlss.as_mut(), &self.targets) else {
             return false;
@@ -314,7 +321,10 @@ impl Dlaa {
         let commands = match dlss.render(params, pass.encoder, &self.adapter) {
             Ok(commands) => commands,
             Err(e) => {
-                log::error!("DLSS: {e}");
+                // Give up on this context rather than fail (and log) every frame; a resize
+                // makes the next one.
+                log::error!("DLSS: {e}; DLAA off until the next resize");
+                self.dlss = None;
                 return false;
             }
         };
@@ -470,7 +480,8 @@ impl Game for Demo {
         } else {
             [0.0; 2]
         };
-        let height = ctx.gfx.size().1 as f32;
+        // The camera draws the scene, which `set_scene_scale` may size apart from the window.
+        let height = ctx.gfx.scene_size().1 as f32;
         let cam = &mut ctx.gfx.camera3d;
         cam.eye = [9.0 * self.angle.cos(), 2.2, 9.0 * self.angle.sin()];
         cam.target = [0.0, 1.2, 0.0];
