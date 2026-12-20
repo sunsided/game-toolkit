@@ -193,6 +193,49 @@ struct SceneLit {
     specular: vec3<f32>,
 };
 
+// How a surface answers light, for the light loops: seen from the unit direction `v` (towards
+// the eye), either Blinn-Phong with `shininess` (`roughness` below 0), or physically based
+// with the reflectance `f0` head-on and the perceptual `roughness` (0 to 1).
+struct SceneSurface {
+    v: vec3<f32>,
+    shininess: f32,
+    f0: vec3<f32>,
+    roughness: f32,
+};
+
+// GGX microfacets with Smith's height-correlated visibility and Schlick's Fresnel, for
+// `light` from `l` on a surface facing `n`. `diffuse` is the light left for the base colour
+// after the surface mirrored its share (times `1 - F`), `specular` the mirrored light. Lambert
+// diffuse is `light * n.l` in the toolkit's units, so the specular lobe carries the same pi.
+fn scene_shade_pbr(light: vec3<f32>, l: vec3<f32>, n: vec3<f32>, s: SceneSurface) -> SceneLit {
+    let nl = max(dot(n, l), 0.0);
+    let nv = max(dot(n, s.v), 1e-4);
+    let h = normalize(l + s.v);
+    let nh = max(dot(n, h), 0.0);
+    let a = s.roughness * s.roughness;
+    let a2 = a * a;
+    let d = nh * nh * (a2 - 1.0) + 1.0;
+    // pi * D: the pi of D cancels the one Lambert drops.
+    let distribution = a2 / max(d * d, 1e-8);
+    let visibility = 0.5 / max(nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2), 1e-5);
+    let fresnel = s.f0 + (vec3<f32>(1.0) - s.f0) * pow(1.0 - max(dot(h, s.v), 0.0), 5.0);
+    let arriving = light * nl;
+    return SceneLit(arriving * (vec3<f32>(1.0) - fresnel), arriving * fresnel * distribution * visibility);
+}
+
+// `scene_shade` or `scene_shade_pbr`, as `s` asks.
+fn scene_shade_surface(light: vec3<f32>, l: vec3<f32>, n: vec3<f32>, s: SceneSurface) -> SceneLit {
+    if s.roughness < 0.0 {
+        return scene_shade(light, l, n, s.v, s.shininess);
+    }
+    return scene_shade_pbr(light, l, n, s);
+}
+
+// A Blinn-Phong surface for the light loops.
+fn scene_phong(v: vec3<f32>, shininess: f32) -> SceneSurface {
+    return SceneSurface(v, shininess, vec3<f32>(0.0), -1.0);
+}
+
 // What `light` from the unit direction `l` gives a surface facing `n` that is seen from the
 // unit direction `v`, both towards the surface's outside. `shininess` is the Blinn-Phong
 // exponent of the highlight; 0 is a matt surface, without one.
@@ -214,6 +257,11 @@ fn scene_cluster_texel(i: u32) -> vec2<u32> {
 // cluster at the edge of it, which may not have all their lights. Those beside or behind the eye
 // have no place in the picture, hence `max`.
 fn scene_clustered_lit(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, shininess: f32) -> SceneLit {
+    return scene_clustered_lit_surface(world, n, scene_phong(v, shininess));
+}
+
+// `scene_clustered_lit` for any `SceneSurface`.
+fn scene_clustered_lit_surface(world: vec3<f32>, n: vec3<f32>, s: SceneSurface) -> SceneLit {
     var lit = SceneLit(vec3<f32>(0.0), vec3<f32>(0.0));
     if scene.cluster_params.z == 0.0 {
         return lit;
@@ -238,7 +286,7 @@ fn scene_clustered_lit(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, shininess: 
                 let cone = textureLoad(scene_cluster_lights, scene_cluster_texel(number * 3u + 2u), 0);
                 share *= scene_cone(cone, color.a, reach.xyz);
             }
-            let one = scene_shade(color.rgb * share, reach.xyz, n, v, shininess);
+            let one = scene_shade_surface(color.rgb * share, reach.xyz, n, s);
             lit.diffuse += one.diffuse;
             lit.specular += one.specular;
         }
@@ -249,14 +297,19 @@ fn scene_clustered_lit(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, shininess: 
 // What all point lights give a surface at `world` facing `n` (unit length), seen from `v`, with
 // shadows.
 fn scene_points_lit(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, shininess: f32) -> SceneLit {
-    var lit = scene_clustered_lit(world, n, v, shininess);
+    return scene_points_lit_surface(world, n, scene_phong(v, shininess));
+}
+
+// `scene_points_lit` for any `SceneSurface`.
+fn scene_points_lit_surface(world: vec3<f32>, n: vec3<f32>, s: SceneSurface) -> SceneLit {
+    var lit = scene_clustered_lit_surface(world, n, s);
     for (var i = 0u; i < min(scene.counts.x, 8u); i++) {
         let p = scene.points[i];
         let reach = scene_point_reach(p.pos_range, world);
         let share = reach.w * scene_cone(p.cone, p.shadow.w, reach.xyz);
         if share > 0.0 && dot(n, reach.xyz) > 0.0 {
             let light = p.color.rgb * share * scene_point_lit(p, world, n);
-            let one = scene_shade(light, reach.xyz, n, v, shininess);
+            let one = scene_shade_surface(light, reach.xyz, n, s);
             lit.diffuse += one.diffuse;
             lit.specular += one.specular;
         }
@@ -282,15 +335,57 @@ fn scene_points_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 // `color * lit.diffuse + mirrors * lit.specular`.
 fn scene_lit(world: vec3<f32>, n: vec3<f32>, shininess: f32) -> SceneLit {
     let v = normalize(scene.eye_time.xyz - world);
-    var lit = scene_points_lit(world, n, v, shininess);
+    var lit = scene_direct_lit(world, n, scene_phong(v, shininess));
     lit.diffuse += scene.ambient.rgb;
+    return lit;
+}
+
+// The directional light and the point lights on a surface `s` at `world` facing `n`, with
+// their shadows; no ambient.
+fn scene_direct_lit(world: vec3<f32>, n: vec3<f32>, s: SceneSurface) -> SceneLit {
+    var lit = scene_points_lit_surface(world, n, s);
     if dot(n, scene.dir_direction.xyz) > 0.0 {
         let light = scene.dir_color.rgb * scene_dir_lit(world, n);
-        let one = scene_shade(light, scene.dir_direction.xyz, n, v, shininess);
+        let one = scene_shade_surface(light, scene.dir_direction.xyz, n, s);
         lit.diffuse += one.diffuse;
         lit.specular += one.specular;
     }
     return lit;
+}
+
+// Karis' fit of the split-sum environment BRDF: how much of light arriving from all around a
+// surface with reflectance `f0` and `roughness` mirrors towards a viewer at `nv` = n.v.
+fn scene_env_brdf(f0: vec3<f32>, roughness: f32, nv: f32) -> vec3<f32> {
+    let r = roughness * vec4<f32>(-1.0, -0.0275, -0.572, 0.022) + vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+    let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
+}
+
+// What the scene's lights give a physically based surface at `world` facing `n` (unit
+// length): reflectance `f0` head-on (0.04 for most non-metals, the base colour for metals),
+// perceptual `roughness` 0 (mirror) to 1, and `occlusion` (1 open, 0 shut in) for the ambient
+// light. The ambient light stands in for surroundings to mirror, so metals are not black. Use
+// it as `base * (1 - metallic) * lit.diffuse + lit.specular`, or call `scene_pbr`.
+fn scene_lit_pbr(world: vec3<f32>, n: vec3<f32>, f0: vec3<f32>, roughness: f32, occlusion: f32) -> SceneLit {
+    let v = normalize(scene.eye_time.xyz - world);
+    // Below about 0.045 the highlight of a small light falls between the pixels.
+    let s = SceneSurface(v, 0.0, f0, clamp(roughness, 0.045, 1.0));
+    var lit = scene_direct_lit(world, n, s);
+    let ambient = scene.ambient.rgb * occlusion;
+    let mirrored = scene_env_brdf(f0, s.roughness, max(dot(n, v), 1e-4));
+    lit.diffuse += ambient * (vec3<f32>(1.0) - mirrored);
+    lit.specular += ambient * mirrored;
+    return lit;
+}
+
+// The lit colour of a physically based surface (metallic-roughness, as glTF has it) at `world`
+// facing `n`, before fog: `base` linear base colour, `metallic` and `roughness` 0 to 1,
+// `occlusion` 1 open to 0 shut in.
+fn scene_pbr(world: vec3<f32>, n: vec3<f32>, base: vec3<f32>, metallic: f32, roughness: f32, occlusion: f32) -> vec3<f32> {
+    let m = clamp(metallic, 0.0, 1.0);
+    let lit = scene_lit_pbr(world, n, mix(vec3<f32>(0.04), base, m), roughness, occlusion);
+    return base * (1.0 - m) * lit.diffuse + lit.specular;
 }
 
 // Light arriving at the point `world` on a surface facing `n` (unit length), diffuse only:

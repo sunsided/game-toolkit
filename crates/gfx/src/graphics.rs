@@ -655,6 +655,7 @@ impl Graphics {
                 scene_bgl: &scene_bgl,
                 scene_uniform_bgl: &scene_uniform_bgl,
                 texture_bgl: &textures.layout,
+                maps_bgl: &textures.maps_layout,
                 sample_count,
                 depth_format,
                 reversed_z,
@@ -1717,6 +1718,18 @@ impl Graphics {
         self.textures.set_normal_map(texture, normal_map);
     }
 
+    /// Give `texture` a surface map: a material with one ([`MaterialDesc::with_surface_map`],
+    /// such as [`MaterialDesc::pbr`]) reads `surface_map` wherever it draws `texture`. Red is
+    /// the ambient occlusion, green the roughness and blue the metallic value, as glTF packs
+    /// them (an "ORM" map); the material multiplies them with its factors. `None` takes it
+    /// away again; textures without one are drawn with white, the factors alone.
+    ///
+    /// Load the map with [`Self::load_texture_linear`] (or the other `_linear` functions), as
+    /// a normal map; a map loaded as colours is warned about.
+    pub fn set_surface_map(&mut self, texture: TextureId, surface_map: Option<TextureId>) {
+        self.textures.set_surface_map(texture, surface_map);
+    }
+
     /// Compile a mesh material from your own WGSL (see [`MaterialDesc`]) for
     /// [`Painter::mesh_ex`](crate::Painter::mesh_ex). It gets a pipeline for every target
     /// meshes draw into (and the HDR scene) and, if it casts shadows, one for the shadow
@@ -1726,7 +1739,7 @@ impl Graphics {
     /// The same description again gives the material made for it the first time, so a
     /// loader may ask for its material with every model.
     pub fn create_material(&mut self, desc: &MaterialDesc<'_>) -> MaterialId {
-        if desc.normal_mapped {
+        if desc.normal_mapped || desc.surface_mapped {
             self.textures
                 .ensure_flat_normal_map(&self.device, &self.queue);
         }
@@ -1736,6 +1749,7 @@ impl Graphics {
             scene_bgl: &self.scene_bgl,
             scene_uniform_bgl: &self.scene_uniform_bgl,
             texture_bgl: &self.textures.layout,
+            maps_bgl: &self.textures.maps_layout,
             sample_count: self.sample_count,
             depth_format: self.depth_format,
             reversed_z: self.reversed_z,

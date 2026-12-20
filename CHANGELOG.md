@@ -20,8 +20,23 @@ All notable changes to this project are documented here. The format is based on
 - `Tonemap::curve` (`TonemapCurve`): `Agx` tonemaps with AgX, which rolls highlights off softer
   than ACES and lets very bright colours fade to white instead of clipping to their hue. `Aces`,
   the default, keeps the picture as before. Example `20_lit_scene` switches them with T.
+- Physically based materials. `MaterialDesc::pbr()` is a built-in metallic-roughness material
+  (GGX highlights, Smith visibility, Schlick Fresnel; the ambient light stands in for
+  surroundings to mirror, so metals are not black); `MeshInstance::with_pbr(metallic, roughness)`
+  sets its factors. `Graphics::set_surface_map` pairs a texture with a surface map (occlusion,
+  roughness, metallic in red, green, blue, as glTF packs them) like `set_normal_map`, and
+  `MaterialDesc::with_surface_map` lets your own materials read it (`mesh_surface(in)`,
+  `MATERIAL_SURFACE_MAP_WGSL`). Your own WGSL gets `scene_pbr` and `scene_lit_pbr`; Blinn-Phong
+  materials stay as they were. Example `23_pbr`.
 
 ### Changed
+
+- glTF models are lit physically based, and read the metallic-roughness texture, the occlusion
+  texture and its strength. Metals now mirror the ambient light instead of keeping a third of
+  their diffuse light, so models look different. `MaterialData` has the new fields
+  `metallic_roughness_texture`, `occlusion_texture` and `occlusion_strength`.
+- `MaterialDesc` has a new field, `surface_mapped`: write `MaterialDesc::new(..)` with the
+  `with_*` methods where a literal named every field.
 
 - `Tonemap` has a new field, `curve`: write `Tonemap { exposure, ..Default::default() }` where
   a literal named every field.

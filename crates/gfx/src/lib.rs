@@ -83,8 +83,8 @@ pub use lights::{
     MAX_POINT_LIGHTS, MAX_POINT_SHADOWS, PointLight, PointShadow, SCENE_WGSL, Sky, SpotCone,
 };
 pub use material::{
-    InstanceSetId, MATERIAL_NORMAL_MAP_WGSL, MATERIAL_TEXTURE_WGSL, MATERIAL_WGSL, MaterialBlend,
-    MaterialDesc, MaterialId,
+    InstanceSetId, MATERIAL_NORMAL_MAP_WGSL, MATERIAL_SURFACE_MAP_WGSL, MATERIAL_TEXTURE_WGSL,
+    MATERIAL_WGSL, MaterialBlend, MaterialDesc, MaterialId,
 };
 pub use mesh::{MESH_WGSL, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshVertex};
 pub use painter::Painter;

@@ -36,6 +36,7 @@ members = [
     "examples/19_palette",
     "examples/20_lit_scene",
     "examples/21_noneuclidean",
+    "examples/23_pbr",
     "tools/atlas-packer",
     "tools/bench",
 ]

@@ -441,10 +441,22 @@ shaders get the same lighting by prepending `SCENE_WGSL` and binding
 `ctx.gfx.scene_bind_group()` at group 1: `scene_light(world, normal)` and
 `scene_fog(world, color)`. For highlights (wet stone, metal, water) use
 `let lit = scene_lit(world, normal, shininess);` and `color * lit.diffuse + mirrors * lit.specular`
-(Blinn-Phong: 8 is a dull sheen, 64 plastic, 500 polished; shadowed lights give none). There may
+(Blinn-Phong: 8 is a dull sheen, 64 plastic, 500 polished; shadowed lights give none), or
+physically based: `scene_pbr(world, normal, base, metallic, roughness, occlusion)` gives the lit
+colour (GGX highlights; the ambient light stands in for surroundings for metals to mirror), and
+`scene_lit_pbr(world, normal, f0, roughness, occlusion)` its diffuse and specular parts. There may
 be hundreds of `points`: only the first
 `MAX_POINT_LIGHTS` (8) cost something in every pixel and may cast shadows, all others are sorted
 by the part of `camera3d`'s view they reach. Keep their `range` small.
+
+Physically based meshes need no WGSL: `let pbr = ctx.gfx.create_material(&MaterialDesc::pbr());`
+once, then `p.mesh_ex(mesh, MeshInstance::new(model, color).with_pbr(metallic, roughness), pbr)`
+(metallic 0 paint, wood, stone, to 1 metal; roughness 0 mirror to 1 chalk), or
+`p.mesh_textured(..)` for a base colour texture. That texture's normal map
+(`ctx.gfx.set_normal_map`) and surface map (`ctx.gfx.set_surface_map(texture, Some(orm))`: red
+ambient occlusion, green roughness, blue metallic, as glTF packs them; load it with
+`ctx.load_texture_linear`) scale the factors. Metals look best with a bright, coloured
+`ambient`, which they mirror.
 
 Materials: your own WGSL for toolkit meshes, lit and fogged like the rest:
 
@@ -473,7 +485,8 @@ card; it may read `mesh_texture`, but not the lights.
 in place of `in.normal`: it reads the map given to that texture with
 `ctx.gfx.set_normal_map(texture, Some(normal_map))` (flat without one; green up, as glTF; the mesh
 needs UVs, no tangents). Load the map with `ctx.load_texture_linear(..)`: its pixels are values,
-not colours;
+not colours. `.with_surface_map()` adds `mesh_surface(in)` (occlusion, roughness, metallic from
+`set_surface_map`, white without one) as well;
 a material whose `vs_main` is `return mesh_billboard(in);` turns its meshes to face the camera
 (`p.billboard(..)` is that with a quad, unlit and blended; no particle emitter comes with it);
 `ctx.gfx.remove_texture(id)` frees one. Textures sample the nearest texel (pixel art) until
@@ -616,7 +629,7 @@ All optional features and what they add to the prelude:
 |---------|------|-----|
 | `ui` | `Ui`, `egui` | egui debug overlays |
 | `aseprite` | `SpriteSheet`, `AnimationPlayer`, `Animation`, `Direction`, `FrameRect`, `LoadAseprite` (`ctx.load_aseprite(p)`) | load `.aseprite` / exported sheets + play tagged animations |
-| `gltf` | `Model`, `ModelData`, `LoadGltf` (`ctx.load_gltf(p)`) | load glTF 2.0 models (`.glb`, `.gltf`): `model.draw(&mut p, transform)` draws the meshes with their textures, normal maps and materials, lit by the scene's lights (not PBR: roughness sizes the highlight); `model.animate(&mut ctx.gfx, walk, t % model.duration(walk))` with `walk = model.animation("walk")?` poses it (node animation and skins, skinned on the CPU; one pose per `Model`); `ModelData::from_slice(bytes)` reads without a GPU, `.upload(&mut ctx.gfx)` makes the `Model`; on the web use `.glb` |
+| `gltf` | `Model`, `ModelData`, `LoadGltf` (`ctx.load_gltf(p)`) | load glTF 2.0 models (`.glb`, `.gltf`): `model.draw(&mut p, transform)` draws the meshes with their textures, normal maps and materials, lit physically based (metallic-roughness factors and textures, occlusion); `model.animate(&mut ctx.gfx, walk, t % model.duration(walk))` with `walk = model.animation("walk")?` poses it (node animation and skins, skinned on the CPU; one pose per `Model`); `ModelData::from_slice(bytes)` reads without a GPU, `.upload(&mut ctx.gfx)` makes the `Model`; on the web use `.glb` |
 | `ecs` | `ChannelQueue`, `Vec2` (sillyecs glue) | archetype ECS |
 | `synth` | `Synth`, `SynthHandle`, `synth` (`Song`, `Tempo`, `Preset`, ...), `synthie` | chiptune music (`audio.play_synth`) and effects |
 | `vector` | `vello` | high-quality 2D vector graphics (WebGPU only: skipped on WebGL2) |

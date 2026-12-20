@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, Result};
 
@@ -136,6 +136,22 @@ pub(crate) struct TextureRegistry {
     flat: Option<TextureId>,
     /// The normal map of a texture; see [`Self::set_normal_map`].
     normal_maps: HashMap<TextureId, TextureId>,
+    /// The surface map of a texture; see [`Self::set_surface_map`].
+    surface_maps: HashMap<TextureId, TextureId>,
+    /// Group 3 of a material with a surface map: the normal map and the surface map, each
+    /// with its sampler.
+    pub(crate) maps_layout: wgpu::BindGroupLayout,
+    /// The group-3 bind group of each texture drawn with such a material, made on first use,
+    /// with the bind groups of the two maps it was made from: when either map changes (a new
+    /// pairing, wrap, filter or hot reload gives it a new bind group), it is made again.
+    maps_groups: Mutex<HashMap<TextureId, MapsGroup>>,
+}
+
+/// A cached group-3 bind group; see [`TextureRegistry::maps_groups`].
+struct MapsGroup {
+    /// The bind groups of the normal map and the surface map it was made from.
+    from: [wgpu::BindGroup; 2],
+    group: wgpu::BindGroup,
 }
 
 impl TextureRegistry {
@@ -160,6 +176,32 @@ impl TextureRegistry {
                     count: None,
                 },
             ],
+        });
+
+        let maps_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mesh.maps_bgl"),
+            entries: &[0, 2]
+                .map(|first| {
+                    [
+                        wgpu::BindGroupLayoutEntry {
+                            binding: first,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: first + 1,
+                            visibility: wgpu::ShaderStages::FRAGMENT,
+                            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                            count: None,
+                        },
+                    ]
+                })
+                .concat(),
         });
 
         let samplers = TextureFilter::ALL.map(|filter| {
@@ -210,6 +252,9 @@ impl TextureRegistry {
             white: TextureId(0),
             flat: None,
             normal_maps: HashMap::new(),
+            surface_maps: HashMap::new(),
+            maps_layout,
+            maps_groups: Mutex::default(),
         };
         me.white = me.create_from_rgba(device, queue, 1, 1, &[255, 255, 255, 255], Some("white"));
         me
@@ -261,6 +306,76 @@ impl TextureRegistry {
         };
     }
 
+    /// Pair `texture` with `surface_map`, for materials that read one; `None` unpairs it.
+    pub fn set_surface_map(&mut self, texture: TextureId, surface_map: Option<TextureId>) {
+        let map = surface_map.and_then(|map| self.map.get(&map));
+        if map.is_some_and(|map| map.texture.format().is_srgb()) {
+            log::warn!(
+                "the surface map of texture {} is a colour texture: its values are decoded as \
+                 sRGB and come out too dark; load it with one of the `_linear` functions",
+                texture.0
+            );
+        }
+        match surface_map {
+            Some(map) => self.surface_maps.insert(texture, map),
+            None => self.surface_maps.remove(&texture),
+        };
+    }
+
+    /// The surface map drawn with `texture`: its own, else white (the factors alone).
+    fn surface_map_of(&self, texture: TextureId) -> TextureId {
+        self.surface_maps
+            .get(&texture)
+            .copied()
+            .unwrap_or(self.white)
+    }
+
+    /// Group 3 of a material with a surface map, for draws with `texture`: its normal map and
+    /// its surface map.
+    pub fn maps_bind_group(&self, device: &wgpu::Device, texture: TextureId) -> wgpu::BindGroup {
+        let maps = [self.normal_map_of(texture), self.surface_map_of(texture)]
+            .map(|id| self.map.get(&id).unwrap_or_else(|| &self.map[&self.white]));
+        let from = maps.map(|m| m.bind_group.clone());
+        let mut groups = self
+            .maps_groups
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cached) = groups.get(&texture).filter(|c| c.from == from) {
+            return cached.group.clone();
+        }
+        let sampler = |m: &Texture| &self.samplers[m.filter.index()][m.wrap.index()];
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mesh.maps"),
+            layout: &self.maps_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&maps[0].view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler(maps[0])),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&maps[1].view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(sampler(maps[1])),
+                },
+            ],
+        });
+        groups.insert(
+            texture,
+            MapsGroup {
+                from,
+                group: group.clone(),
+            },
+        );
+        group
+    }
+
     /// The normal map drawn with `texture`: its own, else the flat one.
     pub fn normal_map_of(&self, texture: TextureId) -> TextureId {
         let own = self.normal_maps.get(&texture).copied();
@@ -275,6 +390,12 @@ impl TextureRegistry {
         }
         self.normal_maps
             .retain(|texture, map| *texture != id && *map != id);
+        self.surface_maps
+            .retain(|texture, map| *texture != id && *map != id);
+        self.maps_groups
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id);
         self.map.remove(&id).is_some()
     }
 

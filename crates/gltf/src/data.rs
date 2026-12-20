@@ -114,6 +114,12 @@ pub struct MaterialData {
     pub normal_texture: Option<usize>,
     pub metallic: f32,
     pub roughness: f32,
+    /// Index into [`ModelData::textures`]: roughness in green, metallic in blue.
+    pub metallic_roughness_texture: Option<usize>,
+    /// Index into [`ModelData::textures`]: ambient occlusion in red.
+    pub occlusion_texture: Option<usize>,
+    /// How much the occlusion texture darkens, 0 to 1.
+    pub occlusion_strength: f32,
     pub alpha: AlphaMode,
     pub double_sided: bool,
 }
@@ -169,6 +175,8 @@ impl ModelData {
             let pbr = m.pbr_metallic_roughness();
             let base = pbr.base_color_texture();
             let normal = m.normal_texture();
+            let surface = pbr.metallic_roughness_texture();
+            let occlusion = m.occlusion_texture();
             for (uses_other_uvs, what) in [
                 (
                     base.as_ref().is_some_and(|t| t.tex_coord() != 0),
@@ -177,6 +185,14 @@ impl ModelData {
                 (
                     normal.as_ref().is_some_and(|t| t.tex_coord() != 0),
                     "normal",
+                ),
+                (
+                    surface.as_ref().is_some_and(|t| t.tex_coord() != 0),
+                    "metallic-roughness",
+                ),
+                (
+                    occlusion.as_ref().is_some_and(|t| t.tex_coord() != 0),
+                    "occlusion",
                 ),
             ] {
                 if uses_other_uvs {
@@ -190,6 +206,11 @@ impl ModelData {
                 normal_texture: normal.and_then(|t| texture(data, t.texture())),
                 metallic: pbr.metallic_factor(),
                 roughness: pbr.roughness_factor(),
+                occlusion_strength: occlusion
+                    .as_ref()
+                    .map_or(1.0, gltf::material::OcclusionTexture::strength),
+                metallic_roughness_texture: surface.and_then(|t| texture(data, t.texture())),
+                occlusion_texture: occlusion.and_then(|t| texture(data, t.texture())),
                 alpha: match m.alpha_mode() {
                     gltf::material::AlphaMode::Opaque => AlphaMode::Opaque,
                     gltf::material::AlphaMode::Mask => {
