@@ -12,7 +12,7 @@ use std::cell::Cell;
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::mesh::{MeshInstance, MeshVertex};
+use crate::mesh::MeshVertex;
 use crate::timing::PassTimer;
 use crate::transform::Mat4;
 
@@ -260,7 +260,11 @@ impl Motion {
         });
         let pipeline = |entry: (&str, &str), groups: &[Option<&wgpu::BindGroupLayout>]| {
             let buffers: &[Option<wgpu::VertexBufferLayout<'_>>] = if entry.0 == "vs_mesh" {
-                &[Some(MeshVertex::LAYOUT), Some(MeshInstance::LAYOUT)]
+                &[
+                    Some(MeshVertex::LAYOUT),
+                    Some(crate::mesh::DrawnInstance::LAYOUT),
+                    Some(crate::mesh::PREVIOUS_LAYOUT),
+                ]
             } else {
                 &[]
             };

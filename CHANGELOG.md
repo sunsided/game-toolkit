@@ -17,6 +17,11 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- Drawing meshes took 25 to 45 % more CPU time per frame since 0.20.0, and more with many
+  shadow views: the batcher copies each instance once for every view that draws it (each shadow
+  area and cube face, the camera's), and 0.20.0 had made each instance 64 bytes larger with
+  `MeshInstance::previous`. Those copies leave it out now; it reaches the GPU in a buffer of its
+  own, and only while a scene effect reads motion vectors.
 - On the GL backend (WebGL2 among them) an environment's diffuse light and its blurrier
   reflections took in light from the far side of the sky: the passes that filter it read the
   cube through the image's sampler, which repeats around, and GL wraps a cube's lookups at the

@@ -75,6 +75,48 @@ impl MeshVertex {
     }
 }
 
+/// A [`MeshInstance`] as the toolkit's instance buffers hold it: without `previous`, which only
+/// the motion vectors read, from a buffer of its own ([`PREVIOUS_LAYOUT`]). The batcher copies
+/// each instance once for every view that draws it (each shadow area and cube face, the
+/// camera's), so every byte left out counts many times over.
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable, Debug, PartialEq)]
+pub(crate) struct DrawnInstance {
+    pub model: Mat4,
+    pub color: [f32; 4],
+    pub params: [f32; 4],
+}
+
+impl DrawnInstance {
+    /// The model matrix's columns at shader locations 5 to 8, `color` at 9 and `params` at 10,
+    /// as in [`MeshInstance::LAYOUT`].
+    pub(crate) const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+        array_stride: size_of::<DrawnInstance>() as u64,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &wgpu::vertex_attr_array![
+            5 => Float32x4,
+            6 => Float32x4,
+            7 => Float32x4,
+            8 => Float32x4,
+            9 => Float32x4,
+            10 => Float32x4,
+        ],
+    };
+}
+
+/// The columns of [`MeshInstance::previous`] at shader locations 11 to 14, from a buffer of
+/// those alone, beside one of [`DrawnInstance`]s.
+pub(crate) const PREVIOUS_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: size_of::<Mat4>() as u64,
+    step_mode: wgpu::VertexStepMode::Instance,
+    attributes: &wgpu::vertex_attr_array![
+        11 => Float32x4,
+        12 => Float32x4,
+        13 => Float32x4,
+        14 => Float32x4,
+    ],
+};
+
 /// One instance of a mesh: a column-major model matrix, a tint colour and free parameters.
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable, Debug, PartialEq)]
@@ -119,6 +161,15 @@ impl MeshInstance {
             color,
             params: [0.0; 4],
             previous: [[0.0; 4]; 4],
+        }
+    }
+
+    /// What the materials read of it, without `previous`.
+    pub(crate) fn drawn(&self) -> DrawnInstance {
+        DrawnInstance {
+            model: self.model,
+            color: self.color,
+            params: self.params,
         }
     }
 
