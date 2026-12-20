@@ -38,6 +38,7 @@ const BINDING: u32 = 12;
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ProbeVolume {
     pub center: [f32; 3],
+    /// Extent of the box along each axis; the sign is ignored.
     pub size: [f32; 3],
     /// Probes along each axis, at least 1, at most [`MAX_PROBES`] in all.
     pub counts: [u32; 3],
@@ -667,5 +668,23 @@ impl Capture {
             };
             queue.write_buffer(buffer, 0, bytemuck::bytes_of(&uniform));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A box given with a negative size is the same box: the sign of the size is ignored.
+    #[test]
+    fn the_sign_of_the_size_is_ignored() {
+        let volume = ProbeVolume::new([1.0, 2.0, 3.0], [6.0, 4.0, 6.0], [3, 2, 3]);
+        let flipped = ProbeVolume {
+            size: [-6.0, 4.0, -6.0],
+            ..volume
+        };
+        assert_eq!(flipped.grid(), volume.grid());
+        assert_eq!(volume.grid().0, [-2.0, 0.0, 0.0]);
+        assert_eq!(volume.position(0), [-1.0, 1.0, 1.0]);
     }
 }
