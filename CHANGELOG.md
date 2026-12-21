@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `examples/25_ray_reconstruction`: a room path traced with one light path per pixel in a
+  `PostStage::Scene` effect, denoised and upscaled by DLSS Ray Reconstruction through
+  `dlss_wgpu`. Like `22_dlaa` it needs an NVIDIA RTX GPU and the DLSS SDK, and is built on its
+  own (`task example:rr`).
+
 ### Changed
 
 - **Breaking:** the settings and data structs are `#[non_exhaustive]`, so that a field added

@@ -223,6 +223,7 @@ Run any example with `cargo run -p <package>`.
 | `22_dlaa` | `ex_22_dlaa` | DLAA (DLSS at native resolution) on the HDR scene through `dlss_wgpu`: camera jitter, the toolkit's motion vectors with a turning tower, DLSS's own instance and device via `instance_factory` / `device_factory`. NVIDIA RTX and Vulkan only; outside the workspace, as it needs the DLSS SDK to build: `DLSS_SDK=... task example:dlaa`. |
 | `23_pbr` | `ex_23_pbr` | Physically based materials (`MaterialDesc::pbr`): spheres sweeping metallic against roughness, a floor with a base colour and a surface map (occlusion, roughness, metallic), two orbiting lamps, image-based lighting from the sky or a studio `.hdr` (E), auto exposure (X), subsurface scattering in wax, jade and a leaf (S), ambient occlusion and contact shadows (O), AgX tonemapping; native and web. |
 | `24_probes` | `ex_24_probes` | Light probes (`Lights::probes`) in a room with a red and a green wall and a circling lamp: bounce light tints the blocks and fills their shadows (G); traced where the GPU has ray queries; native and web. |
+| `25_ray_reconstruction` | `ex_25_ray_reconstruction` | A path-traced room, one light path per pixel with wgpu's ray queries, denoised and upscaled by DLSS Ray Reconstruction through `dlss_wgpu`, as a `PostStage::Scene` effect. NVIDIA RTX and Vulkan only; outside the workspace, as it needs the DLSS SDK to build: `DLSS_SDK=... task example:rr`. |
 | `bouncing_ball` | `bouncing_ball` | A faux-3D tumbling beachball shaded through the sprite batcher. |
 
 ## Audio

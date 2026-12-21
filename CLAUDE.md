@@ -67,7 +67,8 @@ task labels                # sync GitHub PR labels with .github/labeler.yml
 
 PRs are path-labelled (`.github/labeler.yml`); a new crate or top-level area needs an entry there
 and in `task labels`. Examples: `examples/` (`ex_01_window` … `ex_24_probes`, `bouncing_ball`;
-`examples/22_dlaa` is outside the workspace and CI, as `dlss_wgpu` needs the DLSS SDK to build);
+`examples/22_dlaa` and `examples/25_ray_reconstruction` are outside the workspace and CI, as
+`dlss_wgpu` needs the DLSS SDK to build);
 atlas-packer: `tools/atlas-packer`; benchmark: `tools/bench`.
 
 ## Templates

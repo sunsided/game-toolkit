@@ -4,5 +4,6 @@
 .task/
 dist/
 .playwright-mcp/
-# The DLAA example builds outside the workspace.
+# The DLSS examples build outside the workspace.
 /examples/22_dlaa/target
+/examples/25_ray_reconstruction/target

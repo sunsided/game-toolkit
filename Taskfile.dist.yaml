@@ -304,6 +304,21 @@ tasks:
       - cp "$DLSS_SDK"/lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.* target/release/
       - target/release/22_dlaa
 
+  example:rr:
+    desc: Run the DLSS Ray Reconstruction example (NVIDIA RTX + Vulkan; needs DLSS_SDK, VULKAN_SDK defaults to /usr)
+    aliases: [run:rr]
+    dir: examples/25_ray_reconstruction
+    preconditions:
+      - sh: test -d "$DLSS_SDK/lib"
+        msg: "set DLSS_SDK to the NVIDIA DLSS SDK checkout (https://github.com/NVIDIA/DLSS)"
+    env:
+      VULKAN_SDK: '{{env "VULKAN_SDK" | default "/usr"}}'
+    cmds:
+      - cargo build --release
+      # NGX loads the DLSS library from the executable's folder only.
+      - cp "$DLSS_SDK"/lib/Linux_x86_64/rel/libnvidia-ngx-dlssd.so.* target/release/
+      - target/release/25_ray_reconstruction
+
   web:
     desc: 'Serve a crate in the browser with live rebuild (WEB_DIR=examples/13_web), http://localhost:8080'
     aliases: [example:web, run:web]
