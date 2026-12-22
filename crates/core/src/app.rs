@@ -23,6 +23,10 @@ pub struct AppConfig {
     pub width: u32,
     pub height: u32,
     pub vsync: bool,
+    /// Frames the CPU may queue ahead of the display; see
+    /// [`GraphicsConfig::frame_latency`](game_toolkit_gfx::GraphicsConfig::frame_latency).
+    /// Default `2`; `3` can raise the frame rate on hybrid (PRIME) laptops.
+    pub frame_latency: u32,
     /// `Some(step)` calls `update` with a fixed `dt` of `step`: zero, one or several times per
     /// frame, as many as the real time elapsed allows. `None` (default) calls it once per
     /// frame with the frame's `dt`. Either way `render` runs once per frame; with a fixed
@@ -244,6 +248,7 @@ game_toolkit_gfx::with_setters!(AppConfig {
     with_width(width): u32,
     with_height(height): u32,
     with_vsync(vsync): bool,
+    with_frame_latency(frame_latency): u32,
     with_fixed_timestep(fixed_timestep): Some(Duration),
     with_max_frame_time(max_frame_time): Duration,
     with_web_preload(web_preload): Some(Vec<String>),
@@ -274,6 +279,7 @@ impl AppConfig {
     pub fn graphics_config(&self) -> game_toolkit_gfx::GraphicsConfig {
         let mut config = game_toolkit_gfx::GraphicsConfig::default();
         config.vsync = self.vsync;
+        config.frame_latency = self.frame_latency;
         config.depth_format = self.depth_format;
         config.msaa_samples = self.msaa_samples;
         config.hdr = self.hdr;
@@ -304,6 +310,7 @@ impl Default for AppConfig {
             width: 1280,
             height: 720,
             vsync: true,
+            frame_latency: 2,
             fixed_timestep: None,
             max_frame_time: Duration::from_millis(250),
             asset_root: std::path::PathBuf::from("assets"),
