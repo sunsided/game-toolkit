@@ -18,8 +18,8 @@ use crate::frame::Frame;
 use crate::hdr::{HDR_FORMAT, Hdr, Tonemap};
 use crate::lights::{DirectionalShadow, Lights, SceneUniform, ShadowViews};
 use crate::material::{
-    Draw, InstanceSetId, MaterialDesc, MaterialId, MeshBatcher, MeshBinds, PipelineSetup,
-    Registries, SetDesc, ShadowBinds,
+    InstanceSetId, MaterialDesc, MaterialId, MeshBatcher, MeshBinds, PipelineSetup, Registries,
+    SetDesc, ShadowBinds,
 };
 use crate::mesh::{MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshRegistry, MeshVertex};
 use crate::post::{self, PostChain, PostEffect, PostEffectId, PostStage, SceneCamera, StageRun};
@@ -1659,12 +1659,7 @@ impl Graphics {
 
     /// Queue one instance of `mesh` drawn with `material`; see [`Self::draw_mesh`].
     pub fn draw_mesh_with(&mut self, mesh: MeshId, instance: MeshInstance, material: MaterialId) {
-        self.mesh_batcher.push(Draw {
-            material,
-            mesh,
-            texture: None,
-            instance,
-        });
+        self.mesh_batcher.push(material, mesh, None, &instance);
     }
 
     /// Queue a quad of `size` world units around `center` that faces the camera and shows
@@ -1710,12 +1705,8 @@ impl Graphics {
         material: MaterialId,
         texture: TextureId,
     ) {
-        self.mesh_batcher.push(Draw {
-            material,
-            mesh,
-            texture: Some(texture),
-            instance,
-        });
+        self.mesh_batcher
+            .push(material, mesh, Some(texture), &instance);
     }
 
     /// Keep `instances` of `mesh`, drawn with `material`, on the GPU:

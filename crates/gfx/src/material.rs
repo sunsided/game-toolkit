@@ -638,16 +638,25 @@ impl Material {
     }
 }
 
-/// One queued mesh instance.
+/// One queued mesh instance. Queues sort and filter these by the thousand, so the moving
+/// instance's `previous` stays out of it, in [`MeshBatcher::previous`].
 pub(crate) struct Draw {
     pub material: MaterialId,
     pub mesh: MeshId,
     /// What a textured material samples; `None` for white. Ignored by the others.
     pub texture: Option<TextureId>,
-    pub instance: MeshInstance,
+    pub instance: DrawnInstance,
+    /// Where the instance's `previous` is in [`MeshBatcher::previous`]; out of its range for
+    /// one that did not move, whose `previous` is all zeros.
+    pub previous: u32,
 }
 
 impl Draw {
+    /// The instance's model matrix of the frame before, all zeros if it did not move.
+    fn previous(&self, all: &[Mat4]) -> Mat4 {
+        all.get(self.previous as usize).copied().unwrap_or_default()
+    }
+
     /// Draws with the same key share pipeline, texture and buffers, so they form one call.
     fn key(&self) -> (MaterialId, Option<u32>, MeshId) {
         (self.material, self.texture.map(|t| t.0), self.mesh)
@@ -711,7 +720,7 @@ struct InstanceSet {
     bounds: Option<Bounds>,
     /// A copy of the instances for the light probes to trace rays against, on a device that
     /// traces them (`Features::EXPERIMENTAL_RAY_QUERY`); empty on others.
-    traced: Vec<MeshInstance>,
+    traced: Vec<DrawnInstance>,
 }
 
 /// What an instance set draws with.
@@ -747,10 +756,10 @@ impl Flat {
         &self.drawn[i].model
     }
 
-    fn push(&mut self, instance: &MeshInstance) {
-        self.drawn.push(instance.drawn());
+    fn push(&mut self, draw: &Draw, previous: &[Mat4]) {
+        self.drawn.push(draw.instance);
         if self.tracks_motion {
-            self.previous.push(instance.previous);
+            self.previous.push(draw.previous(previous));
         }
     }
 
@@ -763,12 +772,17 @@ impl Flat {
     }
 }
 
-/// Append the instances of `draws` to `flat`, and return the runs they form there.
-fn collect_runs<'a>(draws: impl Iterator<Item = &'a Draw>, flat: &mut Flat) -> Vec<Run> {
+/// Append the instances of `draws`, whose `previous` are in `previous`, to `flat`, and return
+/// the runs they form there.
+fn collect_runs<'a>(
+    draws: impl Iterator<Item = &'a Draw>,
+    previous: &[Mat4],
+    flat: &mut Flat,
+) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     for draw in draws {
         let at = flat.len() as u32;
-        flat.push(&draw.instance);
+        flat.push(draw, previous);
         match runs.last_mut() {
             Some(run) if run.key == draw.key() => run.instances.end = at + 1,
             _ => runs.push(Run {
@@ -895,6 +909,8 @@ pub(crate) struct MeshBatcher {
     solid: Vec<Draw>,
     /// Transparent instances; sorted back to front on upload. In `instance_vb` after `solid`.
     transparent: Vec<Draw>,
+    /// The `previous` of the queued instances that moved, which [`Draw::previous`] points into.
+    previous: Vec<Mat4>,
     /// Scratch for the flattened `solid` then `transparent` instances on upload, then those of
     /// each shadow area, kept to reuse its allocation across frames.
     flat: Flat,
@@ -934,6 +950,7 @@ impl MeshBatcher {
             tracks_motion: false,
             solid: Vec::new(),
             transparent: Vec::new(),
+            previous: Vec::new(),
             flat: Flat::default(),
             runs: Vec::new(),
             area_runs: Vec::new(),
@@ -992,10 +1009,30 @@ impl MeshBatcher {
         true
     }
 
-    pub fn push(&mut self, draw: Draw) {
-        let Some(m) = self.materials.get(draw.material.0 as usize) else {
-            log::warn!("unknown {:?}; mesh skipped", draw.material);
+    /// Queue `instance` of `mesh`, drawn with `material` sampling `texture`.
+    pub fn push(
+        &mut self,
+        material: MaterialId,
+        mesh: MeshId,
+        texture: Option<TextureId>,
+        instance: &MeshInstance,
+    ) {
+        let Some(m) = self.materials.get(material.0 as usize) else {
+            log::warn!("unknown {material:?}; mesh skipped");
             return;
+        };
+        let previous = if instance.previous == Mat4::default() {
+            u32::MAX
+        } else {
+            self.previous.push(instance.previous);
+            self.previous.len() as u32 - 1
+        };
+        let draw = Draw {
+            material,
+            mesh,
+            texture,
+            instance: instance.drawn(),
+            previous,
         };
         let queue = if m.blend == MaterialBlend::Transparent {
             &mut self.transparent
@@ -1070,7 +1107,7 @@ impl MeshBatcher {
             .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
         {
             set.traced.clear();
-            set.traced.extend_from_slice(instances);
+            set.traced.extend(instances.iter().map(MeshInstance::drawn));
         }
         let mesh = meshes.map.get(&set.mesh);
         if mesh.is_none() {
@@ -1188,7 +1225,7 @@ impl MeshBatcher {
         self.flat.clear(self.tracks_motion);
         let view = Frustum::new(view_proj);
         let flat = &mut self.flat;
-        let batched = collect_runs(self.solid.iter(), flat)
+        let batched = collect_runs(self.solid.iter(), &self.previous, flat)
             .into_iter()
             .map(|run| {
                 let near = nearness(run.key.2, flat.model(run.instances.start as usize));
@@ -1199,7 +1236,7 @@ impl MeshBatcher {
         solid.extend(self.set_runs(false, (eye, &view), (areas, &faces)));
         solid.sort_by_key(|(run, near)| (run.key.0, *near));
         self.runs = solid.into_iter().map(|(run, _)| run).collect();
-        let transparent = collect_runs(self.transparent.iter(), &mut self.flat);
+        let transparent = collect_runs(self.transparent.iter(), &self.previous, &mut self.flat);
         self.runs.extend(transparent);
         // Sets are not sorted with the instances behind them: they draw after those, in the
         // order they were queued.
@@ -1560,6 +1597,7 @@ impl MeshBatcher {
     pub fn clear(&mut self) {
         self.solid.clear();
         self.transparent.clear();
+        self.previous.clear();
         self.set_draws.clear();
         self.uploaded = false;
     }
@@ -1571,7 +1609,7 @@ impl MeshBatcher {
 
     /// The queued instances that are not transparent, with their meshes: what the light probes
     /// trace rays against. Those of instance sets are there on a device that traces them.
-    pub fn traced(&self) -> impl Iterator<Item = (MeshId, &MeshInstance)> {
+    pub fn traced(&self) -> impl Iterator<Item = (MeshId, &DrawnInstance)> {
         let solid = |set: &&InstanceSet| {
             let material = self.materials.get(set.material.0 as usize);
             material.is_some_and(|m| m.blend != MaterialBlend::Transparent)
@@ -1594,8 +1632,8 @@ mod tests {
             material: MaterialId(material),
             mesh: MeshId(mesh),
             texture: None,
-            instance: MeshInstance::new(model, [1.0; 4])
-                .with_previous(crate::transform::translation([0.0, 0.0, z + 1.0])),
+            instance: MeshInstance::new(model, [1.0; 4]).drawn(),
+            previous: u32::MAX,
         }
     }
 
@@ -1638,7 +1676,7 @@ mod tests {
             (material.0 < 2 && mesh.0 < 9).then_some((bounds, 0.0))
         };
         let (ahead, behind) = (-10.0, 10.0);
-        let draws = [
+        let mut draws = [
             draw(0, 7, ahead),
             draw(0, 7, ahead),
             draw(0, 8, behind),
@@ -1648,9 +1686,19 @@ mod tests {
             draw(2, 7, behind),
             draw(0, 9, behind),
         ];
+        // Each moved by one along z since the frame before.
+        let mut previous = Vec::new();
+        for (i, d) in draws.iter_mut().enumerate() {
+            d.previous = i as u32;
+            previous.push(crate::transform::translation([
+                0.0,
+                0.0,
+                d.instance.model[3][2] + 1.0,
+            ]));
+        }
         let mut flat = Flat::default();
         flat.clear(true);
-        let runs = collect_runs(draws.iter(), &mut flat);
+        let runs = collect_runs(draws.iter(), &previous, &mut flat);
         let seen = runs_in_view(&runs, reach, (&view, |_: &SetRun| true), &mut flat);
 
         let ranges: Vec<_> = seen

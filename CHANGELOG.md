@@ -13,6 +13,12 @@ All notable changes to this project are documented here. The format is based on
   while the compositor holds swapchain images, which on a hybrid (PRIME) laptop raised the frame
   rate of a heavy scene from 17 to 21 frames per second.
 
+### Changed
+
+- Queued meshes cost less CPU time: the queue keeps an instance's `previous` matrix out of the
+  entries it sorts, and only for instances that moved. The 3D benchmark scenes spend 6 to 16% less
+  CPU time a frame.
+
 ## [0.21.0] - 2026-12-21
 
 ### Added

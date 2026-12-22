@@ -14,7 +14,7 @@ use bytemuck::{Pod, Zeroable};
 
 use super::{LIGHT_ROWS, ProbeVolume, ROW};
 use crate::material::MeshBatcher;
-use crate::mesh::{MeshId, MeshInstance, MeshRegistry, MeshVertex};
+use crate::mesh::{DrawnInstance, MeshId, MeshRegistry, MeshVertex};
 
 /// Rays each probe traces into each of its six directions.
 const RAYS: u32 = 64;
@@ -171,7 +171,7 @@ fn affine(model: &crate::transform::Mat4) -> [f32; 12] {
 }
 
 /// The linear tint of `instance`, whose colour is sRGB.
-fn linear_tint(instance: &MeshInstance) -> [f32; 4] {
+fn linear_tint(instance: &DrawnInstance) -> [f32; 4] {
     let [r, g, b, a] = instance.color;
     let linear = |c: f32| crate::graphics::srgb_to_linear(c) as f32;
     [linear(r), linear(g), linear(b), a]
@@ -309,7 +309,7 @@ impl Tracer {
                 .get(id)
                 .is_some_and(|m| m.index_count >= 3 && m.vertex_count > 0)
         });
-        let instances: Vec<(MeshId, &MeshInstance)> = drawn.take(limit).collect();
+        let instances: Vec<(MeshId, &DrawnInstance)> = drawn.take(limit).collect();
         if instances.is_empty() {
             return false;
         }
