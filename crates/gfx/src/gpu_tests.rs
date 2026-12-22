@@ -862,7 +862,7 @@ fn draw_quads_and_cast(
     use crate::Camera as _;
     use crate::clusters::Clusters;
     use crate::lights::{SceneUniform, ShadowViews};
-    use crate::material::{Draw, MeshBatcher, MeshBinds, PipelineSetup, Registries, ShadowBinds};
+    use crate::material::{MeshBatcher, MeshBinds, PipelineSetup, Registries, ShadowBinds};
     use crate::mesh::{MeshInstance, MeshRegistry, MeshVertex};
     use crate::shadow::{ShadowMaps, ShadowState};
 
@@ -973,12 +973,12 @@ fn draw_quads_and_cast(
                 batcher.add_material(device, &setup, &desc)
             });
         let model = crate::transform::translation([0.0, 0.0, q.z]);
-        batcher.push(Draw {
+        batcher.push(
             material,
             mesh,
-            texture: Some(texture),
-            instance: MeshInstance::new(model, [1.0; 4]),
-        });
+            Some(texture),
+            &MeshInstance::new(model, [1.0; 4]),
+        );
     }
     let (tex, view) = target(device, size);
     let (_, depth_view) = crate::graphics::make_attachments(
