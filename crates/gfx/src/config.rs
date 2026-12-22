@@ -270,6 +270,7 @@ impl fmt::Debug for GraphicsConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GraphicsConfig")
             .field("vsync", &self.vsync)
+            .field("frame_latency", &self.frame_latency)
             .field("depth_format", &self.depth_format)
             .field("msaa_samples", &self.msaa_samples)
             .field("hdr", &self.hdr)
