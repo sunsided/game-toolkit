@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `AppConfig::frame_latency` and `GraphicsConfig::frame_latency` (`with_frame_latency`): how many
+  frames the CPU may queue ahead of the display. The default stays `2`; `3` keeps the GPU busy
+  while the compositor holds swapchain images, which on a hybrid (PRIME) laptop raised the frame
+  rate of a heavy scene from 17 to 21 frames per second.
+
 ## [0.21.0] - 2026-12-21
 
 ### Added

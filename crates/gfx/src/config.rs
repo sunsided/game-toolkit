@@ -58,6 +58,12 @@ pub type DeviceFactory = std::sync::Arc<
 #[non_exhaustive]
 pub struct GraphicsConfig {
     pub vsync: bool,
+    /// How many frames the CPU may queue ahead of the display: the surface's
+    /// `desired_maximum_frame_latency`. `2` (default) keeps input latency low; `3` lets the
+    /// GPU keep working while the compositor holds swapchain images, which helps on hybrid
+    /// laptops whose display GPU is not the one rendering (PRIME), at the cost of a frame
+    /// of latency. wgpu clamps it to what the surface supports.
+    pub frame_latency: u32,
     /// Depth attachment format, `None` for none. See `AppConfig::depth_format`.
     pub depth_format: Option<wgpu::TextureFormat>,
     /// MSAA sample count; `1` disables MSAA.
@@ -209,6 +215,7 @@ impl GraphicsConfig {
 
 crate::with_setters!(GraphicsConfig {
     with_vsync(vsync): bool,
+    with_frame_latency(frame_latency): u32,
     with_depth_format(depth_format): Some(wgpu::TextureFormat),
     with_msaa_samples(msaa_samples): u32,
     with_hdr(hdr): bool,
@@ -231,6 +238,7 @@ impl Default for GraphicsConfig {
     fn default() -> Self {
         Self {
             vsync: true,
+            frame_latency: 2,
             depth_format: None,
             msaa_samples: 1,
             hdr: false,
@@ -262,6 +270,7 @@ impl fmt::Debug for GraphicsConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GraphicsConfig")
             .field("vsync", &self.vsync)
+            .field("frame_latency", &self.frame_latency)
             .field("depth_format", &self.depth_format)
             .field("msaa_samples", &self.msaa_samples)
             .field("hdr", &self.hdr)

@@ -355,7 +355,7 @@ impl Graphics {
             width,
             height,
             present_mode,
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: config.frame_latency,
             alpha_mode: caps.alpha_modes[0],
             view_formats: surface_view_formats(
                 surface_format,
