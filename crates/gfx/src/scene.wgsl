@@ -62,6 +62,9 @@ struct Scene {
     occlusion_eye: vec4<f32>,
     // xyz: the camera's unit forward; w: 1 while the occlusion is in use, else 0.
     occlusion_forward: vec4<f32>,
+    // For each directional area, the share of its layer that its map takes, from the corner at
+    // uv 0 (`DirectionalShadow::resolution`).
+    dir_shadow_scales: vec4<f32>,
 };
 
 // Clusters across, up and into the picture.
@@ -140,6 +143,15 @@ fn scene_dir_shadow_offset(i: i32) -> f32 {
     return scene.outer_shadow_offsets[i - 1];
 }
 
+// Where the clip space position `p` of directional area `i` is in its layer: in the corner its
+// map takes, and far enough inside it that the taps around stay on the map.
+fn scene_dir_shadow_uv(i: i32, p: vec2<f32>) -> vec2<f32> {
+    let scale = scene.dir_shadow_scales[i];
+    let t = 1.5 / f32(textureDimensions(scene_dir_shadow).x);
+    let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5) * scale;
+    return clamp(uv, vec2<f32>(t), vec2<f32>(scale - t));
+}
+
 // The lit share of five filtered taps around `uv` in the map of area `i`.
 fn scene_dir_taps(i: i32, uv: vec2<f32>, depth: f32) -> f32 {
     let t = 1.0 / f32(textureDimensions(scene_dir_shadow).x);
@@ -168,7 +180,7 @@ fn scene_dir_lit(world: vec3<f32>, n: vec3<f32>) -> f32 {
         }
         let is_last = i + 1 == count;
         let share = open * select(min((1.0 - reach) / scene.dir_shadow_params.z, 1.0), 1.0, is_last);
-        lit += share * scene_dir_taps(i, vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5), p.z);
+        lit += share * scene_dir_taps(i, scene_dir_shadow_uv(i, p.xy), p.z);
         open -= share;
         if open <= 0.0 {
             break;

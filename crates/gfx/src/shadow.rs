@@ -21,14 +21,17 @@ pub(crate) struct ShadowPass {
     pub camera: wgpu::BindGroup,
     /// What `camera` holds this frame: world to the map's clip space.
     pub view_proj: Mat4,
+    /// Edge length of the map this frame, in texels: a corner of the view, or all of it.
+    pub texels: u32,
     /// A face of a cube kept from an earlier frame: nothing draws into it.
     pub kept: bool,
 }
 
 impl ShadowPass {
     /// Point the pass at `view_proj` this frame, or keep what it drew before.
-    fn aim(&mut self, queue: &wgpu::Queue, view_proj: Mat4, kept: bool) {
+    fn aim(&mut self, queue: &wgpu::Queue, (view_proj, texels): (Mat4, u32), kept: bool) {
         self.view_proj = view_proj;
+        self.texels = texels;
         self.kept = kept;
         let uniform = CameraUniform { view_proj };
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&uniform));
@@ -73,15 +76,17 @@ pub(crate) fn depth_stencil() -> wgpu::DepthStencilState {
     }
 }
 
-/// A render pass onto a shadow map.
+/// A render pass onto the shadow map of `pass`, drawing into its corner of the view. A clear
+/// clears all of the view.
 pub(crate) fn begin_pass<'a>(
     encoder: &'a mut wgpu::CommandEncoder,
     label: &str,
-    view: &wgpu::TextureView,
+    pass: &ShadowPass,
     load: wgpu::LoadOp<f32>,
     timer: &PassTimer,
 ) -> wgpu::RenderPass<'a> {
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+    let view = &pass.view;
+    let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -95,7 +100,10 @@ pub(crate) fn begin_pass<'a>(
         occlusion_query_set: None,
         timestamp_writes: timer.writes(label),
         multiview_mask: None,
-    })
+    });
+    let texels = pass.texels as f32;
+    render.set_viewport(0.0, 0.0, texels, texels, 0.0, 1.0);
+    render
 }
 
 /// What a [`Frame::cast_shadows`](crate::Frame::cast_shadows) closure gets, once per shadow map
@@ -114,8 +122,11 @@ pub struct ShadowCast<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
     pub encoder: &'a mut wgpu::CommandEncoder,
-    /// The depth view of the map.
+    /// The depth view of the map. Its map may take only a corner of it, which
+    /// [`Self::begin_render_pass`] sets as the viewport.
     pub view: &'a wgpu::TextureView,
+    /// The pass it belongs to.
+    pass: &'a ShadowPass,
     /// World to the map's clip space, e.g. to skip casters outside it.
     pub view_proj: Mat4,
     pub(crate) camera: &'a wgpu::BindGroup,
@@ -130,7 +141,7 @@ impl ShadowCast<'_> {
     /// light's view bound at group 0 and the scene uniform at group 1.
     pub fn begin_render_pass(&mut self, label: &str) -> wgpu::RenderPass<'_> {
         let load = std::mem::replace(&mut self.load, wgpu::LoadOp::Load);
-        let mut pass = begin_pass(self.encoder, label, self.view, load, self.timer);
+        let mut pass = begin_pass(self.encoder, label, self.pass, load, self.timer);
         pass.set_bind_group(0, self.camera, &[]);
         pass.set_bind_group(1, self.scene, &[]);
         pass
@@ -157,6 +168,7 @@ pub(crate) fn cast(
             queue,
             encoder: &mut *encoder,
             view: &pass.view,
+            pass,
             view_proj: pass.view_proj,
             camera: &pass.camera,
             scene,
@@ -165,7 +177,7 @@ pub(crate) fn cast(
         };
         f(&mut cast);
         if let load @ wgpu::LoadOp::Clear(_) = cast.load {
-            drop(begin_pass(encoder, "shadow.clear", &pass.view, load, timer));
+            drop(begin_pass(encoder, "shadow.clear", pass, load, timer));
         }
     }
     ShadowState::Cast
@@ -359,14 +371,14 @@ impl ShadowMaps {
         views.slots = self.assign(&views.keys);
         let (areas, faces) = self.passes.split_at_mut(shape.0);
         for (pass, area) in areas.iter_mut().zip(&views.directional) {
-            pass.aim(queue, area.view_proj, false);
+            pass.aim(queue, (area.view_proj, area.texels), false);
         }
         let cubes = views.cubes.iter().zip(&views.keys).zip(&views.slots);
         for ((matrices, key), &slot) in cubes {
             let kept = key.is_some() && self.held[slot] == *key;
             self.held[slot] = *key;
             for (pass, view_proj) in faces[slot * 6..][..6].iter_mut().zip(matrices) {
-                pass.aim(queue, *view_proj, kept);
+                pass.aim(queue, (*view_proj, CUBE_SHADOW_SIZE), kept);
             }
         }
         reallocated
@@ -441,6 +453,7 @@ impl ShadowMaps {
                 buffer,
                 camera,
                 view_proj: identity(),
+                texels: texture.width(),
                 kept: false,
             }
         };

@@ -1020,7 +1020,7 @@ fn draw_quads_and_cast(
                     drop(crate::shadow::begin_pass(
                         &mut encoder,
                         "old",
-                        &pass.view,
+                        pass,
                         all,
                         &PassTimer::default(),
                     ));
@@ -1591,10 +1591,7 @@ fn directional_light_casts_mesh_shadows() {
             material: None,
         },
     ];
-    let shadow = Some(DirectionalShadow {
-        center: [0.0, 0.0, 0.35],
-        radius: 2.0,
-    });
+    let shadow = Some(DirectionalShadow::new([0.0, 0.0, 0.35], 2.0));
     let shaded = draw_quads(&device, &queue, &sun(shadow), EYE, &quads);
     // Lit at 45 degrees: linear 0.71, sRGB about 218.
     assert!(
@@ -1675,10 +1672,7 @@ fn cast_shadows_joins_the_meshes() {
             direction: [-1.0, 0.0, -1.0],
             color: Color::WHITE,
             intensity: 1.0,
-            shadow: Some(DirectionalShadow {
-                center: [0.0, 0.0, 0.35],
-                radius: 2.0,
-            }),
+            shadow: Some(DirectionalShadow::new([0.0, 0.0, 0.35], 2.0)),
         }),
         ..Lights::default()
     };
@@ -1719,10 +1713,7 @@ fn cast_shadows_is_ignored_after_the_meshes() {
             direction: [0.0, 1.0, 0.0],
             color: Color::WHITE,
             intensity: 1.0,
-            shadow: Some(crate::DirectionalShadow {
-                center: [0.0; 3],
-                radius: 1.0,
-            }),
+            shadow: Some(crate::DirectionalShadow::new([0.0; 3], 1.0)),
         }),
         ..Default::default()
     };
@@ -1795,7 +1786,7 @@ fn several_shadow_areas_complete_each_other() {
         return;
     };
     let quads = strip_over_ground(None);
-    let area = |center, radius| crate::DirectionalShadow { center, radius };
+    let area = crate::DirectionalShadow::new;
     let ground = |areas: &[_]| shaded_ground(&device, &queue, areas, &quads);
 
     let elsewhere = area([0.8, 0.0, 0.5], 0.1);
@@ -1820,6 +1811,34 @@ fn several_shadow_areas_complete_each_other() {
     assert!(shaded < 20, "shaded through the small area: {shaded}");
 }
 
+/// An area of a lower resolution, drawn into a corner of its layer, casts its shadow where one
+/// at full resolution does, as the first area and as an outer one.
+#[test]
+fn coarse_shadow_areas_shade_where_fine_ones_do() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let quads = strip_over_ground(None);
+    let ground = |areas: &[_]| shaded_ground(&device, &queue, areas, &quads);
+    let elsewhere = crate::DirectionalShadow::new([0.8, 0.0, 0.5], 0.1);
+    let around = crate::DirectionalShadow::new([0.0, 0.0, 0.35], 2.0);
+    for resolution in [0.5, 0.25] {
+        let coarse = around.with_resolution(resolution);
+        let alone = ground(&[coarse]);
+        assert!(
+            alone < 20,
+            "shaded by a coarse area at {resolution}: {alone}"
+        );
+        let outer = ground(&[elsewhere.with_resolution(resolution), coarse]);
+        assert!(
+            outer < 20,
+            "shaded by a coarse outer area at {resolution}: {outer}"
+        );
+    }
+    let lit = ground(&[elsewhere.with_resolution(0.5)]);
+    assert!(lit > 200, "lit outside the only, coarse area: {lit}");
+}
+
 /// Each shadow area draws the casters it needs when the depth test lets the meshes draw in an
 /// order of their own, nearest first: the strip, queued last, still shades the ground, although
 /// the quad queued first, far away, is in no area.
@@ -1836,7 +1855,7 @@ fn shadow_areas_keep_their_casters_when_meshes_are_reordered() {
     };
     // Far behind the ground, where its shadow misses everything and no area holds it.
     let aside = Quad { z: -10.0, ..ground };
-    let area = |center, radius| crate::DirectionalShadow { center, radius };
+    let area = |center, radius| crate::DirectionalShadow::new(center, radius);
     let areas = [area([0.8, 0.0, 0.5], 0.1), area([0.0, 0.0, 0.35], 2.0)];
     let lights = crate::Lights {
         ambient_intensity: 0.0,
@@ -1867,10 +1886,7 @@ fn vertex_stages_know_shadow_areas() {
     let Some((device, queue)) = device() else {
         return;
     };
-    let area = |radius| crate::DirectionalShadow {
-        center: [0.0, 0.0, 0.35],
-        radius,
-    };
+    let area = |radius| crate::DirectionalShadow::new([0.0, 0.0, 0.35], radius);
     // Gone from the maps, and red in the picture.
     let shy = "@vertex fn vs_main(in: MeshVertexIn) -> VsOut {
         var out = mesh_vertex(in);
@@ -2016,10 +2032,7 @@ fn shiny_material_shows_the_highlight_of_an_unshadowed_light() {
     assert_eq!(column(&matt, 4), 0, "no highlight on a matt surface");
 
     // A strip between the light and the middle of the ground takes the highlight away.
-    let shadow = Some(DirectionalShadow {
-        center: [0.0; 3],
-        radius: 2.0,
-    });
+    let shadow = Some(DirectionalShadow::new([0.0; 3], 2.0));
     let cast = Some(Cast::Strip([-0.5, 0.5]));
     let lights = (&lights(shadow), &[][..]);
     let quads = [ground(SHINY)];
@@ -3673,10 +3686,7 @@ fn subsurface_scattering_lets_light_through_and_around_the_shadow_line() {
                 direction,
                 color: Color::WHITE,
                 intensity: 1.0,
-                shadow: shadowed.then_some(crate::DirectionalShadow {
-                    center: [0.0, 0.0, 0.0],
-                    radius: 4.0,
-                }),
+                shadow: shadowed.then_some(crate::DirectionalShadow::new([0.0, 0.0, 0.0], 4.0)),
             }),
             ..Default::default()
         };
@@ -4426,10 +4436,7 @@ fn instance_set_casts_shadows() {
             direction: [0.0, 0.0, 1.0],
             color: Color::WHITE,
             intensity: 1.0,
-            shadow: Some(crate::DirectionalShadow {
-                center: [0.0; 3],
-                radius: 6.0,
-            }),
+            shadow: Some(crate::DirectionalShadow::new([0.0; 3], 6.0)),
         }),
         ..Default::default()
     };
@@ -4504,10 +4511,7 @@ fn cut_out_material_casts_the_shadow_of_what_is_left() {
             direction: [0.0, 0.0, 1.0],
             color: Color::WHITE,
             intensity: 1.0,
-            shadow: Some(crate::DirectionalShadow {
-                center: [0.0; 3],
-                radius: 6.0,
-            }),
+            shadow: Some(crate::DirectionalShadow::new([0.0; 3], 6.0)),
         }),
         ..Default::default()
     };
