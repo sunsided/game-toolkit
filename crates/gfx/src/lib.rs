@@ -105,7 +105,7 @@ pub use probes::{MAX_PROBES, PROBE_TRACING, ProbeVolume};
 pub use scene_view::{ScenePainter, SceneView};
 pub use shadow::ShadowCast;
 pub use sprite::{BlendMode, SpriteInstance};
-pub use text::Align;
+pub use text::{Align, UiFont};
 pub use texture::{Texture, TextureArrayId, TextureFilter, TextureId, TextureWrap};
 pub use tilemap::Tilemap;
 pub use timing::PassTiming;

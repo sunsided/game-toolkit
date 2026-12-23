@@ -1,9 +1,34 @@
 use std::collections::HashMap;
 
 use glyphon::{
-    Attrs, Buffer, Cache, Color, ColorMode, FontSystem, Metrics, Resolution, Shaping, SwashCache,
-    TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
+    Attrs, Buffer, Cache, Color, ColorMode, Family, FontSystem, Metrics, Resolution, Shaping,
+    SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport,
 };
+
+/// Generic font family [`Painter::text`](crate::Painter::text) shapes with. Resolved by the
+/// platform's font system (fontconfig/CoreText/DirectWrite natively; the bundled DejaVu Sans on
+/// the web, where all three are the same face). Set it with
+/// [`Graphics::set_ui_font`](crate::Graphics::set_ui_font).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum UiFont {
+    /// Proportional sans-serif (the default).
+    #[default]
+    SansSerif,
+    /// Proportional serif.
+    Serif,
+    /// Fixed-width.
+    Monospace,
+}
+
+impl UiFont {
+    fn family(self) -> Family<'static> {
+        match self {
+            Self::SansSerif => Family::SansSerif,
+            Self::Serif => Family::Serif,
+            Self::Monospace => Family::Monospace,
+        }
+    }
+}
 
 #[derive(Clone)]
 struct Queued {
@@ -80,6 +105,8 @@ pub(crate) struct TextSystem {
     /// Shaped buffers cached across frames, keyed by quantized size then text so a cache hit
     /// needs no allocation. Nested maps let the inner lookup borrow `&str` directly.
     buffers: HashMap<u32, HashMap<String, CachedBuffer>>,
+    /// Generic family every string shapes with ([`Painter::text`](crate::Painter::text)).
+    ui_font: UiFont,
     frame: u64,
 }
 
@@ -151,7 +178,17 @@ impl TextSystem {
             queued: Vec::new(),
             spare_strings: Vec::new(),
             buffers: HashMap::new(),
+            ui_font: UiFont::default(),
             frame: 0,
+        }
+    }
+
+    /// Set the generic family [`Painter::text`](crate::Painter::text) shapes with. Clears the
+    /// shaped-buffer cache so already-drawn strings reshape with the new family.
+    pub fn set_ui_font(&mut self, font: UiFont) {
+        if self.ui_font != font {
+            self.ui_font = font;
+            self.buffers.clear();
         }
     }
 
@@ -210,11 +247,12 @@ impl TextSystem {
     /// The cached shaped buffer for `(text, size_px)`, shaping it on a miss.
     fn shaped(&mut self, text: &str, size_px: f32) -> &Buffer {
         let frame = self.frame;
+        let family = self.ui_font.family();
         let inner = self.buffers.entry(size_key(size_px)).or_default();
         if !inner.contains_key(text) {
             let metrics = Metrics::new(size_px, size_px * 1.2);
             let mut buffer = Buffer::new(&mut self.font_system, metrics);
-            buffer.set_text(text, &Attrs::new(), Shaping::Advanced, None);
+            buffer.set_text(text, &Attrs::new().family(family), Shaping::Advanced, None);
             buffer.shape_until_scroll(&mut self.font_system, false);
             inner.insert(
                 text.to_owned(),

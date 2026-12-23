@@ -29,7 +29,7 @@ use crate::shadow::{self, ShadowCast, ShadowMaps, ShadowState};
 use crate::shapes::ShapeBatcher;
 use crate::sprite::SpriteBatcher;
 use crate::target::Targets;
-use crate::text::TextSystem;
+use crate::text::{TextSystem, UiFont};
 use crate::texture::{TextureArrayId, TextureFilter, TextureId, TextureRegistry, TextureWrap};
 use crate::transform::Mat4;
 #[cfg(feature = "vector")]
@@ -1337,6 +1337,12 @@ impl Graphics {
     /// Register an extra font face (TTF/OTF bytes) as a glyph fallback for text rendering.
     pub fn load_font_bytes(&mut self, bytes: Vec<u8>) {
         self.text.load_font_bytes(bytes);
+    }
+
+    /// Set the generic font family [`Painter::text`](crate::Painter::text) shapes with (sans,
+    /// serif or monospace); resolved by the platform's font system.
+    pub fn set_ui_font(&mut self, font: UiFont) {
+        self.text.set_ui_font(font);
     }
 
     /// Decode a PNG held in memory and upload it. `label` names the texture in GPU debuggers
