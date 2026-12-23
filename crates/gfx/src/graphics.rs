@@ -529,19 +529,11 @@ impl Graphics {
                  virtual_resolution is ignored"
             );
         }
-        // pixel_scale follows the window (window / scale); a fixed virtual_resolution does not.
-        let canvas = if pixel_scale > 1 {
-            let size = [(width / pixel_scale).max(1), (height / pixel_scale).max(1)];
-            Some(Canvas {
-                tex: RenderTexture::new(&device, &blit, format, size, "canvas"),
-                follows_window: true,
-            })
-        } else {
-            virtual_resolution.map(|(w, h)| Canvas {
-                tex: RenderTexture::new(&device, &blit, format, [w, h], "canvas"),
-                follows_window: false,
-            })
-        };
+        let requested = canvas::requested_size([width, height], pixel_scale, virtual_resolution);
+        let canvas = requested.map(|size| Canvas {
+            tex: RenderTexture::new(&device, &blit, format, size, "canvas"),
+            follows_window: false,
+        });
         let [width, height] = canvas.as_ref().map_or([width, height], Canvas::size);
 
         let camera = Camera2D::new(width as f32, height as f32);
@@ -847,20 +839,21 @@ impl Graphics {
         self.sync_canvas();
     }
 
-    /// Make the offscreen canvas match the virtual resolution and post effects, and resize
+    /// The size of the canvas that the game asked for; see [`canvas::requested_size`].
+    fn requested_canvas(&self) -> Option<[u32; 2]> {
+        let (width, height) = self.window_size();
+        canvas::requested_size([width, height], self.pixel_scale, self.virtual_resolution)
+    }
+
+    /// Make the offscreen canvas match the requested size and post effects, and resize
     /// the render targets if the drawing size changed.
     fn sync_canvas(&mut self) {
         let before = self.canvas.as_ref().map(Canvas::size);
         let (w, h) = self.window_size();
-        let wanted = if self.pixel_scale > 1 {
-            // Follows the window: the canvas is window / scale, recomputed on every resize.
-            Some(([(w / self.pixel_scale).max(1), (h / self.pixel_scale).max(1)], true))
-        } else {
-            match self.virtual_resolution {
-                Some((cw, ch)) => Some(([cw.max(1), ch.max(1)], false)),
-                None if self.post.needs_canvas() || self.is_indexed() => Some(([w, h], true)),
-                None => None,
-            }
+        let wanted = match self.requested_canvas() {
+            Some(size) => Some((size, false)),
+            None if self.post.needs_canvas() || self.is_indexed() => Some(([w, h], true)),
+            None => None,
         };
         let current = self.canvas.as_ref().map(|c| (c.size(), c.follows_window));
         if current != wanted {
@@ -1111,13 +1104,13 @@ impl Graphics {
     }
 
     /// Where the canvas lands in the window, in physical pixels, or `None` without a virtual
-    /// resolution. Use [`CanvasRect::window_to_canvas`] to map window positions; the toolkit's
+    /// resolution or pixel scale. Use [`CanvasRect::window_to_canvas`] to map window positions; the toolkit's
     /// `Input` already reports the mouse and touches in canvas pixels.
     pub fn canvas_rect(&self) -> Option<CanvasRect> {
-        let (w, h) = self.virtual_resolution?;
+        let size = self.requested_canvas()?;
         Some(canvas::layout(
             [self.surface_config.width, self.surface_config.height],
-            [w, h],
+            size,
             self.scale_mode,
         ))
     }
@@ -2080,7 +2073,7 @@ impl Graphics {
             surface_texture,
             canvas: self.canvas.as_ref().map(|c| c.tex.view.clone()),
             canvas_size: self.canvas.as_ref().map_or([0, 0], Canvas::size),
-            canvas_virtual: self.virtual_resolution.is_some(),
+            canvas_virtual: self.requested_canvas().is_some(),
             clear_color: self.clear_color,
             flushed: false,
             resolve_deferred: false,
