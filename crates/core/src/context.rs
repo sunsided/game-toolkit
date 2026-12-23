@@ -36,6 +36,7 @@ impl Context {
         random_seed: u64,
         depth_format: Option<wgpu::TextureFormat>,
         msaa_samples: u32,
+        pixel_scale: u32,
     ) -> Result<Self> {
         let attrs = Window::default_attributes()
             .with_title(title)
@@ -46,6 +47,7 @@ impl Context {
             vsync,
             depth_format,
             msaa_samples,
+            pixel_scale,
         ))?;
         let audio = match game_toolkit_audio::Audio::new() {
             Ok(a) => Some(a),

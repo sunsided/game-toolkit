@@ -1,6 +1,7 @@
 use crate::frame::Frame;
 use crate::graphics::Graphics;
 use crate::mesh::{MeshId, MeshInstance};
+use crate::mesh_textured::{TexMeshId, TexMeshInstance};
 use crate::primitives::CircleInstance;
 use crate::sprite::{BlendMode, SpriteInstance};
 use crate::texture::TextureId;
@@ -137,6 +138,12 @@ impl<'a> Painter<'a> {
     /// all 2D content.
     pub fn mesh(&mut self, mesh: MeshId, model: Mat4, color: [f32; 4]) {
         self.gfx.draw_mesh(mesh, MeshInstance::new(model, color));
+    }
+
+    /// Draw an instance of a textured 3D `mesh` sampled from `tex`. Depth-tested against
+    /// [`crate::Graphics::camera3d`] and drawn under all 2D content, alongside [`Self::mesh`].
+    pub fn textured_mesh(&mut self, mesh: TexMeshId, tex: TextureId, instance: TexMeshInstance) {
+        self.gfx.draw_textured(mesh, tex, instance);
     }
 
     /// Draw vector graphics with vello (feature `vector`). The closure receives the frame's

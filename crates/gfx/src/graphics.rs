@@ -10,11 +10,13 @@ use crate::camera::{Camera2D, CameraUniform};
 use crate::camera3d::{Camera, Camera3D};
 use crate::frame::Frame;
 use crate::mesh::{MeshBatcher, MeshId, MeshInstance, MeshRegistry, MeshVertex};
+use crate::mesh_textured::{TexMeshBatcher, TexMeshId, TexMeshInstance, TexMeshRegistry, TexVertex};
 use crate::primitives::PrimitiveBatcher;
 use crate::sprite::SpriteBatcher;
 use crate::target::Targets;
 use crate::text::TextSystem;
 use crate::texture::{TextureId, TextureRegistry};
+use crate::upscale::LowResTarget;
 #[cfg(feature = "vector")]
 use crate::vector::VectorPass;
 
@@ -35,6 +37,14 @@ pub struct Graphics {
     texture_paths: HashMap<PathBuf, TextureId>,
     sample_count: u32,
     depth_format: Option<wgpu::TextureFormat>,
+    /// Virtual-resolution divisor. `1` renders at the native size; `>1` renders the frame into
+    /// a `size / pixel_scale` target and nearest-upscales it, for crisp retro pixels.
+    pixel_scale: u32,
+    /// Low-resolution render target + upscale blit, allocated only when `pixel_scale > 1`.
+    lowres: Option<LowResTarget>,
+    /// Sub-rectangle of the surface the 3D scene renders into, as fractions `[x, y, w, h]`.
+    /// `None` = fullscreen. Lets a HUD frame the world in a window (pixel-scale path only).
+    scene_viewport: Option<[f32; 4]>,
     /// Multisampled color target (resolved to the surface) when `sample_count > 1`.
     msaa_view: Option<wgpu::TextureView>,
     /// Depth attachment when `depth_format` is set. Recreated on resize.
@@ -45,6 +55,9 @@ pub struct Graphics {
     camera3d_bg: wgpu::BindGroup,
     meshes: MeshRegistry,
     mesh_batcher: MeshBatcher,
+    /// Textured depth-tested 3D pass (atlas-sampled quads/meshes), a sibling of `mesh_batcher`.
+    tex_meshes: TexMeshRegistry,
+    tex_mesh_batcher: TexMeshBatcher,
     /// Vello vector backend; composites over the 2D layers each frame.
     #[cfg(feature = "vector")]
     pub(crate) vector: VectorPass,
@@ -60,9 +73,16 @@ impl Graphics {
         vsync: bool,
         depth_format: Option<wgpu::TextureFormat>,
         msaa_samples: u32,
+        pixel_scale: u32,
     ) -> Result<Self> {
         let size = window.inner_size();
         let (width, height) = (size.width.max(1), size.height.max(1));
+        let pixel_scale = pixel_scale.max(1);
+        // At a virtual resolution the frame is drawn into a smaller target and point-upscaled,
+        // which already gives hard pixel edges; MSAA there would only blur them, so force it off.
+        let msaa_samples = if pixel_scale > 1 { 1 } else { msaa_samples };
+        // Logical size every renderer draws at: the virtual resolution when scaled, else native.
+        let (lw, lh) = logical_size(width, height, pixel_scale);
 
         let mut idesc = wgpu::InstanceDescriptor::new_without_display_handle();
         idesc.backends = wgpu::Backends::PRIMARY;
@@ -187,20 +207,26 @@ impl Graphics {
         );
         let primitives =
             PrimitiveBatcher::new(&device, format, &camera_bgl, sample_count, depth_format);
-        let text = TextSystem::new(
-            &device,
-            &queue,
-            format,
-            width,
-            height,
-            sample_count,
-            depth_format,
-        );
+        let text =
+            TextSystem::new(&device, &queue, format, width, height, sample_count, depth_format);
         let (msaa_view, depth_view) =
             make_attachments(&device, &surface_config, sample_count, depth_format);
+        // The 3D world renders into this low-res target and nearest-upscales to the surface; the
+        // 2D layers (sprites/text) then draw on top at native resolution, so the HUD stays crisp.
+        let lowres = (pixel_scale > 1)
+            .then(|| LowResTarget::new(&device, format, depth_format, lw, lh));
         let meshes = MeshRegistry::new();
         let mesh_batcher =
             MeshBatcher::new(&device, format, &camera_bgl, sample_count, depth_format);
+        let tex_meshes = TexMeshRegistry::new();
+        let tex_mesh_batcher = TexMeshBatcher::new(
+            &device,
+            format,
+            &camera_bgl,
+            &textures.layout,
+            sample_count,
+            depth_format,
+        );
         #[cfg(feature = "vector")]
         let vector = VectorPass::new(&device, format, width, height);
 
@@ -221,6 +247,9 @@ impl Graphics {
             texture_paths: HashMap::new(),
             sample_count,
             depth_format,
+            pixel_scale,
+            lowres,
+            scene_viewport: None,
             msaa_view,
             depth_view,
             camera3d,
@@ -228,6 +257,8 @@ impl Graphics {
             camera3d_bg,
             meshes,
             mesh_batcher,
+            tex_meshes,
+            tex_mesh_batcher,
             #[cfg(feature = "vector")]
             vector,
             capture_copy_src,
@@ -250,11 +281,32 @@ impl Graphics {
         );
         self.msaa_view = msaa_view;
         self.depth_view = depth_view;
+        let (_, _, vw, vh) = viewport_px(width, height, self.scene_viewport);
+        let (lw, lh) = logical_size(vw, vh, self.pixel_scale);
+        if let Some(lowres) = self.lowres.as_mut() {
+            lowres.resize(&self.device, self.surface_config.format, self.depth_format, lw, lh);
+        }
         self.camera.resize(width as f32, height as f32);
-        self.camera3d.resize(width as f32, height as f32);
+        self.camera3d.resize(vw as f32, vh as f32);
         self.text.resize(&self.queue, width, height);
         #[cfg(feature = "vector")]
         self.vector.resize(&self.device, width, height);
+    }
+
+    /// Render the 3D scene into a sub-rectangle of the surface, given as fractions `[x, y, w, h]`
+    /// (`None` = fullscreen). A HUD can then frame the world in a window and draw its chrome over
+    /// the rest of the surface. Rebuilds the low-res target to the viewport size and sets
+    /// `camera3d.aspect` to the viewport's aspect. Only affects the `pixel_scale` path; a later
+    /// stereo/multi-view setup would call this per eye around each draw.
+    pub fn set_scene_viewport(&mut self, viewport: Option<[f32; 4]>) {
+        self.scene_viewport = viewport;
+        let (_, _, vw, vh) =
+            viewport_px(self.surface_config.width, self.surface_config.height, viewport);
+        self.camera3d.resize(vw as f32, vh as f32);
+        if let Some(lowres) = self.lowres.as_mut() {
+            let (lw, lh) = logical_size(vw, vh, self.pixel_scale);
+            lowres.resize(&self.device, self.surface_config.format, self.depth_format, lw, lh);
+        }
     }
 
     pub fn window(&self) -> &Arc<Window> {
@@ -332,6 +384,31 @@ impl Graphics {
     /// 2D sprites, primitives and text draw on top of them.
     pub fn draw_mesh(&mut self, mesh: MeshId, instance: MeshInstance) {
         self.mesh_batcher.push(mesh, instance);
+    }
+
+    /// Upload a textured mesh (positions + UVs, indexed) for the depth-tested atlas pass, and
+    /// return its handle. Bake absolute atlas UVs into the vertices for static geometry, or use
+    /// a 0..1 unit quad plus a per-instance sub-rect (see [`TexMeshInstance::with_uv`]) for
+    /// billboards. Drawn via [`Graphics::draw_textured`] under the perspective [`Self::camera3d`].
+    pub fn create_textured_mesh(&mut self, vertices: &[TexVertex], indices: &[u16]) -> TexMeshId {
+        self.tex_meshes.create(&self.device, vertices, indices)
+    }
+
+    /// Replace a textured mesh's geometry in place (e.g. a grid room re-baked on transition).
+    pub fn update_textured_mesh(
+        &mut self,
+        mesh: TexMeshId,
+        vertices: &[TexVertex],
+        indices: &[u16],
+    ) {
+        self.tex_meshes
+            .update(&self.device, &self.queue, mesh, vertices, indices);
+    }
+
+    /// Queue one instance of a textured `mesh` sampled from `tex` for this frame. Draws with
+    /// the flat meshes, before the 2D layers.
+    pub fn draw_textured(&mut self, mesh: TexMeshId, tex: TextureId, instance: TexMeshInstance) {
+        self.tex_mesh_batcher.push(mesh, tex, instance);
     }
 
     /// Save a PNG of the next presented frame to `path`. The read-back stalls that frame, so
@@ -431,6 +508,7 @@ impl Graphics {
         let Some(encoder) = frame.encoder.as_mut() else {
             return;
         };
+
         // Interleave sprites and circles by layer so a circle on layer -1 draws under a
         // sprite on layer 0; within a layer, sprites draw under circles. Text renders once
         // on top (glyphon prepares a single vertex buffer per call, so it is not layered).
@@ -444,55 +522,113 @@ impl Graphics {
         self.sprites.upload(&self.device, &self.queue);
         self.primitives.upload(&self.device, &self.queue);
 
-        // When multisampling, draws target the MSAA texture and resolve to the surface;
-        // otherwise they target the surface directly.
-        let (color, resolve) = match self.msaa_view.as_ref() {
-            Some(msaa) => (msaa, Some(&frame.view)),
-            None => (&frame.view, None),
+        // The 2D layers (and, without a pixel scale, the 3D pass) draw to the surface: the MSAA
+        // texture resolving to it when multisampling, else the surface view directly.
+        let surface_targets = match self.msaa_view.as_ref() {
+            Some(msaa) => Targets {
+                color: msaa,
+                resolve: Some(&frame.view),
+                depth: self.depth_view.as_ref(),
+            },
+            None => Targets {
+                color: &frame.view,
+                resolve: None,
+                depth: self.depth_view.as_ref(),
+            },
         };
-        let targets = Targets {
-            color,
-            resolve,
-            depth: self.depth_view.as_ref(),
+        let clear_color = wgpu::Color {
+            r: frame.clear_color[0] as f64,
+            g: frame.clear_color[1] as f64,
+            b: frame.clear_color[2] as f64,
+            a: frame.clear_color[3] as f64,
         };
-
-        // Clear color (and depth) once up front; every layer pass then loads onto it.
-        let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("clear.pass"),
-            color_attachments: &[Some(targets.color_attachment(wgpu::LoadOp::Clear(
-                wgpu::Color {
-                    r: frame.clear_color[0] as f64,
-                    g: frame.clear_color[1] as f64,
-                    b: frame.clear_color[2] as f64,
-                    a: frame.clear_color[3] as f64,
-                },
-            )))],
-            depth_stencil_attachment: targets.depth_attachment(wgpu::LoadOp::Clear(1.0)),
-            occlusion_query_set: None,
-            timestamp_writes: None,
-            multiview_mask: None,
-        });
 
         // 3D meshes draw first, depth-tested, so the 2D layers (which do not write depth)
-        // composite on top of them.
-        self.mesh_batcher.draw(
-            &self.device,
-            &self.queue,
-            &self.meshes,
-            encoder,
-            &targets,
-            &self.camera3d_bg,
-        );
+        // composite on top of them. With a pixel scale the 3D world renders into a low-res target
+        // and is nearest-upscaled onto the surface; otherwise it draws straight to the surface.
+        // Either way the colour + depth are cleared once up front.
+        if let Some(lowres) = self.lowres.as_ref() {
+            let targets_3d = Targets {
+                color: &lowres.color,
+                resolve: None,
+                depth: lowres.depth.as_ref(),
+            };
+            let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("clear.lowres"),
+                color_attachments: &[Some(
+                    targets_3d.color_attachment(wgpu::LoadOp::Clear(clear_color)),
+                )],
+                depth_stencil_attachment: targets_3d.depth_attachment(wgpu::LoadOp::Clear(1.0)),
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            self.mesh_batcher.draw(
+                &self.device,
+                &self.queue,
+                &self.meshes,
+                encoder,
+                &targets_3d,
+                &self.camera3d_bg,
+            );
+            self.tex_mesh_batcher.draw(
+                &self.device,
+                &self.queue,
+                &self.tex_meshes,
+                &self.textures,
+                encoder,
+                &targets_3d,
+                &self.camera3d_bg,
+            );
+            // Nearest upscale onto the scene viewport; the 2D layers then composite on top at
+            // native res, and the HUD draws over the cleared margins.
+            let (vx, vy, vw, vh) =
+                viewport_px(self.surface_config.width, self.surface_config.height, self.scene_viewport);
+            lowres.blit(
+                encoder,
+                &frame.view,
+                [vx as f32, vy as f32, vw as f32, vh as f32],
+            );
+        } else {
+            let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("clear.pass"),
+                color_attachments: &[Some(
+                    surface_targets.color_attachment(wgpu::LoadOp::Clear(clear_color)),
+                )],
+                depth_stencil_attachment: surface_targets
+                    .depth_attachment(wgpu::LoadOp::Clear(1.0)),
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            self.mesh_batcher.draw(
+                &self.device,
+                &self.queue,
+                &self.meshes,
+                encoder,
+                &surface_targets,
+                &self.camera3d_bg,
+            );
+            self.tex_mesh_batcher.draw(
+                &self.device,
+                &self.queue,
+                &self.tex_meshes,
+                &self.textures,
+                encoder,
+                &surface_targets,
+                &self.camera3d_bg,
+            );
+        }
 
         for &layer in &layers {
             self.sprites
-                .draw_layer(layer, encoder, &targets, &self.camera_bg, &self.textures);
+                .draw_layer(layer, encoder, &surface_targets, &self.camera_bg, &self.textures);
             self.primitives
-                .draw_layer(layer, encoder, &targets, &self.camera_bg);
+                .draw_layer(layer, encoder, &surface_targets, &self.camera_bg);
         }
 
         self.text
-            .flush(&self.device, &self.queue, encoder, &targets);
+            .flush(&self.device, &self.queue, encoder, &surface_targets);
 
         // Vector content composites on top of the 2D layers, directly onto the surface.
         #[cfg(feature = "vector")]
@@ -502,7 +638,38 @@ impl Graphics {
         self.sprites.clear();
         self.primitives.clear();
         self.mesh_batcher.clear();
+        self.tex_mesh_batcher.clear();
         frame.flushed = true;
+    }
+}
+
+/// Pixel sub-rect `(x, y, w, h)` of a `width`x`height` surface for the fractional scene viewport
+/// `[x, y, w, h]`, or the full surface when `None`. Width and height are at least 1.
+fn viewport_px(width: u32, height: u32, vp: Option<[f32; 4]>) -> (u32, u32, u32, u32) {
+    match vp {
+        Some([x, y, w, h]) => {
+            let (fw, fh) = (width as f32, height as f32);
+            (
+                (x * fw) as u32,
+                (y * fh) as u32,
+                (w * fw).max(1.0) as u32,
+                (h * fh).max(1.0) as u32,
+            )
+        }
+        None => (0, 0, width.max(1), height.max(1)),
+    }
+}
+
+/// The size renderers draw at: the surface divided by `pixel_scale` (virtual resolution, each
+/// dimension at least 1), or the surface itself when `pixel_scale <= 1`.
+fn logical_size(width: u32, height: u32, pixel_scale: u32) -> (u32, u32) {
+    if pixel_scale <= 1 {
+        (width, height)
+    } else {
+        (
+            (width / pixel_scale).max(1),
+            (height / pixel_scale).max(1),
+        )
     }
 }
 

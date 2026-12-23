@@ -32,6 +32,10 @@ pub struct AppConfig {
     /// MSAA sample count for the surface. `1` (default) disables MSAA; `2`/`4`/`8` enable it
     /// (the value must be supported by the adapter for the surface format).
     pub msaa_samples: u32,
+    /// Virtual-resolution divisor. `1` (default) renders at the native window size; `>1` renders
+    /// the frame into a `size / pixel_scale` target and nearest-upscales it, for crisp retro
+    /// pixels. Forces MSAA off (the upscale already yields hard pixel edges).
+    pub pixel_scale: u32,
 }
 
 impl Default for AppConfig {
@@ -46,6 +50,7 @@ impl Default for AppConfig {
             random_seed: crate::Rng::DEFAULT_SEED,
             depth_format: None,
             msaa_samples: 1,
+            pixel_scale: 1,
         }
     }
 }
@@ -88,6 +93,7 @@ impl<G: Game> ApplicationHandler for AppRunner<G> {
             self.config.random_seed,
             self.config.depth_format,
             self.config.msaa_samples,
+            self.config.pixel_scale,
         ) {
             Ok(c) => c,
             Err(e) => {
