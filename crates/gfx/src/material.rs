@@ -209,6 +209,18 @@ impl<'a> MaterialDesc<'a> {
         Self::new("mesh.pbr", include_str!("mesh_pbr.wgsl")).with_surface_map()
     }
 
+    /// An unlit material for atlas billboards, sprites and impostors: the draw's texture over
+    /// the instance's atlas sub-rect ([`MeshInstance::with_uv_rect`](crate::MeshInstance::with_uv_rect))
+    /// times the tint, fogged, with cutout alpha (texels below half alpha are dropped). Smooth
+    /// edged with MSAA (alpha to coverage), hard cut without, and it casts its cutout
+    /// silhouette into the shadow maps rather than its whole card. Draw it with
+    /// [`Painter::mesh_textured`](crate::Painter::mesh_textured).
+    pub fn atlas() -> Self {
+        Self::new("mesh.atlas", include_str!("mesh_atlas.wgsl"))
+            .with_blend(MaterialBlend::AlphaToCoverage)
+            .with_texture()
+    }
+
     /// Bound how far the vertex stage moves a vertex; see [`Self::vertex_reach`].
     pub fn with_vertex_reach(mut self, reach: f32) -> Self {
         self.vertex_reach = Some(reach);
