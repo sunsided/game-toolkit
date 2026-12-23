@@ -1452,8 +1452,7 @@ impl MeshBatcher {
         self.upload(device, queue, (eye, &view_proj), meshes, (areas, &faces));
         for (i, target) in passes.iter().enumerate().filter(|(_, pass)| !pass.kept) {
             let load = state.load();
-            let mut pass =
-                crate::shadow::begin_pass(encoder, "shadow.pass", &target.view, load, timer);
+            let mut pass = crate::shadow::begin_pass(encoder, "shadow.pass", target, load, timer);
             pass.set_bind_group(0, &target.camera, &[]);
             pass.set_bind_group(1, scene, &[]);
             // All of them, should the instances have been sorted out for other maps.

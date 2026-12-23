@@ -74,18 +74,37 @@ pub struct DirectionalShadow {
     /// Radius of the shadowed region, in world units. Casters and receivers outside it get
     /// no shadow.
     pub radius: f32,
+    /// The share of the map's texels along each edge that the region gets, from 1/16 to 1: half
+    /// draws a quarter of the texels, with shadows half as sharp. Large outer areas need fewer,
+    /// and drawing their casters, often many and wide, takes less. 1 by default.
+    pub resolution: f32,
 }
 
 impl DirectionalShadow {
-    /// Shadows within `radius` of `center`; see the fields.
+    /// Shadows within `radius` of `center`, at full resolution; see the fields.
     pub fn new(center: [f32; 3], radius: f32) -> Self {
-        Self { center, radius }
+        Self {
+            center,
+            radius,
+            resolution: 1.0,
+        }
+    }
+
+    /// The edge length of its map in texels, of [`DIR_SHADOW_SIZE`].
+    pub(crate) fn texels(&self) -> u32 {
+        let share = if self.resolution.is_finite() {
+            self.resolution.clamp(1.0 / 16.0, 1.0)
+        } else {
+            1.0
+        };
+        ((DIR_SHADOW_SIZE as f32 * share).round() as u32).clamp(1, DIR_SHADOW_SIZE)
     }
 }
 
 crate::with_setters!(DirectionalShadow {
     with_center(center): [f32; 3],
     with_radius(radius): f32,
+    with_resolution(resolution): f32,
 });
 
 /// A light at a point, shining in all directions, e.g. a torch or a lamp.
@@ -460,6 +479,9 @@ pub(crate) struct SceneUniform {
     occlusion_eye: [f32; 4],
     /// xyz: the camera's unit forward; w: 1 while the occlusion is in use, else 0.
     occlusion_forward: [f32; 4],
+    /// For each directional area, the share of its layer that its map takes, from the corner at
+    /// the origin of the texture's coordinates (`DirectionalShadow::resolution`).
+    dir_shadow_scales: [f32; 4],
 }
 
 /// Edge length of each directional shadow map, in texels.
@@ -504,6 +526,7 @@ fn directional_view(
     shadow: DirectionalShadow,
     [toward, away]: [f32; 2],
 ) -> Mat4 {
+    let texels = shadow.texels();
     let [cx, cy, cz] = shadow.center;
     let [dx, dy, dz] = direction;
     // Any up vector that isn't parallel to the view.
@@ -523,7 +546,7 @@ fn directional_view(
     let mut view = camera.view_proj();
     // The world's origin falls onto the corner of a texel, and with it everything that stands
     // still keeps its place among the texels wherever the ball goes.
-    let texel = 2.0 / DIR_SHADOW_SIZE as f32;
+    let texel = 2.0 / texels as f32;
     for shift in &mut view[3][..2] {
         *shift = (*shift / texel).round() * texel;
     }
@@ -545,6 +568,7 @@ fn directional_areas(direction: [f32; 3], shadows: &[DirectionalShadow]) -> Vec<
         ShadowArea {
             view_proj: directional_view(direction, *shadow, range),
             radius: shadow.radius,
+            texels: shadow.texels(),
         }
     };
     shadows.iter().map(area).collect()
@@ -694,7 +718,12 @@ impl SceneUniform {
         let offset = |i: usize| {
             areas
                 .get(i)
-                .map_or(0.0, |area| 3.0 * area.radius / DIR_SHADOW_SIZE as f32)
+                .map_or(0.0, |area| 3.0 * area.radius / area.texels as f32)
+        };
+        let scale = |i: usize| {
+            areas
+                .get(i)
+                .map_or(1.0, |area| area.texels as f32 / DIR_SHADOW_SIZE as f32)
         };
         let sky = |color: Color, a: f32| {
             let [r, g, b, _] = linear(color, 1.0);
@@ -740,6 +769,7 @@ impl SceneUniform {
             occlusion_view: [[0.0; 4]; 4],
             occlusion_eye: [0.0; 4],
             occlusion_forward: [0.0; 4],
+            dir_shadow_scales: std::array::from_fn(scale),
         }
     }
 
@@ -827,12 +857,12 @@ mod tests {
     fn uniform_matches_the_wgsl_struct_size() {
         // 7 vec4s, a mat4, a vec4, 8 point lights of 4 vec4s, then a mat4 per outer area and a
         // vec4, the same for the clusters, a mat4 and 3 vec4s for the sky, and a vec4 for the
-        // environment, 3 for the probes, a mat4 and 2 vec4s for the occlusion:
-        // std140-compatible without padding.
+        // environment, 3 for the probes, a mat4 and 2 vec4s for the occlusion, and a vec4 for
+        // the scales of the directional areas: std140-compatible without padding.
         let outer = 4 * MAX_DIRECTIONAL_SHADOWS + 2;
         assert_eq!(
             size_of::<SceneUniform>(),
-            (12 + 4 * MAX_POINT_LIGHTS + outer + 17) * 16
+            (12 + 4 * MAX_POINT_LIGHTS + outer + 18) * 16
         );
     }
 
@@ -964,6 +994,37 @@ mod tests {
                 assert!((moved - moved.round()).abs() < 1e-2, "{moved} texels");
             }
         }
+    }
+
+    #[test]
+    fn coarser_areas_take_a_corner_and_snap_to_their_own_texels() {
+        let fine = DirectionalShadow::new([0.0; 3], 30.0);
+        let coarse = fine.with_resolution(0.5);
+        assert_eq!(fine.texels(), DIR_SHADOW_SIZE);
+        assert_eq!(coarse.texels(), DIR_SHADOW_SIZE / 2);
+        assert_eq!(fine.with_resolution(0.0).texels(), DIR_SHADOW_SIZE / 16);
+        assert_eq!(fine.with_resolution(f32::NAN).texels(), DIR_SHADOW_SIZE);
+        let texel = |center: [f32; 3]| {
+            let m = directional_areas(SUN, &[coarse.with_center(center)])[0].view_proj;
+            let [x, y, _] = project(&m, [3.0, 1.0, -2.0]);
+            [x, y].map(|c| (c + 1.0) * 0.5 * coarse.texels() as f32)
+        };
+        let before = texel([0.0; 3]);
+        let after = texel([0.37, 0.05, -0.21]);
+        for (a, b) in before.iter().zip(after) {
+            let moved = b - a;
+            assert!((moved - moved.round()).abs() < 1e-2, "{moved} texels");
+        }
+
+        let mut lights = Lights::default();
+        lights.directional.as_mut().unwrap().shadow = Some(fine);
+        let views = ShadowViews::new(&lights, &[coarse.with_radius(90.0)]);
+        let u =
+            SceneUniform::with_shadows(&lights, (&views, &ClusterView::default()), [0.0; 3], 0.0);
+        assert_eq!(u.dir_shadow_scales, [1.0, 0.5, 1.0, 1.0]);
+        // One and a half of its own texels off the surface.
+        let offset = 3.0 * 90.0 / (DIR_SHADOW_SIZE / 2) as f32;
+        assert!((u.outer_shadow_offsets[0] - offset).abs() < 1e-6);
     }
 
     #[test]

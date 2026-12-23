@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `DirectionalShadow::resolution` (`with_resolution`): the share of the shadow map's texels along
+  each edge that an area gets, from 1/16 to 1 (the default). A coarser area draws into a corner of
+  its layer, so wide outer areas cost less to fill: in a forest of cut-out leaves, two outer
+  areas at half resolution took the casters' shadow passes from 2.35 to 1.47 ms a frame.
+
 ## [0.21.1] - 2026-12-22
 
 ### Added

@@ -2,7 +2,7 @@
 //! depth range, so an instance covers the same patch of every map as its shadow does: it is
 //! drawn where it touches an area, unless a finer one shades all of that patch by itself.
 
-use crate::lights::{DIR_SHADOW_BLEND, DIR_SHADOW_SIZE};
+use crate::lights::DIR_SHADOW_BLEND;
 use crate::mesh::Bounds;
 use crate::transform::Mat4;
 
@@ -13,6 +13,8 @@ pub(crate) struct ShadowArea {
     pub view_proj: Mat4,
     /// Half the width of the map, in world units.
     pub radius: f32,
+    /// Edge length of the map, in texels: a corner of its layer, which has `DIR_SHADOW_SIZE`.
+    pub texels: u32,
 }
 
 /// Lowest and highest place across the light, along the x and y axes of the maps. In world
@@ -55,7 +57,8 @@ impl ShadowArea {
     fn shades_alone(&self, patch: &Patch, next: &Self) -> bool {
         // The receiver may be further out than where it is looked up here by its normal offset,
         // and by that and the filter there: 1.5 texels each, and 1.5 more for the taps.
-        let texels = (2.0 * self.radius + 4.0 * next.radius) * 2.0 / DIR_SHADOW_SIZE as f32;
+        let texel = |area: &Self| 2.0 * area.radius / area.texels as f32;
+        let texels = 2.0 * texel(self) + 4.0 * texel(next);
         let core = self.radius * (1.0 - DIR_SHADOW_BLEND) - texels;
         (0..2).all(|axis| {
             let [low, high] = patch[axis].map(|at| at - self.middle(axis));
@@ -94,10 +97,7 @@ mod tests {
 
     /// Areas of 10 and 100 units around the origin, under a light from straight above.
     fn areas() -> Vec<ShadowArea> {
-        let area = |radius| DirectionalShadow {
-            center: [0.0; 3],
-            radius,
-        };
+        let area = |radius| DirectionalShadow::new([0.0; 3], radius);
         let mut lights = Lights::default();
         lights.directional = lights.directional.map(|light| DirectionalLight {
             direction: [0.0, 1.0, 0.0],
