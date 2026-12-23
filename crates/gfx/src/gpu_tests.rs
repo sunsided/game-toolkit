@@ -3164,6 +3164,23 @@ fn headless_graphics_draws_frames_into_its_output_texture() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// `pixel_scale` draws into a canvas of `window / scale` that follows the window: after a
+/// resize `Graphics::size` (the drawing size) reports the new window divided by the scale,
+/// while `window_size` stays the full window.
+#[test]
+fn pixel_scale_canvas_follows_the_window() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig::default().with_pixel_scale(2);
+    let mut gfx = crate::Graphics::offscreen(gpu, [64, 40], &config);
+    assert_eq!(gfx.size(), (32, 20), "the canvas is window / scale");
+    assert_eq!(gfx.window_size(), (64, 40));
+    gfx.resize(80, 60);
+    assert_eq!(gfx.size(), (40, 30), "the canvas follows the window");
+    assert_eq!(gfx.window_size(), (80, 60));
+}
+
 /// A game that makes the instance and device itself (as DLSS must, with extra Vulkan
 /// extensions) gets them used: both factories run once, the device gets the toolkit's final
 /// descriptor, and a frame draws on it.

@@ -293,6 +293,9 @@ pub struct Graphics {
     /// window-sized one while post effects are registered. `None`: straight to the surface.
     canvas: Option<Canvas>,
     virtual_resolution: Option<(u32, u32)>,
+    /// Canvas scale that follows the window (`window / pixel_scale`); 1 is off. Takes
+    /// precedence over `virtual_resolution`.
+    pixel_scale: u32,
     blit: Blit,
     post: PostChain,
     /// Window-sized target the canvas is scaled into when window-stage effects run.
@@ -463,6 +466,7 @@ impl Graphics {
             hdr,
             reversed_z,
             virtual_resolution,
+            pixel_scale,
             scale_mode,
             scale_filter,
             border_color,
@@ -519,10 +523,25 @@ impl Graphics {
         // With a virtual resolution everything the painter draws goes into the canvas, so the
         // cameras, text, attachments and vector target are all sized to it.
         let blit = Blit::new(&device, format);
-        let canvas = virtual_resolution.map(|(w, h)| Canvas {
-            tex: RenderTexture::new(&device, &blit, format, [w, h], "canvas"),
-            follows_window: false,
-        });
+        if pixel_scale > 1 && virtual_resolution.is_some() {
+            log::warn!(
+                "both pixel_scale and virtual_resolution are set; pixel_scale wins, \
+                 virtual_resolution is ignored"
+            );
+        }
+        // pixel_scale follows the window (window / scale); a fixed virtual_resolution does not.
+        let canvas = if pixel_scale > 1 {
+            let size = [(width / pixel_scale).max(1), (height / pixel_scale).max(1)];
+            Some(Canvas {
+                tex: RenderTexture::new(&device, &blit, format, size, "canvas"),
+                follows_window: true,
+            })
+        } else {
+            virtual_resolution.map(|(w, h)| Canvas {
+                tex: RenderTexture::new(&device, &blit, format, [w, h], "canvas"),
+                follows_window: false,
+            })
+        };
         let [width, height] = canvas.as_ref().map_or([width, height], Canvas::size);
 
         let camera = Camera2D::new(width as f32, height as f32);
@@ -789,6 +808,7 @@ impl Graphics {
             device_lost,
             canvas,
             virtual_resolution,
+            pixel_scale,
             blit,
             post: PostChain::default(),
             window_scratch: None,
@@ -832,10 +852,15 @@ impl Graphics {
     fn sync_canvas(&mut self) {
         let before = self.canvas.as_ref().map(Canvas::size);
         let (w, h) = self.window_size();
-        let wanted = match self.virtual_resolution {
-            Some((cw, ch)) => Some(([cw.max(1), ch.max(1)], false)),
-            None if self.post.needs_canvas() || self.is_indexed() => Some(([w, h], true)),
-            None => None,
+        let wanted = if self.pixel_scale > 1 {
+            // Follows the window: the canvas is window / scale, recomputed on every resize.
+            Some(([(w / self.pixel_scale).max(1), (h / self.pixel_scale).max(1)], true))
+        } else {
+            match self.virtual_resolution {
+                Some((cw, ch)) => Some(([cw.max(1), ch.max(1)], false)),
+                None if self.post.needs_canvas() || self.is_indexed() => Some(([w, h], true)),
+                None => None,
+            }
         };
         let current = self.canvas.as_ref().map(|c| (c.size(), c.follows_window));
         if current != wanted {
