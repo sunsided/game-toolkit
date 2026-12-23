@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.21.2] - 2026-12-23
+
 ### Added
 
 - `DirectionalShadow::resolution` (`with_resolution`): the share of the shadow map's texels along
@@ -1269,7 +1271,8 @@ the `game-toolkit` umbrella; add one dependency and `use game_toolkit::prelude::
 - Top-level and per-crate `README.md`s, crates.io metadata, and `#![forbid(unsafe_code)]`
   across every crate.
 
-[Unreleased]: https://github.com/sunsided/game-toolkit/compare/v0.21.1...HEAD
+[Unreleased]: https://github.com/sunsided/game-toolkit/compare/v0.21.2...HEAD
+[0.21.2]: https://github.com/sunsided/game-toolkit/compare/v0.21.1...v0.21.2
 [0.21.1]: https://github.com/sunsided/game-toolkit/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/sunsided/game-toolkit/compare/v0.20.1...v0.21.0
 [0.20.1]: https://github.com/sunsided/game-toolkit/compare/v0.20.0...v0.20.1
