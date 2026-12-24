@@ -791,6 +791,7 @@ fn draw_mesh_quad(
     tint: [f32; 4],
 ) -> [u8; 4] {
     let quad = Quad {
+        params: [0.0; 4],
         x: [-1.0, 1.0],
         z: 0.5,
         normal,
@@ -811,6 +812,8 @@ struct Quad {
     normal: [f32; 3],
     tint: [f32; 4],
     material: Option<(&'static str, crate::MaterialBlend)>,
+    /// The instance's free params, e.g. an atlas sub-rect for `MaterialDesc::atlas`.
+    params: [f32; 4],
 }
 
 /// Draw `quads` (each its own mesh, indexed past `u16::MAX`, in order and without a depth
@@ -977,7 +980,7 @@ fn draw_quads_and_cast(
             material,
             mesh,
             Some(texture),
-            &MeshInstance::new(model, [1.0; 4]),
+            &MeshInstance::new(model, [1.0; 4]).with_params(q.params),
         );
     }
     let (tex, view) = target(device, size);
@@ -1105,6 +1108,92 @@ fn u32_indexed_mesh_draws_with_its_vertex_tint() {
         [1.0; 4],
     );
     assert_pixel(unlit, [137, 137, 137, 255]);
+}
+
+/// `MaterialDesc::atlas` samples the instance's atlas sub-rect: a quad whose `with_uv_rect`
+/// covers the right half of the blue|green texture reads green, so the per-instance UV remap
+/// (and the material's WGSL, shadow stage and pipeline) hold.
+#[test]
+fn atlas_material_samples_the_instance_uv_rect() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let quad = Quad {
+        x: [-1.0, 1.0],
+        z: 0.5,
+        normal: [0.0, 0.0, 1.0],
+        tint: [1.0; 4],
+        material: Some((
+            include_str!("mesh_atlas.wgsl"),
+            crate::MaterialBlend::AlphaToCoverage,
+        )),
+        // The right half of the 2 x 1 blue|green texture `draw_quads_and_cast` binds.
+        params: [0.5, 0.0, 1.0, 1.0],
+    };
+    let pixels = draw_quads(&device, &queue, &crate::Lights::default(), EYE, &[quad]);
+    let i = (4 * 8 + 4) * 4;
+    assert_pixel(
+        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]],
+        [0, 255, 0, 255],
+    );
+}
+
+/// `MaterialDesc::atlas` without a sub-rect draws the whole texture, and cuts it at half alpha:
+/// hard without MSAA, with partly covered pixels along the edge with it.
+#[test]
+fn atlas_material_draws_the_whole_texture_and_smooths_its_edge() {
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    let vertices = corners.map(|[x, y]| {
+        crate::MeshVertex::new([x, y, 0.0], [0.0, 0.0, 1.0]).with_uv([x * 0.5 + 0.5, 0.5])
+    });
+    for msaa_samples in [1, 4] {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let config = crate::GraphicsConfig {
+            msaa_samples,
+            depth_format: Some(wgpu::TextureFormat::Depth32Float),
+            ..Default::default()
+        };
+        let mut gfx = crate::Graphics::offscreen(gpu, [64, 64], &config);
+        gfx.clear_color = [0.0, 0.0, 0.0, 1.0];
+        let quad = gfx.create_mesh(&vertices, &[0_u16, 1, 2, 0, 2, 3]);
+        let material = gfx.create_material(&crate::MaterialDesc::atlas());
+        // White, solid on the left and clear on the right, with a ramp in between.
+        let half = [255, 255, 255, 255, 255, 255, 255, 0];
+        let half = gfx.create_texture_rgba(2, 1, &half, None);
+        gfx.set_texture_filter(half, crate::TextureFilter::Linear);
+
+        // Turned a little, so that the edge crosses pixels at all offsets.
+        let (sin, cos) = 0.1_f32.sin_cos();
+        let mut model = crate::transform::scale([1.5, 1.5, 1.0]);
+        model[0] = [1.5 * cos, 1.5 * sin, 0.0, 0.0];
+        model[1] = [-1.5 * sin, 1.5 * cos, 0.0, 0.0];
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        frame.painter(&mut gfx).mesh_textured(
+            quad,
+            crate::MeshInstance::new(model, [1.0; 4]),
+            material,
+            half,
+        );
+        gfx.present(frame);
+
+        let row = 32;
+        let left = (0..32).any(|x| presented(&gfx, [x, row])[0] > 250);
+        let right = (36..64).all(|x| presented(&gfx, [x, row])[0] < 5);
+        assert!(
+            left && right,
+            "{msaa_samples} samples: solid left, clear right"
+        );
+        let pixels = gfx.read_output().expect("a headless Graphics");
+        let (pixels, _) = pixels.as_chunks::<4>();
+        let partial = pixels.iter().filter(|p| (30..225).contains(&p[0])).count();
+        assert_eq!(
+            partial > 0,
+            msaa_samples > 1,
+            "{partial} partly covered pixels"
+        );
+    }
 }
 
 /// Dense fog turns the surface into the fog colour; a point light in front lights it.
@@ -1577,6 +1666,7 @@ fn directional_light_casts_mesh_shadows() {
     let n = [0.0, 0.0, -1.0];
     let quads = [
         Quad {
+            params: [0.0; 4],
             x: [-1.0, 1.0],
             z: 0.5,
             normal: n,
@@ -1584,6 +1674,7 @@ fn directional_light_casts_mesh_shadows() {
             material: None,
         },
         Quad {
+            params: [0.0; 4],
             x: [-0.5, -0.1],
             z: 0.2,
             normal: n,
@@ -1745,6 +1836,7 @@ fn cast_shadows_is_ignored_after_the_meshes() {
 /// [`directional_light_casts_mesh_shadows`] are.
 fn strip_over_ground(material: Option<(&'static str, crate::MaterialBlend)>) -> [Quad; 2] {
     let quad = |x, z, material| Quad {
+        params: [0.0; 4],
         x,
         z,
         normal: [0.0, 0.0, -1.0],
@@ -1850,6 +1942,7 @@ fn shadow_areas_keep_their_casters_when_meshes_are_reordered() {
     let [ground, strip] = strip_over_ground(None);
     // Wider than a pixel of the perspective view.
     let strip = Quad {
+        params: [0.0; 4],
         x: [-0.3, 0.5],
         ..strip
     };
@@ -1933,6 +2026,7 @@ fn lights_in_clusters_shine_like_the_first_ones() {
         ..lamps[0]
     };
     let wall = [Quad {
+        params: [0.0; 4],
         x: [-3.0, 3.0],
         z: 0.0,
         normal: [0.0, 0.0, 1.0],
@@ -2015,6 +2109,7 @@ fn shiny_material_shows_the_highlight_of_an_unshadowed_light() {
         ..Lights::default()
     };
     let ground = |material| Quad {
+        params: [0.0; 4],
         x: [-1.0, 1.0],
         z: 0.5,
         normal: [0.0, 0.0, -1.0],
@@ -2082,6 +2177,7 @@ fn point_light_casts_mesh_shadows() {
     // 3 (x -0.125), beside the strip. Column 7 (x 0.875) is in the open.
     let quads = [
         Quad {
+            params: [0.0; 4],
             x: [-1.0, 1.0],
             z: 0.5,
             normal: n,
@@ -2089,6 +2185,7 @@ fn point_light_casts_mesh_shadows() {
             material: None,
         },
         Quad {
+            params: [0.0; 4],
             x: [-0.8, -0.5],
             z: 0.1,
             normal: n,
@@ -2293,6 +2390,7 @@ fn custom_materials_shade_and_move_meshes() {
     };
     let n = [0.0, 0.0, -1.0];
     let quad = |material| Quad {
+        params: [0.0; 4],
         x: [-1.0, 0.0],
         z: 0.5,
         normal: n,
@@ -2349,6 +2447,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return;
     };
     let quad = |x, tint, wgsl| Quad {
+        params: [0.0; 4],
         x,
         z: 0.5,
         normal: [0.0, 0.0, -1.0],
@@ -2375,6 +2474,7 @@ fn transparent_meshes_blend_back_to_front() {
     };
     let blend = Some((UNLIT, crate::MaterialBlend::Transparent));
     let layer = |z, tint| Quad {
+        params: [0.0; 4],
         x: [-1.0, 1.0],
         z,
         normal: [0.0, 0.0, -1.0],
@@ -2457,6 +2557,7 @@ fn nearer_opaque_mesh_is_drawn_first() {
         ..crate::Lights::default()
     };
     let quad = |z, tint| Quad {
+        params: [0.0; 4],
         x: [-1.0, 1.0],
         z,
         normal: [0.0, 0.0, 1.0],
@@ -2483,6 +2584,7 @@ fn material_cull_mode_skips_one_side() {
     };
     let draw = |wgsl: &'static str| {
         let quad = Quad {
+            params: [0.0; 4],
             x: [-1.0, 1.0],
             z: 0.5,
             normal: [0.0, 0.0, 1.0],
@@ -2518,6 +2620,7 @@ fn nearer_mesh_wins_with_standard_and_reversed_z() {
         return;
     };
     let quad = |z, tint| Quad {
+        params: [0.0; 4],
         x: [-1.0, 1.0],
         z,
         normal: [0.0, 0.0, 1.0],

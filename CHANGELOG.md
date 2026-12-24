@@ -11,6 +11,9 @@ All notable changes to this project are documented here. The format is based on
 - `AppConfig::pixel_scale` and `GraphicsConfig::pixel_scale` (`with_pixel_scale`): draw into a
   canvas of `window / pixel_scale` pixels that follows the window as it resizes, so pixels keep
   their size on screen. The default stays `1` (off); it wins over `virtual_resolution`.
+- `MaterialDesc::atlas`: an unlit material for atlas billboards, sprites and impostors, with
+  smooth cut-out edges under MSAA and cut-out shadows. `MeshInstance::with_uv_rect` sets the part
+  of the texture that an instance shows; by default it shows all of it.
 
 ## [0.21.2] - 2026-12-23
 
