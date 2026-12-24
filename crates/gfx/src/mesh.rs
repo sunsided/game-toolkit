@@ -188,8 +188,8 @@ impl MeshInstance {
 
     /// The atlas sub-rect an [`MaterialDesc::atlas`](crate::MaterialDesc::atlas) material
     /// samples this instance over, as its [`Self::params`]: `min` and `max` are UV corners,
-    /// 0 to 1. The whole texture is `([0.0, 0.0], [1.0, 1.0])`; the default (params left unset)
-    /// is the degenerate rect at the texture's origin.
+    /// 0 to 1. The default (params left at zero) is the whole texture,
+    /// `([0.0, 0.0], [1.0, 1.0])`.
     pub fn with_uv_rect(self, min: [f32; 2], max: [f32; 2]) -> Self {
         self.with_params([min[0], min[1], max[0], max[1]])
     }

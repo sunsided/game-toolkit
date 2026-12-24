@@ -1138,6 +1138,64 @@ fn atlas_material_samples_the_instance_uv_rect() {
     );
 }
 
+/// `MaterialDesc::atlas` without a sub-rect draws the whole texture, and cuts it at half alpha:
+/// hard without MSAA, with partly covered pixels along the edge with it.
+#[test]
+fn atlas_material_draws_the_whole_texture_and_smooths_its_edge() {
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    let vertices = corners.map(|[x, y]| {
+        crate::MeshVertex::new([x, y, 0.0], [0.0, 0.0, 1.0]).with_uv([x * 0.5 + 0.5, 0.5])
+    });
+    for msaa_samples in [1, 4] {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let config = crate::GraphicsConfig {
+            msaa_samples,
+            depth_format: Some(wgpu::TextureFormat::Depth32Float),
+            ..Default::default()
+        };
+        let mut gfx = crate::Graphics::offscreen(gpu, [64, 64], &config);
+        gfx.clear_color = [0.0, 0.0, 0.0, 1.0];
+        let quad = gfx.create_mesh(&vertices, &[0_u16, 1, 2, 0, 2, 3]);
+        let material = gfx.create_material(&crate::MaterialDesc::atlas());
+        // White, solid on the left and clear on the right, with a ramp in between.
+        let half = [255, 255, 255, 255, 255, 255, 255, 0];
+        let half = gfx.create_texture_rgba(2, 1, &half, None);
+        gfx.set_texture_filter(half, crate::TextureFilter::Linear);
+
+        // Turned a little, so that the edge crosses pixels at all offsets.
+        let (sin, cos) = 0.1_f32.sin_cos();
+        let mut model = crate::transform::scale([1.5, 1.5, 1.0]);
+        model[0] = [1.5 * cos, 1.5 * sin, 0.0, 0.0];
+        model[1] = [-1.5 * sin, 1.5 * cos, 0.0, 0.0];
+        let mut frame = gfx.begin_frame().expect("a headless frame");
+        frame.painter(&mut gfx).mesh_textured(
+            quad,
+            crate::MeshInstance::new(model, [1.0; 4]),
+            material,
+            half,
+        );
+        gfx.present(frame);
+
+        let row = 32;
+        let left = (0..32).any(|x| presented(&gfx, [x, row])[0] > 250);
+        let right = (36..64).all(|x| presented(&gfx, [x, row])[0] < 5);
+        assert!(
+            left && right,
+            "{msaa_samples} samples: solid left, clear right"
+        );
+        let pixels = gfx.read_output().expect("a headless Graphics");
+        let (pixels, _) = pixels.as_chunks::<4>();
+        let partial = pixels.iter().filter(|p| (30..225).contains(&p[0])).count();
+        assert_eq!(
+            partial > 0,
+            msaa_samples > 1,
+            "{partial} partly covered pixels"
+        );
+    }
+}
+
 /// Dense fog turns the surface into the fog colour; a point light in front lights it.
 #[test]
 fn fog_and_point_lights_reach_the_mesh() {
