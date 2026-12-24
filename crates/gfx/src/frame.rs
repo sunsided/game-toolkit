@@ -8,9 +8,9 @@ pub struct Frame {
     /// The window's view in [`Graphics::overlay_format`].
     pub(crate) overlay_view: wgpu::TextureView,
     pub(crate) surface_texture: Option<wgpu::SurfaceTexture>,
-    /// The virtual-resolution canvas the painter draws into, if any.
+    /// The canvas the painter draws into, if any.
     pub(crate) canvas: Option<wgpu::TextureView>,
-    /// Size of `canvas`, and whether it is a virtual-resolution canvas (else window-sized).
+    /// Size of `canvas`, and whether the game asked for that size (else window-sized).
     pub(crate) canvas_size: [u32; 2],
     pub(crate) canvas_virtual: bool,
     pub clear_color: [f32; 4],

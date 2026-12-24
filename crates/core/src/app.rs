@@ -157,6 +157,13 @@ pub struct AppConfig {
     /// use canvas pixels, and so do `Input::mouse_pos` and touch positions; see
     /// [`GraphicsConfig::virtual_resolution`](game_toolkit_gfx::GraphicsConfig::virtual_resolution).
     pub virtual_resolution: Option<(u32, u32)>,
+    /// Render into a canvas of `window / pixel_scale` pixels that tracks the window as it
+    /// resizes, for crisp pixels that keep the same size on screen while the view grows and
+    /// shrinks with the window. `1` (default) draws straight into the window. Unlike a fixed
+    /// [`Self::virtual_resolution`] the canvas follows the window; if both are set,
+    /// `pixel_scale` wins. See
+    /// [`GraphicsConfig::pixel_scale`](game_toolkit_gfx::GraphicsConfig::pixel_scale).
+    pub pixel_scale: u32,
     /// How the canvas is scaled onto the window: [`ScaleMode::Integer`] (default; whole
     /// multiples, the rest is border), `Fit` (fractional) or `Stretch`.
     ///
@@ -268,6 +275,7 @@ game_toolkit_gfx::with_setters!(AppConfig {
     with_continue_without_requirements(continue_without_requirements): bool,
     with_experimental_features(experimental_features): wgpu::ExperimentalFeatures,
     with_virtual_resolution(virtual_resolution): Some((u32, u32)),
+    with_pixel_scale(pixel_scale): u32,
     with_scale_mode(scale_mode): game_toolkit_gfx::ScaleMode,
     with_scale_filter(scale_filter): game_toolkit_gfx::ScaleFilter,
     with_border_color(border_color): game_toolkit_gfx::Color,
@@ -296,6 +304,7 @@ impl AppConfig {
         config.instance_factory = self.instance_factory.clone();
         config.device_factory = self.device_factory.clone();
         config.virtual_resolution = self.virtual_resolution;
+        config.pixel_scale = self.pixel_scale;
         config.scale_mode = self.scale_mode;
         config.scale_filter = self.scale_filter;
         config.border_color = self.border_color;
@@ -335,6 +344,7 @@ impl Default for AppConfig {
             instance_factory: None,
             device_factory: None,
             virtual_resolution: None,
+            pixel_scale: 1,
             scale_mode: game_toolkit_gfx::ScaleMode::Integer,
             scale_filter: game_toolkit_gfx::ScaleFilter::Nearest,
             border_color: game_toolkit_gfx::Color::BLACK,

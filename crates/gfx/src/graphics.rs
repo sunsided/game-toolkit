@@ -293,6 +293,9 @@ pub struct Graphics {
     /// window-sized one while post effects are registered. `None`: straight to the surface.
     canvas: Option<Canvas>,
     virtual_resolution: Option<(u32, u32)>,
+    /// Canvas scale that follows the window (`window / pixel_scale`); 1 is off. Takes
+    /// precedence over `virtual_resolution`.
+    pixel_scale: u32,
     blit: Blit,
     post: PostChain,
     /// Window-sized target the canvas is scaled into when window-stage effects run.
@@ -463,6 +466,7 @@ impl Graphics {
             hdr,
             reversed_z,
             virtual_resolution,
+            pixel_scale,
             scale_mode,
             scale_filter,
             border_color,
@@ -519,8 +523,15 @@ impl Graphics {
         // With a virtual resolution everything the painter draws goes into the canvas, so the
         // cameras, text, attachments and vector target are all sized to it.
         let blit = Blit::new(&device, format);
-        let canvas = virtual_resolution.map(|(w, h)| Canvas {
-            tex: RenderTexture::new(&device, &blit, format, [w, h], "canvas"),
+        if pixel_scale > 1 && virtual_resolution.is_some() {
+            log::warn!(
+                "both pixel_scale and virtual_resolution are set; pixel_scale wins, \
+                 virtual_resolution is ignored"
+            );
+        }
+        let requested = canvas::requested_size([width, height], pixel_scale, virtual_resolution);
+        let canvas = requested.map(|size| Canvas {
+            tex: RenderTexture::new(&device, &blit, format, size, "canvas"),
             follows_window: false,
         });
         let [width, height] = canvas.as_ref().map_or([width, height], Canvas::size);
@@ -789,6 +800,7 @@ impl Graphics {
             device_lost,
             canvas,
             virtual_resolution,
+            pixel_scale,
             blit,
             post: PostChain::default(),
             window_scratch: None,
@@ -827,13 +839,19 @@ impl Graphics {
         self.sync_canvas();
     }
 
-    /// Make the offscreen canvas match the virtual resolution and post effects, and resize
+    /// The size of the canvas that the game asked for; see [`canvas::requested_size`].
+    fn requested_canvas(&self) -> Option<[u32; 2]> {
+        let (width, height) = self.window_size();
+        canvas::requested_size([width, height], self.pixel_scale, self.virtual_resolution)
+    }
+
+    /// Make the offscreen canvas match the requested size and post effects, and resize
     /// the render targets if the drawing size changed.
     fn sync_canvas(&mut self) {
         let before = self.canvas.as_ref().map(Canvas::size);
         let (w, h) = self.window_size();
-        let wanted = match self.virtual_resolution {
-            Some((cw, ch)) => Some(([cw.max(1), ch.max(1)], false)),
+        let wanted = match self.requested_canvas() {
+            Some(size) => Some((size, false)),
             None if self.post.needs_canvas() || self.is_indexed() => Some(([w, h], true)),
             None => None,
         };
@@ -1086,13 +1104,13 @@ impl Graphics {
     }
 
     /// Where the canvas lands in the window, in physical pixels, or `None` without a virtual
-    /// resolution. Use [`CanvasRect::window_to_canvas`] to map window positions; the toolkit's
+    /// resolution or pixel scale. Use [`CanvasRect::window_to_canvas`] to map window positions; the toolkit's
     /// `Input` already reports the mouse and touches in canvas pixels.
     pub fn canvas_rect(&self) -> Option<CanvasRect> {
-        let (w, h) = self.virtual_resolution?;
+        let size = self.requested_canvas()?;
         Some(canvas::layout(
             [self.surface_config.width, self.surface_config.height],
-            [w, h],
+            size,
             self.scale_mode,
         ))
     }
@@ -2055,7 +2073,7 @@ impl Graphics {
             surface_texture,
             canvas: self.canvas.as_ref().map(|c| c.tex.view.clone()),
             canvas_size: self.canvas.as_ref().map_or([0, 0], Canvas::size),
-            canvas_virtual: self.virtual_resolution.is_some(),
+            canvas_virtual: self.requested_canvas().is_some(),
             clear_color: self.clear_color,
             flushed: false,
             resolve_deferred: false,

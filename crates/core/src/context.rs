@@ -398,7 +398,7 @@ impl Context {
 }
 
 /// The input mapping from window to canvas pixels for a canvas of `size` placed at `rect`
-/// (`None`: no virtual resolution, positions stay in window pixels).
+/// (`None`: no virtual resolution or pixel scale, positions stay in window pixels).
 fn pointer_mapping(
     rect: Option<game_toolkit_gfx::CanvasRect>,
     size: (u32, u32),

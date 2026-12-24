@@ -166,6 +166,12 @@ pub struct GraphicsConfig {
     /// in canvas pixels. [`Graphics::window_size`](crate::Graphics::window_size) and
     /// `Frame::view` still give the window.
     pub virtual_resolution: Option<(u32, u32)>,
+    /// Render into a canvas of `window / pixel_scale` pixels that tracks the window as it
+    /// resizes, scaled back up with [`Self::scale_mode`]: crisp pixels that keep the same size
+    /// on screen while the view grows and shrinks with the window. `1` (default) draws straight
+    /// into the window. Unlike a fixed [`Self::virtual_resolution`], the canvas follows the
+    /// window; if both are set, `pixel_scale` wins and `virtual_resolution` is ignored.
+    pub pixel_scale: u32,
     /// How the canvas is scaled onto the window; default [`ScaleMode::Integer`].
     pub scale_mode: ScaleMode,
     /// Filter for scaling the canvas; default [`ScaleFilter::Nearest`].
@@ -229,6 +235,7 @@ crate::with_setters!(GraphicsConfig {
     with_continue_without_requirements(continue_without_requirements): bool,
     with_experimental_features(experimental_features): wgpu::ExperimentalFeatures,
     with_virtual_resolution(virtual_resolution): Some((u32, u32)),
+    with_pixel_scale(pixel_scale): u32,
     with_scale_mode(scale_mode): ScaleMode,
     with_scale_filter(scale_filter): ScaleFilter,
     with_border_color(border_color): Color,
@@ -259,6 +266,7 @@ impl Default for GraphicsConfig {
             instance_factory: None,
             device_factory: None,
             virtual_resolution: None,
+            pixel_scale: 1,
             scale_mode: ScaleMode::Integer,
             scale_filter: ScaleFilter::Nearest,
             border_color: Color::BLACK,
@@ -290,6 +298,7 @@ impl fmt::Debug for GraphicsConfig {
             .field("instance_factory", &self.instance_factory.is_some())
             .field("device_factory", &self.device_factory.is_some())
             .field("virtual_resolution", &self.virtual_resolution)
+            .field("pixel_scale", &self.pixel_scale)
             .field("scale_mode", &self.scale_mode)
             .field("scale_filter", &self.scale_filter)
             .field("border_color", &self.border_color)
