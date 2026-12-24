@@ -1,5 +1,7 @@
 //! A model built in memory, read back and drawn.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use game_toolkit_gfx::{
     Color, DirectionalLight, Graphics, GraphicsConfig, Lights, TextureWrap, wgpu,
 };
@@ -189,12 +191,19 @@ fn linear_factors_become_srgb_tints() {
     assert_eq!(((r * 255.0).round(), a), (188.0, 0.25));
 }
 
+/// Held by the test whose device exists. Lavapipe crashed in CI when test threads made devices
+/// in parallel (#149).
+static DEVICE: Mutex<()> = Mutex::new(());
+
 /// A headless `Graphics`, or `None` on a machine without a GPU, unless the tests are told
-/// to need one (`GPU_TESTS_REQUIRED`, as in CI).
-fn graphics() -> Option<Graphics> {
+/// to need one (`GPU_TESTS_REQUIRED`, as in CI). Keep the guard until the `Graphics` is
+/// dropped: bind it first.
+fn graphics() -> Option<(MutexGuard<'static, ()>, Graphics)> {
+    // A test that failed leaves nothing behind that the next one could trip over.
+    let guard = DEVICE.lock().unwrap_or_else(PoisonError::into_inner);
     let config = GraphicsConfig::default().with_depth_format(wgpu::TextureFormat::Depth32Float);
     match pollster::block_on(Graphics::headless(32, 32, &config)) {
-        Ok(gfx) => Some(gfx),
+        Ok(gfx) => Some((guard, gfx)),
         Err(e) if std::env::var_os("GPU_TESTS_REQUIRED").is_some() => panic!("no GPU: {e:#}"),
         Err(_) => None,
     }
@@ -204,7 +213,7 @@ fn graphics() -> Option<Graphics> {
 /// see-through; and a second model shares its material.
 #[test]
 fn uploaded_model_draws_its_parts() {
-    let Some(mut gfx) = graphics() else {
+    let Some((_guard, mut gfx)) = graphics() else {
         return;
     };
     let data = ModelData::from_slice(&quad(r#""material": 0,"#)).expect("a valid glTF");
@@ -418,7 +427,7 @@ fn channels_give_their_value_at_a_time() {
 /// An animated joint takes the skinned quad along; the model reports where its nodes are.
 #[test]
 fn animated_model_moves_its_skinned_mesh() {
-    let Some(mut gfx) = graphics() else {
+    let Some((_guard, mut gfx)) = graphics() else {
         return;
     };
     let data = ModelData::from_slice(&rigged()).expect("a valid glTF");
@@ -471,7 +480,7 @@ fn animated_model_moves_its_skinned_mesh() {
 /// the file's inverse bind matrix takes a vertex to the bone before the bone moves it.
 #[test]
 fn skinned_mesh_turns_about_its_bone() {
-    let Some(mut gfx) = graphics() else {
+    let Some((_guard, mut gfx)) = graphics() else {
         return;
     };
     let data = ModelData::from_slice(&rigged_at(Some([0.0, 1.0, 0.0]))).expect("a valid glTF");

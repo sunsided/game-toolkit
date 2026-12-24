@@ -2,19 +2,32 @@
 //! (run with `--no-default-features` to check that too). Skips when there is no GPU adapter,
 //! unless `GPU_TESTS_REQUIRED` is set (any value), as in CI; see `game-toolkit-gfx`'s GPU tests.
 
+use std::sync::OnceLock;
+
 use game_toolkit_compute::wgpu;
 use game_toolkit_compute::{Binding, ComputeSubmitter, Kernel, PingPong, ReadbackRing};
 
 /// Set (to any value) to turn a missing adapter or device into a test failure.
 const REQUIRED_ENV: &str = "GPU_TESTS_REQUIRED";
 
-/// A headless device and queue, or `None` (test skips) when there is no usable adapter. The
-/// instance honours `WGPU_BACKEND`.
+/// The device and queue that all tests here share, or `None` (test skips) when there is no
+/// usable adapter. Lavapipe crashed in CI when test threads made devices in parallel (#149).
+///
+/// # Panics
+///
+/// As [`create_device`].
+fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    static SHARED: OnceLock<Option<(wgpu::Device, wgpu::Queue)>> = OnceLock::new();
+    SHARED.get_or_init(create_device).clone()
+}
+
+/// A headless device and queue, or `None` when there is no usable adapter. The instance
+/// honours `WGPU_BACKEND`.
 ///
 /// # Panics
 ///
 /// When no adapter or device is available and [`REQUIRED_ENV`] is set.
-fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+fn create_device() -> Option<(wgpu::Device, wgpu::Queue)> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {

@@ -5,14 +5,22 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(unsafe_code)]
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use game_toolkit_gfx::{
     Color, DirectionalLight, Graphics, GraphicsConfig, Lights, MeshId, MeshVertex, PROBE_TRACING,
     ProbeVolume, transform,
 };
 
+/// Held by the test whose device exists. Lavapipe crashed in CI when test threads made devices
+/// in parallel (#149).
+static DEVICE: Mutex<()> = Mutex::new(());
+
 /// A headless `Graphics` of 32 by 32 pixels whose device traces probes, or `None` (with a note)
-/// when the adapter cannot.
-fn tracing_graphics() -> Option<Graphics> {
+/// when the adapter cannot. Keep the guard until the `Graphics` is dropped: bind it first.
+fn tracing_graphics() -> Option<(MutexGuard<'static, ()>, Graphics)> {
+    // A test that failed leaves nothing behind that the next one could trip over.
+    let guard = DEVICE.lock().unwrap_or_else(PoisonError::into_inner);
     let config = GraphicsConfig::default()
         .with_backends(wgpu::Backends::from_env().unwrap_or(wgpu::Backends::all()))
         .with_depth_format(wgpu::TextureFormat::Depth32Float)
@@ -37,7 +45,7 @@ fn tracing_graphics() -> Option<Graphics> {
     match pollster::block_on(Graphics::headless(32, 32, &config)) {
         Ok(gfx) => {
             assert!(gfx.traces_probes(), "the device has PROBE_TRACING");
-            Some(gfx)
+            Some((guard, gfx))
         }
         Err(e) => {
             eprintln!("skipped: {e:#}");
@@ -101,7 +109,7 @@ fn draw(gfx: &mut Graphics, meshes: &[(MeshId, [f32; 4])]) {
 /// in the sun.
 #[test]
 fn traced_probes_catch_light_bouncing_off_a_lit_floor() {
-    let Some(mut gfx) = tracing_graphics() else {
+    let Some((_guard, mut gfx)) = tracing_graphics() else {
         return;
     };
     let floor = quad(
@@ -146,7 +154,7 @@ fn traced_probes_catch_light_bouncing_off_a_lit_floor() {
 /// stays dark although a probe outside is as near as one inside.
 #[test]
 fn traced_probes_keep_light_out_of_a_closed_room() {
-    let Some(mut gfx) = tracing_graphics() else {
+    let Some((_guard, mut gfx)) = tracing_graphics() else {
         return;
     };
     let ground = quad(
