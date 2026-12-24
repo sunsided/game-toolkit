@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `AppConfig::pixel_scale` and `GraphicsConfig::pixel_scale` (`with_pixel_scale`): draw into a
+  canvas of `window / pixel_scale` pixels that follows the window as it resizes, so pixels keep
+  their size on screen. The default stays `1` (off); it wins over `virtual_resolution`.
+
 ## [0.21.2] - 2026-12-23
 
 ### Added

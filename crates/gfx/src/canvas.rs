@@ -96,6 +96,23 @@ pub(crate) fn layout(window: [u32; 2], canvas: [u32; 2], mode: ScaleMode) -> Can
     }
 }
 
+/// The size of the canvas that the game asked for: `window / pixel_scale` if the scale is more
+/// than 1, else the fixed `virtual_resolution`. `None` if the game draws at the window's size.
+/// Each edge is at least one pixel.
+pub(crate) fn requested_size(
+    window: [u32; 2],
+    pixel_scale: u32,
+    virtual_resolution: Option<(u32, u32)>,
+) -> Option<[u32; 2]> {
+    let size = if pixel_scale > 1 {
+        Some(window.map(|edge| edge / pixel_scale))
+    } else {
+        virtual_resolution.map(|(width, height)| [width, height])
+    };
+
+    size.map(|size| size.map(|edge| edge.max(1)))
+}
+
 /// An offscreen colour texture the toolkit renders into and samples from, with blit bind
 /// groups for both filters.
 pub(crate) struct RenderTexture {
@@ -143,12 +160,12 @@ impl RenderTexture {
     }
 }
 
-/// The offscreen scene the painter draws into: the virtual-resolution canvas, or a
+/// The offscreen scene the painter draws into: the canvas of [`requested_size`], or a
 /// window-sized stand-in while post effects need the scene as a texture.
 pub(crate) struct Canvas {
     pub tex: RenderTexture,
-    /// `true` for the window-sized stand-in (no virtual resolution): it is resized with the
-    /// window and placed 1:1.
+    /// `true` for the window-sized stand-in (no virtual resolution or pixel scale): it is
+    /// resized with the window and placed 1:1.
     pub follows_window: bool,
 }
 

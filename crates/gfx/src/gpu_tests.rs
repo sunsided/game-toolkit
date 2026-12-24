@@ -3164,6 +3164,76 @@ fn headless_graphics_draws_frames_into_its_output_texture() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// `pixel_scale` draws into a canvas of `window / scale` that follows the window: after a
+/// resize `Graphics::size` (the drawing size) reports the new window divided by the scale,
+/// while `window_size` stays the full window.
+#[test]
+fn pixel_scale_canvas_follows_the_window() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig::default().with_pixel_scale(2);
+    let mut gfx = crate::Graphics::offscreen(gpu, [64, 40], &config);
+    assert_eq!(gfx.size(), (32, 20), "the canvas is window / scale");
+    assert_eq!(gfx.window_size(), (64, 40));
+    gfx.resize(80, 60);
+    assert_eq!(gfx.size(), (40, 30), "the canvas follows the window");
+    assert_eq!(gfx.window_size(), (80, 60));
+}
+
+/// In a window that `pixel_scale` does not divide, each canvas pixel still covers the same
+/// number of window pixels, and the remainder is border. Window positions map to the canvas
+/// pixel that is drawn there. A fixed virtual resolution has no effect.
+#[test]
+fn pixel_scale_keeps_pixels_even_and_maps_window_positions() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig::default()
+        .with_pixel_scale(2)
+        .with_virtual_resolution((8, 8))
+        .with_border_color(Color::BLUE);
+    let mut gfx = crate::Graphics::offscreen(gpu, [65, 41], &config);
+    let rect = gfx.canvas_rect().expect("the scaled canvas has a place");
+    assert_eq!((rect.origin, rect.size), ([0.0, 0.0], [64.0, 40.0]));
+    assert_eq!(rect.window_to_canvas([32, 20], [40.0, 10.0]), [20.0, 5.0]);
+
+    let mut frame = gfx.begin_frame().expect("a headless frame");
+    frame
+        .painter(&mut gfx)
+        .rect([20.0, 5.0], [1.0, 1.0], [1.0, 0.0, 0.0, 1.0]);
+    gfx.present(frame);
+
+    for at in [[40, 10], [41, 11]] {
+        assert_pixel(presented(&gfx, at), [255, 0, 0, 255]);
+    }
+    for at in [[39, 10], [42, 10], [40, 9], [40, 12]] {
+        assert_pixel(presented(&gfx, at), [0, 0, 0, 255]);
+    }
+    assert_pixel(presented(&gfx, [64, 40]), [0, 0, 255, 255]);
+}
+
+/// Window-stage effects read the canvas after it is scaled to the window, also with
+/// `pixel_scale`: their input has the size of the window.
+#[test]
+fn pixel_scale_gives_window_effects_a_window_sized_input() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let config = crate::GraphicsConfig::default().with_pixel_scale(2);
+    let mut gfx = crate::Graphics::offscreen(gpu, [64, 40], &config);
+    let wgsl = "@fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+        let same = all(textureDimensions(input_tex) == vec2<u32>(64u, 40u));
+        return select(vec4<f32>(1.0, 0.0, 0.0, 1.0), vec4<f32>(0.0, 1.0, 0.0, 1.0), same);
+    }";
+    let effect = crate::ShaderEffect::new(&gfx, "input size", wgsl);
+    gfx.add_post_effect(crate::PostStage::Window, effect);
+
+    let frame = gfx.begin_frame().expect("a headless frame");
+    gfx.present(frame);
+    assert_pixel(presented(&gfx, [32, 20]), [0, 255, 0, 255]);
+}
+
 /// A game that makes the instance and device itself (as DLSS must, with extra Vulkan
 /// extensions) gets them used: both factories run once, the device gets the toolkit's final
 /// descriptor, and a frame draws on it.
