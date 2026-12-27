@@ -813,8 +813,10 @@ impl<G: Game> AppRunner<G> {
                 #[cfg(not(target_arch = "wasm32"))]
                 if self.offscreen {
                     let gfx = &state.ctx.gfx;
+                    // wgpu 31 returns the index as an Option (None on WebGPU, which this
+                    // offscreen path never runs on); store it and wait on the previous frame.
                     let this_frame = gfx.queue().submit([]);
-                    if let Some(before) = self.in_flight.replace(this_frame) {
+                    if let Some(before) = std::mem::replace(&mut self.in_flight, this_frame) {
                         let wait = wgpu::PollType::Wait {
                             submission_index: Some(before),
                             timeout: None,

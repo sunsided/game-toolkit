@@ -250,6 +250,7 @@ impl Motion {
                 format: wgpu::TextureFormat::R32Float,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
         let far = crate::target::depth_clear(reversed_z);
@@ -379,6 +380,7 @@ impl Motion {
                             | wgpu::TextureUsages::TEXTURE_BINDING
                             | wgpu::TextureUsages::COPY_SRC,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     })
                     .create_view(&Default::default())
             };

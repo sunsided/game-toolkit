@@ -267,6 +267,7 @@ impl Tracer {
                 format: crate::hdr::HDR_FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         Self {
@@ -384,7 +385,14 @@ impl Tracer {
         };
         for (i, (id, instance)) in instances.iter().enumerate() {
             let at = affine(&instance.model);
-            tlas[i] = Some(wgpu::TlasInstance::new(&blas[id].0, at, i as u32, 0xff));
+            tlas[i] = Some(wgpu::TlasInstance::new(
+                &blas[id].0,
+                at,
+                i as u32,
+                0xff,
+                0,
+                wgpu::AccelerationStructureInstanceFlags::empty(),
+            ));
         }
         for i in count..self.used {
             tlas[i] = None;

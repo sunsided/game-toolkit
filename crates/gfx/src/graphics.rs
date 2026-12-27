@@ -165,6 +165,7 @@ fn output_texture(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) ->
         format: config.format,
         usage: config.usage,
         view_formats: &config.view_formats,
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -338,7 +339,7 @@ impl Graphics {
             .formats
             .iter()
             .copied()
-            .find(wgpu::TextureFormat::is_srgb)
+            .find(wgpu::TextureFormat::has_srgb_suffix)
             .unwrap_or(caps.formats[0]);
         let present_mode = if config.vsync {
             wgpu::PresentMode::AutoVsync
@@ -2489,6 +2490,7 @@ impl Graphics {
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let targets = ViewTargets {
             size,
@@ -3191,6 +3193,7 @@ fn make_depth(
             format,
             usage: depth_usage(sample_count, msaa_bindable),
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&wgpu::TextureViewDescriptor::default())
 }

@@ -1452,6 +1452,7 @@ fn hdr_descriptor(size: [u32; 2]) -> wgpu::TextureDescriptor<'static> {
         format: crate::HDR_FORMAT,
         usage: wgpu::TextureUsages::empty(),
         view_formats: &[],
+        texture_binding_view_dimension: None,
     }
 }
 
