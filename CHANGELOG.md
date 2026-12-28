@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format is based on
 - Mesh arenas: `Graphics::create_mesh_arena` makes a mesh with room for many, so one indirect draw
   can pick any of them; `add_to_mesh_arena` returns a `MeshSlice` and `remove_from_mesh_arena`
   frees it. Example `26_indirect`: 10 000 meshes culled by a compute shader.
+- `UiFont` and `Graphics::set_ui_font`: draw `Painter::text` in the system's sans-serif (the
+  default), serif or monospace font.
 
 ## [0.21.3] - 2026-12-24
 
