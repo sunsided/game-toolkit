@@ -92,7 +92,7 @@ pub use material::{
     InstanceSetId, MATERIAL_NORMAL_MAP_WGSL, MATERIAL_SURFACE_MAP_WGSL, MATERIAL_TEXTURE_WGSL,
     MATERIAL_WGSL, MaterialBlend, MaterialDesc, MaterialId,
 };
-pub use mesh::{MESH_WGSL, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshVertex};
+pub use mesh::{MESH_WGSL, MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshSlice, MeshVertex};
 pub use motion::{MOTION_WGSL, MotionPass};
 pub use occlusion::Occlusion;
 pub use painter::Painter;

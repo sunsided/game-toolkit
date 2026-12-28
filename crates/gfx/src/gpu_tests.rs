@@ -88,8 +88,9 @@ fn create_device() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
 
     let device = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("test.device"),
-        // For the pass timer's test, where the adapter has it.
-        required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+        // For the tests of the pass timer and of indirect draws, where the adapter has them.
+        required_features: adapter.features()
+            & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::INDIRECT_FIRST_INSTANCE),
         required_limits: test_limits().using_resolution(adapter.limits()),
         ..Default::default()
     }));
@@ -4547,6 +4548,149 @@ fn instance_set_draws_its_instances_until_it_is_removed() {
     assert!(!lit(left) && !lit(right), "{left:?} {right:?}");
     assert_pixel(middle, [0, 255, 0, 255]);
     assert!(lit(top));
+}
+
+/// Records a compute shader wrote pick the meshes of an arena and the instances of a set to
+/// draw, with and without the depth prepass of the ambient occlusion.
+#[test]
+fn indirect_draws_show_what_a_compute_shader_picks() {
+    /// Lets through all records but the third.
+    const CULL: &str = "@group(0) @binding(0) var<storage, read_write> records: array<u32>;
+        @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+            records[id.x * 5u + 1u] = select(1u, 0u, id.x == 2u);
+        }";
+    for occlusion in [false, true] {
+        let Some(gpu) = gpu() else {
+            return;
+        };
+        let device = gpu.device.clone();
+        if !device
+            .features()
+            .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
+        {
+            eprintln!("no INDIRECT_FIRST_INSTANCE; skipping");
+            return;
+        }
+        let config = crate::GraphicsConfig {
+            depth_format: Some(wgpu::TextureFormat::Depth32Float),
+            hdr: occlusion,
+            ..Default::default()
+        };
+        let mut gfx = crate::Graphics::offscreen(gpu, [64, 64], &config);
+        gfx.lights.occlusion = occlusion.then(|| crate::Occlusion::new(0.5));
+        let unlit = gfx.create_material(&crate::MaterialDesc::new(
+            "unlit",
+            "@fragment fn fs_main(in: VsOut) -> @location(0) vec4<f32> { return in.color; }",
+        ));
+        // Quads around the origin, and above it. There is room for two.
+        let quad = |low: f32, high: f32| {
+            let corners = [[-1.0, low], [1.0, low], [1.0, high], [-1.0, high]];
+            corners.map(|[x, y]| crate::MeshVertex::new([x, y, 0.0], [0.0, 0.0, 1.0]))
+        };
+        let indices = [0_u32, 1, 2, 0, 2, 3];
+        let arena = gfx.create_mesh_arena(8, 12);
+        let add = |gfx: &mut crate::Graphics, low, high| {
+            gfx.add_to_mesh_arena(arena, &quad(low, high), &indices)
+        };
+        let center = add(&mut gfx, -1.0, 1.0).expect("room for one");
+        let above = add(&mut gfx, 1.5, 3.5).expect("room for two");
+        assert_eq!(add(&mut gfx, 0.0, 1.0), None);
+
+        // As in `instance_set_draws_its_instances_until_it_is_removed`.
+        let at = |x: f32, color: [f32; 4]| {
+            let model = crate::transform::mul(
+                &crate::transform::translation([x, 0.0, 0.0]),
+                &crate::transform::scale([0.5, 0.5, 0.5]),
+            );
+            crate::MeshInstance::new(model, color)
+        };
+        let set = gfx.create_instance_set(
+            arena,
+            unlit,
+            &[
+                at(-2.0, [1.0, 0.0, 0.0, 1.0]),
+                at(2.0, [0.0, 0.0, 1.0, 1.0]),
+            ],
+        );
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test.cull"),
+            source: wgpu::ShaderSource::Wgsl(CULL.into()),
+        });
+        let cull = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("test.cull"),
+            layout: None,
+            module: &shader,
+            entry_point: None,
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let records = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test.records"),
+            size: 60,
+            usage: wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("test.cull"),
+            layout: &cull.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: records.as_entire_binding(),
+            }],
+        });
+        // Left at the centre and above it, then right at the centre and above it: red, blue.
+        let draw = |gfx: &mut crate::Graphics, slices: [crate::MeshSlice; 3], count| {
+            // The other way round than the shader decides.
+            let mut args = [(0, 0), (1, 0), (1, 1)].map(|(instance, shown)| {
+                wgpu::util::DrawIndexedIndirectArgs {
+                    instance_count: shown,
+                    ..slices[0].args(instance)
+                }
+            });
+            for (args, slice) in args.iter_mut().zip(slices) {
+                let from = slice.args(args.first_instance);
+                (args.first_index, args.base_vertex) = (from.first_index, from.base_vertex);
+            }
+            let args: Vec<u8> = args.iter().flat_map(|a| a.as_bytes().to_vec()).collect();
+            gfx.queue().write_buffer(&records, 0, &args);
+            let mut frame = gfx.begin_frame().expect("a headless frame");
+            {
+                let encoder = frame.encoder_mut().expect("an open frame");
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&cull);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(3, 1, 1);
+            }
+            let mut painter = frame.painter(gfx);
+            painter.instances_indirect(set, &records, count);
+            // An arena is no mesh by itself.
+            painter.mesh_ex(arena, at(0.0, [0.0, 1.0, 0.0, 1.0]), unlit);
+            drop(painter);
+            gfx.present(frame);
+            [[10, 32], [10, 18], [54, 32], [54, 18]].map(|at| {
+                let [r, _, b, _] = presented(gfx, at);
+                [r > 100, b > 100]
+            })
+        };
+        let (none, red, blue) = ([false; 2], [true, false], [false, true]);
+        // The third record, the centre at the right, is culled.
+        let seen = draw(&mut gfx, [center, above, center], 3);
+        assert_eq!(seen, [red, none, none, blue], "occlusion: {occlusion}");
+        let seen = draw(&mut gfx, [center, above, center], 1);
+        assert_eq!(seen, [red, none, none, none], "occlusion: {occlusion}");
+        assert_eq!(draw(&mut gfx, [center, above, center], 0), [none; 4]);
+
+        // Another mesh in the place of the first.
+        assert!(gfx.remove_from_mesh_arena(arena, center));
+        assert!(!gfx.remove_from_mesh_arena(arena, center));
+        let other = add(&mut gfx, 1.5, 3.5).expect("room again");
+        assert_eq!(other.base_vertex, center.base_vertex);
+        let seen = draw(&mut gfx, [other, above, other], 3);
+        assert_eq!(seen, [none, red, none, blue], "occlusion: {occlusion}");
+    }
 }
 
 /// The instances of a set cast shadows like queued ones.

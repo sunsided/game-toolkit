@@ -657,6 +657,47 @@ impl<'a> Painter<'a> {
         self.gfx.draw_instance_set(set);
     }
 
+    /// Draw what the first `count` records in `records` say, with the instances and the
+    /// material of `set`. The records are on the GPU, so a compute shader can decide what is
+    /// drawn (culling, levels of detail) without the CPU knowing: record it into
+    /// [`Frame::encoder_mut`](crate::Frame::encoder_mut) before this painter.
+    ///
+    /// Each record is a `wgpu::util::DrawIndexedIndirectArgs`, 20 bytes, in a buffer with
+    /// `BufferUsages::INDIRECT` (and `STORAGE` for the shader). Its `first_index`,
+    /// `index_count` and `base_vertex` pick a part of the set's mesh, which is usually a
+    /// [mesh arena](crate::Graphics::create_mesh_arena) (see
+    /// [`MeshSlice::args`](crate::MeshSlice::args)); `first_instance` picks the instance. Write
+    /// an `instance_count` of 0 to leave one out.
+    ///
+    /// ```ignore
+    /// // In init: a mesh arena, and an instance for each room.
+    /// let arena = gfx.create_mesh_arena(100_000, 300_000);
+    /// let piece = gfx.add_to_mesh_arena(arena, &vertices, &indices).expect("room");
+    /// let rooms = gfx.create_instance_set(arena, material, &instances);
+    /// records.push(piece.args(room)); // room: index into `instances`
+    /// // In render:
+    /// if let Some(encoder) = frame.encoder_mut() {
+    ///     cull.dispatch_for(encoder, &bind_group, count, 1);
+    /// }
+    /// frame.painter(gfx).instances_indirect(rooms, &records_buffer, count);
+    /// ```
+    ///
+    /// - A `first_instance` other than 0 needs `wgpu::Features::INDIRECT_FIRST_INSTANCE`
+    ///   (`AppConfig::required_features`); without it such records may not be drawn.
+    /// - WebGL2 has no indirect draws: check
+    ///   [`Graphics::supports_compute`](crate::Graphics::supports_compute).
+    /// - The toolkit sorts nothing out and nothing by distance: the records are drawn in order,
+    ///   in the camera's view and in every shadow map. What the shader culls for the camera
+    ///   casts no shadow either, so keep what may throw one into view, or use a material
+    ///   [without shadows](crate::MaterialDesc::with_casts_shadows).
+    /// - Light probes that trace rays do not see these draws.
+    /// - wgpu checks each record, which costs some CPU time for each. An instance made without
+    ///   `wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL` (`AppConfig::instance_factory`) does
+    ///   not; then a record out of bounds is undefined behaviour.
+    pub fn instances_indirect(&mut self, set: InstanceSetId, records: &wgpu::Buffer, count: u32) {
+        self.gfx.draw_instance_set_indirect(set, records, count);
+    }
+
     /// Record your own GPU work at `layer`: the closure runs while the painter flushes, after
     /// the clear and the layers below, and before this layer's sprites, shapes and text, so
     /// it can draw a full-screen background (a shader-generated map, a sky) under painter

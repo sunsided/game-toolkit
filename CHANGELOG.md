@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Indirect mesh draws, for culling on the GPU: `Painter::instances_indirect(set, &records, count)`
+  (also on `ScenePainter`, and `Graphics::draw_instance_set_indirect`) draws an instance set with
+  the arguments in a GPU buffer, which a compute shader may write, with the toolkit's materials.
+- Mesh arenas: `Graphics::create_mesh_arena` makes a mesh with room for many, so one indirect draw
+  can pick any of them; `add_to_mesh_arena` returns a `MeshSlice` and `remove_from_mesh_arena`
+  frees it. Example `26_indirect`: 10 000 meshes culled by a compute shader.
+
 ## [0.21.3] - 2026-12-24
 
 ### Added

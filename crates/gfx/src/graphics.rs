@@ -18,10 +18,12 @@ use crate::frame::Frame;
 use crate::hdr::{HDR_FORMAT, Hdr, Tonemap};
 use crate::lights::{DirectionalShadow, Lights, SceneUniform, ShadowViews};
 use crate::material::{
-    InstanceSetId, MaterialDesc, MaterialId, MeshBatcher, MeshBinds, PipelineSetup, Registries,
-    SetDesc, ShadowBinds,
+    Indirect, InstanceSetId, MaterialDesc, MaterialId, MeshBatcher, MeshBinds, PipelineSetup,
+    Registries, SetDesc, ShadowBinds,
 };
-use crate::mesh::{MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshRegistry, MeshVertex};
+use crate::mesh::{
+    MeshBuffers, MeshId, MeshIndex, MeshInstance, MeshRegistry, MeshSlice, MeshVertex,
+};
 use crate::post::{self, PostChain, PostEffect, PostEffectId, PostStage, SceneCamera, StageRun};
 use crate::primitives::PrimitiveBatcher;
 use crate::scene_view::{SceneView, ViewTargets};
@@ -1539,6 +1541,35 @@ impl Graphics {
         self.meshes.remove(id)
     }
 
+    /// Make a mesh arena: one pair of buffers with room for `max_vertices` and `max_indices` of
+    /// many meshes, so that one indirect draw can draw any of them
+    /// ([`Painter::instances_indirect`](crate::Painter::instances_indirect)). Fill it with
+    /// [`Self::add_to_mesh_arena`]; it does not grow. Free it with [`Self::remove_mesh`]. Drawn
+    /// like a single mesh, it draws nothing.
+    pub fn create_mesh_arena(&mut self, max_vertices: u32, max_indices: u32) -> MeshId {
+        self.meshes
+            .create_arena(&self.device, max_vertices, max_indices)
+    }
+
+    /// Upload a mesh into `arena` and return where it is. `None` if there is no room for it in
+    /// one piece, or `arena` was not made by [`Self::create_mesh_arena`].
+    pub fn add_to_mesh_arena(
+        &mut self,
+        arena: MeshId,
+        vertices: &[MeshVertex],
+        indices: &[u32],
+    ) -> Option<MeshSlice> {
+        self.meshes
+            .add_to_arena(&self.queue, arena, vertices, indices)
+    }
+
+    /// Free the room of a mesh in `arena`. Returns `false` if it is not in there (any more).
+    /// Later meshes take its place, so draw no more records that name it, not even in the
+    /// frame being recorded.
+    pub fn remove_from_mesh_arena(&mut self, arena: MeshId, slice: MeshSlice) -> bool {
+        self.meshes.remove_from_arena(arena, slice)
+    }
+
     /// The GPU buffers of `mesh`, for drawing it with your own pipeline (see
     /// [`MESH_WGSL`](crate::MESH_WGSL)). `None` for an unknown id.
     pub fn mesh_buffers(&self, mesh: MeshId) -> Option<MeshBuffers<'_>> {
@@ -1800,7 +1831,20 @@ impl Graphics {
     /// Queue an instance set for this frame; see
     /// [`Painter::instances`](crate::Painter::instances).
     pub fn draw_instance_set(&mut self, set: InstanceSetId) {
-        self.mesh_batcher.push_set(set);
+        self.mesh_batcher.push_set(set, None);
+    }
+
+    /// Queue draws of an instance set whose arguments are on the GPU; see
+    /// [`Painter::instances_indirect`](crate::Painter::instances_indirect).
+    pub fn draw_instance_set_indirect(
+        &mut self,
+        set: InstanceSetId,
+        records: &wgpu::Buffer,
+        count: u32,
+    ) {
+        let records = records.clone();
+        self.mesh_batcher
+            .push_set(set, Some(Indirect { records, count }));
     }
 
     /// Give `texture` a normal map: a material with one

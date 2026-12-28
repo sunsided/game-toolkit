@@ -110,6 +110,12 @@ impl<'a> ScenePainter<'a> {
         self.gfx.draw_instance_set(set);
     }
 
+    /// Like [`Painter::instances_indirect`](crate::Painter::instances_indirect), into the view.
+    /// Records culled for the main camera miss what only this view sees: give it its own.
+    pub fn instances_indirect(&mut self, set: InstanceSetId, records: &wgpu::Buffer, count: u32) {
+        self.gfx.draw_instance_set_indirect(set, records, count);
+    }
+
     /// Like [`Painter::mesh_textured`](crate::Painter::mesh_textured), into the view. A draw
     /// that samples the view's own texture is skipped: a texture cannot be read while it is
     /// drawn into. Another view's texture is fine, once that view is drawn.

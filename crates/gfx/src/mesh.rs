@@ -1,7 +1,8 @@
 //! Instanced static-mesh rendering: a registry of uploaded meshes plus a depth-tested
 //! pipeline. Meshes draw before the 2D layers so the 2D painter (HUD, text) sits on top.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
@@ -250,6 +251,120 @@ pub struct MeshBuffers<'a> {
     pub index_count: u32,
 }
 
+/// Where a mesh is in a mesh arena
+/// ([`Graphics::add_to_mesh_arena`](crate::Graphics::add_to_mesh_arena)): what an indirect draw
+/// record needs to draw it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct MeshSlice {
+    pub first_index: u32,
+    pub index_count: u32,
+    pub base_vertex: i32,
+    vertex_count: u32,
+    /// Never reused, so a stale slice is told from the one that took its place.
+    id: u32,
+}
+
+impl MeshSlice {
+    /// The record that draws this mesh once, as instance number `instance` of the set. Any but
+    /// 0 needs `wgpu::Features::INDIRECT_FIRST_INSTANCE`.
+    pub fn args(&self, instance: u32) -> wgpu::util::DrawIndexedIndirectArgs {
+        wgpu::util::DrawIndexedIndirectArgs {
+            index_count: self.index_count,
+            instance_count: 1,
+            first_index: self.first_index,
+            base_vertex: self.base_vertex,
+            first_instance: instance,
+        }
+    }
+}
+
+/// The free ranges of a buffer: sorted, not empty, and with something in use between any two.
+struct FreeList(Vec<Range<u32>>);
+
+impl FreeList {
+    fn new(capacity: u32) -> Self {
+        let mut free = Self(Vec::new());
+        free.give(0..capacity);
+        free
+    }
+
+    /// Take `len` from the first range with room for them, and return where they start.
+    fn take(&mut self, len: u32) -> Option<u32> {
+        let at = self.0.iter().position(|r| r.end - r.start >= len)?;
+        let start = self.0[at].start;
+        self.0[at].start += len;
+        if self.0[at].is_empty() {
+            self.0.remove(at);
+        }
+        Some(start)
+    }
+
+    /// Give back a range that was taken.
+    fn give(&mut self, mut range: Range<u32>) {
+        if range.is_empty() {
+            return;
+        }
+        let at = self.0.partition_point(|r| r.end < range.start);
+        // Up to two neighbours touch it: one before, one after.
+        let mut touching = at;
+        while let Some(r) = self.0.get(touching).filter(|r| r.start <= range.end) {
+            range = range.start.min(r.start)..range.end.max(r.end);
+            touching += 1;
+        }
+        self.0.splice(at..touching, [range]);
+    }
+}
+
+/// What is in use of the buffers of a mesh that holds many.
+pub(crate) struct Arena {
+    vertices: FreeList,
+    indices: FreeList,
+    slices: HashSet<MeshSlice>,
+}
+
+impl Arena {
+    fn new(max_vertices: u32, max_indices: u32) -> Self {
+        Self {
+            vertices: FreeList::new(max_vertices),
+            indices: FreeList::new(max_indices),
+            slices: HashSet::new(),
+        }
+    }
+
+    /// Find room for a mesh; `None` if there is not enough.
+    fn add(&mut self, id: u32, vertex_count: u32, index_count: u32) -> Option<MeshSlice> {
+        let first_vertex = self.vertices.take(vertex_count)?;
+        let Some(first_index) = self.indices.take(index_count) else {
+            self.vertices
+                .give(first_vertex..first_vertex + vertex_count);
+            return None;
+        };
+        let slice = MeshSlice {
+            first_index,
+            index_count,
+            base_vertex: first_vertex as i32,
+            vertex_count,
+            id,
+        };
+        self.slices.insert(slice);
+        Some(slice)
+    }
+
+    /// Free the room of `slice`; `false` if it has none here.
+    fn remove(&mut self, slice: MeshSlice) -> bool {
+        if !self.slices.remove(&slice) {
+            return false;
+        }
+        let first_vertex = slice.base_vertex as u32;
+        self.vertices
+            .give(first_vertex..first_vertex + slice.vertex_count);
+        self.indices
+            .give(slice.first_index..slice.first_index + slice.index_count);
+        true
+    }
+}
+
 /// The box around a mesh in model space.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct Bounds {
@@ -324,12 +439,16 @@ pub(crate) struct MeshGpu {
     pub index_buf: wgpu::Buffer,
     pub index_format: wgpu::IndexFormat,
     pub index_count: u32,
+    /// Set for a mesh arena. Its counts are 0, so that drawing it as a mesh draws nothing.
+    pub arena: Option<Arena>,
 }
 
 /// Owns the GPU buffers for every uploaded mesh.
 pub(crate) struct MeshRegistry {
     pub(crate) map: HashMap<MeshId, MeshGpu>,
     next: u32,
+    /// The id of the next [`MeshSlice`], of any arena.
+    next_slice: u32,
 }
 
 impl MeshRegistry {
@@ -337,6 +456,7 @@ impl MeshRegistry {
         Self {
             map: HashMap::new(),
             next: 1,
+            next_slice: 0,
         }
     }
 
@@ -378,9 +498,77 @@ impl MeshRegistry {
                 index_buf,
                 index_format: I::FORMAT,
                 index_count: indices.len() as u32,
+                arena: None,
             },
         );
         id
+    }
+
+    /// Make a mesh of nothing, with room for many.
+    pub fn create_arena(
+        &mut self,
+        device: &wgpu::Device,
+        max_vertices: u32,
+        max_indices: u32,
+    ) -> MeshId {
+        let buffer = |label, size: u64, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let vertices = u64::from(max_vertices.max(1)) * size_of::<MeshVertex>() as u64;
+        let indices = u64::from(max_indices.max(1)) * size_of::<u32>() as u64;
+        let id = MeshId(self.next);
+        self.next += 1;
+        self.map.insert(
+            id,
+            MeshGpu {
+                vertex_buf: buffer("mesh.arena.vertices", vertices, wgpu::BufferUsages::VERTEX),
+                vertex_count: 0,
+                revision: 0,
+                bounds: Bounds::of(&[]),
+                index_buf: buffer("mesh.arena.indices", indices, wgpu::BufferUsages::INDEX),
+                index_format: wgpu::IndexFormat::Uint32,
+                index_count: 0,
+                arena: Some(Arena::new(max_vertices, max_indices)),
+            },
+        );
+        id
+    }
+
+    /// Upload a mesh into the arena `id`; `None` if it is full or no arena.
+    pub fn add_to_arena(
+        &mut self,
+        queue: &wgpu::Queue,
+        id: MeshId,
+        vertices: &[MeshVertex],
+        indices: &[u32],
+    ) -> Option<MeshSlice> {
+        let Some(mesh) = self.map.get_mut(&id).filter(|m| m.arena.is_some()) else {
+            log::warn!("add_to_mesh_arena: {id:?} is no mesh arena");
+            return None;
+        };
+        let counts = (vertices.len().try_into(), indices.len().try_into());
+        let (Ok(vertex_count), Ok(index_count)) = counts else {
+            return None;
+        };
+        let arena = mesh.arena.as_mut()?;
+        let slice = arena.add(self.next_slice, vertex_count, index_count)?;
+        self.next_slice += 1;
+        let vertex_at = slice.base_vertex as u64 * size_of::<MeshVertex>() as u64;
+        let index_at = u64::from(slice.first_index) * size_of::<u32>() as u64;
+        queue.write_buffer(&mesh.vertex_buf, vertex_at, bytemuck::cast_slice(vertices));
+        queue.write_buffer(&mesh.index_buf, index_at, bytemuck::cast_slice(indices));
+        Some(slice)
+    }
+
+    /// Free the room of `slice` in the arena `id`; `false` if it has none there.
+    pub fn remove_from_arena(&mut self, id: MeshId, slice: MeshSlice) -> bool {
+        let arena = self.map.get_mut(&id).and_then(|m| m.arena.as_mut());
+        arena.is_some_and(|arena| arena.remove(slice))
     }
 
     /// Drop `id` and its GPU buffers; `false` if it was unknown. Ids are never reused, so a
@@ -425,6 +613,31 @@ impl MeshRegistry {
 mod tests {
     use super::*;
     use crate::transform::{mul, scale, translation};
+
+    #[test]
+    fn an_arena_reuses_the_room_of_removed_meshes() {
+        let mut arena = Arena::new(10, 30);
+        let slices = [0, 1, 2].map(|id| arena.add(id, 3, 9).expect("room"));
+        assert_eq!(slices.map(|s| s.base_vertex), [0, 3, 6]);
+        assert_eq!(slices.map(|s| s.first_index), [0, 9, 18]);
+        assert_eq!(slices[1].args(7).first_instance, 7);
+
+        // Too many vertices; then too many indices, which gives the vertices back.
+        assert_eq!(arena.add(3, 2, 3), None);
+        assert_eq!(arena.add(3, 1, 4), None);
+        assert_eq!(arena.vertices.0, std::slice::from_ref(&(9..10)));
+
+        // The ends first, then the middle joins all of it.
+        assert!(arena.remove(slices[0]) && arena.remove(slices[2]));
+        assert_eq!(arena.vertices.0, [0..3, 6..10]);
+        let again = arena.add(3, 3, 9).expect("room");
+        assert_eq!((again.base_vertex, again.first_index), (0, 0));
+        assert!(!arena.remove(slices[0]), "its room is another's now");
+        assert!(arena.remove(again) && arena.remove(slices[1]));
+        assert!(!arena.remove(slices[1]), "removed already");
+        assert_eq!(arena.vertices.0, std::slice::from_ref(&(0..10)));
+        assert_eq!(arena.indices.0, std::slice::from_ref(&(0..30)));
+    }
 
     #[test]
     fn the_middle_of_a_placed_box_is_measured_not_its_origin() {

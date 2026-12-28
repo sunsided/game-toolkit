@@ -224,6 +224,7 @@ Run any example with `cargo run -p <package>`.
 | `23_pbr` | `ex_23_pbr` | Physically based materials (`MaterialDesc::pbr`): spheres sweeping metallic against roughness, a floor with a base colour and a surface map (occlusion, roughness, metallic), two orbiting lamps, image-based lighting from the sky or a studio `.hdr` (E), auto exposure (X), subsurface scattering in wax, jade and a leaf (S), ambient occlusion and contact shadows (O), AgX tonemapping; native and web. |
 | `24_probes` | `ex_24_probes` | Light probes (`Lights::probes`) in a room with a red and a green wall and a circling lamp: bounce light tints the blocks and fills their shadows (G); traced where the GPU has ray queries; native and web. |
 | `25_ray_reconstruction` | `ex_25_ray_reconstruction` | A path-traced room, one light path per pixel with wgpu's ray queries, denoised and upscaled by DLSS Ray Reconstruction through `dlss_wgpu`, as a `PostStage::Scene` effect. NVIDIA RTX and Vulkan only; outside the workspace, as it needs the DLSS SDK to build: `DLSS_SDK=... task example:rr`. |
+| `26_indirect` | `ex_26_indirect` | 10 000 meshes in one indirect draw (`compute` feature): a mesh arena, an instance set, and a compute shader that culls against the camera's view each frame; F shows from above what it left out. |
 | `bouncing_ball` | `bouncing_ball` | A faux-3D tumbling beachball shaded through the sprite batcher. |
 
 ## Audio

@@ -589,6 +589,16 @@ world (a cell of a grid) and not one for everything. `update_instance_set(set, &
 replaces them, `remove_instance_set(set)` frees them. Things that move every frame stay with
 `p.mesh`.
 
+To let a compute shader decide what is drawn (GPU culling of thousands of meshes), put the meshes
+into one arena: `ctx.gfx.create_mesh_arena(max_vertices, max_indices)` returns a `MeshId` for
+`create_instance_set`, and `add_to_mesh_arena(arena, &vertices, &indices)` a `MeshSlice` (`None`
+when full; `remove_from_mesh_arena` frees it). Fill a buffer (`INDIRECT | STORAGE | COPY_DST`) with
+`slice.args(instance)` records, have the shader set each `instance_count` to 1 or 0 in
+`frame.encoder_mut()`, then draw with `p.instances_indirect(set, &records, count)`. It needs
+`wgpu::Features::INDIRECT_FIRST_INSTANCE` in `AppConfig::required_features` and does not run on
+WebGL2. Shadow maps draw the same records, so keep casters just out of view, or turn the
+material's shadows off. Only worth it when the many draws or hidden triangles are what costs time.
+
 HDR: `AppConfig::hdr: true` draws meshes into a floating-point target, so lights may be
 brighter than white (`intensity` above 1), then blooms the bright parts and tonemaps it
 before the 2D layers draw on top: ACES by default, or AgX with
@@ -791,4 +801,5 @@ Browse the [game-toolkit repo](https://github.com/sunsided/game-toolkit) `exampl
 references: `01_window`, `02_sprite`, `03_primitives`, `04_text`, `05_tilemap`, `06_egui`,
 `07_3d`, `07_audio`, `08_hot_reload`, `09_aseprite`, `10_gamepad`, `11_ecs`, `12_vector`,
 `13_web` (runs natively and in the browser), `16_compute` (GPU Game of Life, `compute` feature),
+`26_indirect` (meshes culled by a compute shader),
 `bouncing_ball`.

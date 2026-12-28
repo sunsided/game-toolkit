@@ -38,6 +38,7 @@ members = [
     "examples/21_noneuclidean",
     "examples/23_pbr",
     "examples/24_probes",
+    "examples/26_indirect",
     "tools/atlas-packer",
     "tools/bench",
 ]

@@ -706,6 +706,21 @@ struct Run {
     instances: Range<u32>,
     /// Set if the instances are those of an instance set, in its buffer.
     set: Option<SetRun>,
+    /// Set if the draws of the set come from a buffer.
+    indirect: Option<Indirect>,
+}
+
+/// Draws whose arguments are on the GPU: `count` `DrawIndexedIndirectArgs` in `records`.
+#[derive(Clone)]
+pub(crate) struct Indirect {
+    pub records: wgpu::Buffer,
+    pub count: u32,
+}
+
+/// An instance set to draw: each instance once, or as `indirect` says.
+struct SetDraw {
+    id: InstanceSetId,
+    indirect: Option<Indirect>,
 }
 
 /// What draws the instance set of a [`Run`]: the set is drawn as a whole or not at all.
@@ -806,6 +821,7 @@ fn collect_runs<'a>(
                 texture: draw.texture,
                 instances: at..at + 1,
                 set: None,
+                indirect: None,
             }),
         }
     }
@@ -947,7 +963,7 @@ pub(crate) struct MeshBatcher {
     /// The number of the next set; never reused.
     next_set: u32,
     /// The sets to draw in this flush, in the order they were queued.
-    set_draws: Vec<InstanceSetId>,
+    set_draws: Vec<SetDraw>,
 }
 
 impl MeshBatcher {
@@ -1140,9 +1156,13 @@ impl MeshBatcher {
         self.sets.remove(&id.0).is_some()
     }
 
-    /// Draw the instances of `id` in this flush.
-    pub fn push_set(&mut self, id: InstanceSetId) {
-        self.set_draws.push(id);
+    /// Draw the instances of `id` in this flush, each once or as `indirect` says.
+    pub fn push_set(&mut self, id: InstanceSetId, indirect: Option<Indirect>) {
+        // With its validation on, wgpu 30 draws the first record even for a count of 0.
+        if indirect.as_ref().is_some_and(|i| i.count == 0) {
+            return;
+        }
+        self.set_draws.push(SetDraw { id, indirect });
         self.uploaded = false;
     }
 
@@ -1157,15 +1177,17 @@ impl MeshBatcher {
         (areas, faces): (&[ShadowArea], &[Frustum]),
     ) -> Vec<(Run, u32)> {
         let whole = crate::transform::identity();
-        let run = |id: &InstanceSetId| {
-            let set = self.sets.get(&id.0).filter(|set| set.count > 0)?;
+        let run = |draw: &SetDraw| {
+            let set = self.sets.get(&draw.id.0).filter(|set| set.count > 0)?;
             let material = self.materials.get(set.material.0 as usize)?;
             if (material.blend == MaterialBlend::Transparent) != transparent {
                 return None;
             }
             // The box around the set stands for all its instances, where it is known and the
             // vertex stage moves them by a known distance; else the set is drawn everywhere.
-            let bounds = set.bounds.zip(material.vertex_reach);
+            // So is one drawn indirectly: which meshes its instances are, only the GPU knows.
+            let set_bounds = set.bounds.filter(|_| draw.indirect.is_none());
+            let bounds = set_bounds.zip(material.vertex_reach);
             let areas = match (material.shadow.is_some(), bounds) {
                 (false, _) => 0,
                 (true, Some((bounds, reach))) => {
@@ -1177,18 +1199,19 @@ impl MeshBatcher {
                 |view: &Frustum| bounds.is_none_or(|(b, reach)| view.sees(&whole, &b, reach));
             let faces = faces.iter().enumerate().filter(|(_, face)| sees(face));
             let faces = faces.fold(0, |bits, (i, _)| bits | 1 << i);
-            let near = set.bounds.filter(|_| self.depth_tested);
+            let near = set_bounds.filter(|_| self.depth_tested);
             let near = near.map_or(0, |b| b.distance_squared(&whole, eye).to_bits());
             let run = Run {
                 key: (set.material, set.texture.map(|t| t.0), set.mesh),
                 texture: set.texture,
                 instances: 0..set.count,
                 set: Some(SetRun {
-                    id: *id,
+                    id: draw.id,
                     areas,
                     in_view: sees(view),
                     faces,
                 }),
+                indirect: draw.indirect.clone(),
             };
             Some((run, near))
         };
@@ -1435,7 +1458,10 @@ impl MeshBatcher {
             }
             pass.set_vertex_buffer(0, mesh.vertex_buf.slice(..));
             pass.set_index_buffer(mesh.index_buf.slice(..), mesh.index_format);
-            pass.draw_indexed(0..mesh.index_count, 0, run.instances.clone());
+            match &run.indirect {
+                Some(i) => pass.multi_draw_indexed_indirect(&i.records, 0, i.count),
+                None => pass.draw_indexed(0..mesh.index_count, 0, run.instances.clone()),
+            }
         }
     }
 
@@ -1592,8 +1618,8 @@ impl MeshBatcher {
         self.solid.retain(|d| d.texture != Some(texture));
         self.transparent.retain(|d| d.texture != Some(texture));
         let sets = &self.sets;
-        self.set_draws.retain(|id| {
-            sets.get(&id.0)
+        self.set_draws.retain(|draw| {
+            sets.get(&draw.id.0)
                 .is_none_or(|set| set.texture != Some(texture))
         });
         self.uploaded = false;
@@ -1623,13 +1649,15 @@ impl MeshBatcher {
     }
 
     /// The queued instances that are not transparent, with their meshes: what the light probes
-    /// trace rays against. Those of instance sets are there on a device that traces them.
+    /// trace rays against. Those of instance sets are there on a device that traces them, but
+    /// for sets drawn indirectly, whose meshes only the GPU knows.
     pub fn traced(&self) -> impl Iterator<Item = (MeshId, &DrawnInstance)> {
         let solid = |set: &&InstanceSet| {
             let material = self.materials.get(set.material.0 as usize);
             material.is_some_and(|m| m.blend != MaterialBlend::Transparent)
         };
-        let sets = self.set_draws.iter().filter_map(|id| self.sets.get(&id.0));
+        let direct = self.set_draws.iter().filter(|draw| draw.indirect.is_none());
+        let sets = direct.filter_map(|draw| self.sets.get(&draw.id.0));
         let sets = sets.filter(solid);
         let drawn = self.solid.iter().map(|d| (d.mesh, &d.instance));
         drawn.chain(sets.flat_map(|set| set.traced.iter().map(move |i| (set.mesh, i))))

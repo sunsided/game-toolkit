@@ -1,0 +1,19 @@
+[package]
+name = "ex_26_indirect"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "26_indirect"
+path = "src/main.rs"
+
+[dependencies]
+game-toolkit = { workspace = true, features = ["compute"] }
+env_logger = { workspace = true }
+bytemuck = { workspace = true }
+
+[lints]
+workspace = true

@@ -1483,6 +1483,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ex_26_indirect"
+version = "0.21.3"
+dependencies = [
+ "bytemuck",
+ "env_logger",
+ "game-toolkit",
+]
+
+[[package]]
 name = "extended"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
