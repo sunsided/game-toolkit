@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- X11: a new window is black until the first frame. It showed what was on the screen before, for as
+  long as the GPU setup and `Game::init` took.
+
 ## [0.21.4] - 2026-12-28
 
 ### Added

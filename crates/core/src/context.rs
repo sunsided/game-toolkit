@@ -69,18 +69,15 @@ pub(crate) struct Parts {
 }
 
 /// Create the game window. On the web it renders into the `<canvas>` named by
-/// [`AppConfig::canvas_id`], or into a new canvas appended to `<body>`. With the `accesskit`
-/// feature the native window starts hidden: the adapter has to exist before it is shown.
+/// [`AppConfig::canvas_id`], or into a new canvas appended to `<body>`. The native window
+/// starts hidden: the X11 background and the AccessKit adapter have to exist before it is shown.
 pub(crate) fn create_window(
     event_loop: &ActiveEventLoop,
     config: &AppConfig,
 ) -> Result<Arc<Window>> {
     let mut attrs = Window::default_attributes()
         .with_title(&config.title)
-        .with_visible(cfg!(any(
-            not(feature = "accesskit"),
-            target_arch = "wasm32"
-        )));
+        .with_visible(cfg!(target_arch = "wasm32"));
     // On the web an inner size becomes inline CSS that overrides the page's own.
     if !(cfg!(target_arch = "wasm32") && config.web_css_size) {
         attrs = attrs.with_inner_size(winit::dpi::LogicalSize::new(config.width, config.height));
