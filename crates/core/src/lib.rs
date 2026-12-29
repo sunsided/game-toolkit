@@ -8,6 +8,8 @@ mod rng;
 mod time;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+mod x11;
 
 pub use app::{AppConfig, run};
 pub use context::{Context, GameEvent};

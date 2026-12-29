@@ -376,6 +376,8 @@ pub fn run<G: Game>(mut config: AppConfig) -> Result<()> {
         accumulator: Duration::ZERO,
         minimized: false,
         offscreen: context::offscreen_requested(),
+        #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+        backdrop: None,
         last_frame: web_time::Instant::now(),
         paused_logged: false,
         #[cfg(not(target_arch = "wasm32"))]
@@ -405,6 +407,9 @@ struct AppRunner<G: Game> {
     /// Frames go into a texture, not onto the window (`GAME_TOOLKIT_OFFSCREEN`): nothing
     /// paces them but the GPU.
     offscreen: bool,
+    /// The window's background until the first frame, on X11.
+    #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+    backdrop: Option<crate::x11::Backdrop>,
     /// When the last frame began, to notice that the compositor stopped asking for frames.
     last_frame: web_time::Instant,
     /// The pause for want of frame callbacks was logged, and its end is to be.
@@ -450,8 +455,11 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
         {
             #[cfg(feature = "accesskit")]
             let accesskit = game_toolkit_gfx::AccessKit::new(event_loop, &window);
+            #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+            {
+                self.backdrop = crate::x11::Backdrop::new(&window);
+            }
             // Before the GPU init, which may take a while, so the window comes up at once.
-            #[cfg(feature = "accesskit")]
             window.set_visible(true);
             #[cfg_attr(not(feature = "accesskit"), allow(unused_mut))]
             let mut parts = pollster::block_on(context::init_parts(
@@ -807,6 +815,10 @@ impl<G: Game> AppRunner<G> {
             Ok(mut frame) => {
                 state.game.render(&mut state.ctx, &mut frame);
                 state.ctx.gfx.present(frame);
+                #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+                if let Some(backdrop) = self.backdrop.take() {
+                    backdrop.remove();
+                }
                 // Offscreen nothing else holds the loop back: don't let frames pile up. Wait
                 // for the frame before this one, so the CPU records the next while the GPU
                 // draws this one.

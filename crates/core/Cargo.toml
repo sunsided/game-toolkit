@@ -36,6 +36,10 @@ game-toolkit-assets = { workspace = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster      = { workspace = true }
 
+# As winit's X11 backend: wherever it may run.
+[target.'cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))'.dependencies]
+x11rb         = { workspace = true }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys               = { workspace = true }
 wasm-bindgen         = { workspace = true }
