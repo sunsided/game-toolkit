@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `DirectionalShadow::keep` (`with_keep`): draw the shadow map of a large outer area once and reuse
+  it until the key, the area or the light's direction changes. Only instance sets and
+  `Frame::cast_shadows` cast into a kept map, so nothing that moves leaves its shadow behind.
+
 ## [0.21.6] - 2026-12-30
 
 ### Fixed

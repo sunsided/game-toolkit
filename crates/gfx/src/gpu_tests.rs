@@ -2371,6 +2371,53 @@ fn kept_point_shadow_is_redrawn_when_it_changes() {
     }
 }
 
+/// A kept directional map is drawn once, from instance sets alone, and drawn again when its key
+/// or its place changes or when the frame it was to be drawn in drew no meshes. An area beside
+/// it that is not kept is drawn every frame.
+#[test]
+fn kept_directional_shadow_holds_the_sets() {
+    use crate::{DirectionalLight, DirectionalShadow};
+    let Some((mut gfx, [ground, strip])) = lamp_scene(Vec::new()) else {
+        return;
+    };
+    // The strip at x -0.65 shades the ground around x -0.3, far outside the first area.
+    let light = DirectionalLight::new([-0.875, 0.0, 1.0], Color::WHITE, 1.0);
+    let small = DirectionalShadow::new([1.5, 0.0, 0.0], 0.2);
+    gfx.lights.directional = Some(light.with_shadow(small));
+    let kept = |n| DirectionalShadow::new([0.0; 3], 3.0).with_keep(n);
+    gfx.outer_shadows = vec![kept(1)];
+    let still = [crate::MeshInstance::new(
+        crate::transform::identity(),
+        [1.0; 4],
+    )];
+    let set = gfx.create_instance_set(strip, crate::MaterialId::DEFAULT, &still);
+    let draw = |gfx: &mut crate::Graphics, with_set: bool, with_mesh: bool| {
+        if with_set {
+            gfx.draw_instance_set(set);
+        }
+        draw_lamp_frame(gfx, [ground, strip], (with_mesh, true))
+    };
+    let (casts, [lit, _]) = draw(&mut gfx, false, true);
+    assert_eq!(casts, 2, "both maps are drawn first");
+    assert!(lit > 30, "a queued mesh stays out of a kept map: {lit}");
+    gfx.outer_shadows = vec![kept(2)];
+    let (casts, [dark, open]) = draw(&mut gfx, true, false);
+    assert_eq!(casts, 2, "a new key draws the map again");
+    assert!(dark < 10 && open > 30, "the set: {dark} and {open}");
+    let (casts, [dark, open]) = draw(&mut gfx, false, false);
+    assert_eq!(casts, 1, "only the area that is not kept is drawn");
+    assert!(dark < 10 && open > 30, "kept: {dark} and {open}");
+    gfx.outer_shadows = vec![kept(2).with_center([0.1, 0.0, 0.0])];
+    let frame = gfx.begin_frame().expect("a headless frame");
+    gfx.present(frame);
+    let (casts, [lit, _]) = draw(&mut gfx, false, false);
+    assert_eq!(
+        casts, 2,
+        "a moved area is drawn again, after an empty frame too"
+    );
+    assert!(lit > 30, "no strip left: {lit}");
+}
+
 /// An unlit material: the tint as is.
 const UNLIT: &str = "
 @fragment

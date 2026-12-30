@@ -574,6 +574,10 @@ complete ones far away, add larger areas around the first (cascades), smallest f
 `MAX_DIRECTIONAL_SHADOWS` (4) in all: `ctx.gfx.outer_shadows = vec![DirectionalShadow::new(center,
 60.0)]`. Each is another pass; give materials with their own `vs_main`
 `.with_vertex_reach(metres)`, the most it moves a vertex, so areas can skip what they don't need.
+Large outer areas over still scenery can keep their map with `.with_keep(n)`: drawn once and reused
+until `n`, the area or the light's direction changes. Only instance sets (below) and
+`frame.cast_shadows` cast into a kept map, `p.mesh` draws don't, so leave the area around the
+player without it. Bump `n` when sets change, and move its `center` in large steps, not every frame.
 
 Meshes the camera cannot see are not drawn (the box around each instance against the camera's
 view), so queue the whole level if that is simpler. A material with its own `vs_main` is only
