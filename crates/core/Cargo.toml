@@ -46,5 +46,10 @@ wasm-bindgen         = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 web-sys              = { workspace = true, features = ["AudioContext", "AudioContextState", "console", "Document", "Element", "HtmlCanvasElement", "MutationObserver", "MutationObserverInit", "Navigator", "Node", "UserActivation", "Window"] }
 
+# An event loop has to run on the main thread, which the test harness keeps.
+[[test]]
+name = "offscreen"
+harness = false
+
 [lints]
 workspace = true

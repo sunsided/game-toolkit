@@ -33,11 +33,12 @@ jobs:
         run: tools/sync-guide.sh --check
 
       # ALSA + D-Bus headers for kira (cpal backend; dbus via audio_thread_priority), udev for gilrs,
-      # Mesa's lavapipe (software Vulkan) so the gfx GPU tests have an adapter.
+      # Mesa's lavapipe (software Vulkan) so the gfx GPU tests have an adapter, Xvfb (with xauth for
+      # xvfb-run) so the offscreen test has a display.
       - name: Install Linux build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libdbus-1-dev libudev-dev pkg-config mesa-vulkan-drivers
+          sudo apt-get install -y --no-install-recommends libasound2-dev libdbus-1-dev libudev-dev pkg-config mesa-vulkan-drivers xvfb xauth
 
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
         with:
@@ -69,7 +70,7 @@ jobs:
 
       # GPU tests fail instead of skipping without an adapter; pin Vulkan so lavapipe is used.
       - name: Test
-        run: cargo test --workspace --locked
+        run: xvfb-run -a cargo test --workspace --locked
         env:
           GPU_TESTS_REQUIRED: "1"
           WGPU_BACKEND: vulkan
