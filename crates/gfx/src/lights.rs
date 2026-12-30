@@ -88,6 +88,8 @@ pub struct DirectionalShadow {
     /// with [`Painter::mesh`](crate::Painter::mesh), cast no shadow into it, as it would stay
     /// behind when they move; they still cast into the areas that are not kept. Sets drawn
     /// indirectly are kept as their records were in the frame that drew the map.
+    /// Drawing it takes all the sets it touches, also those a smaller area shades by itself, as
+    /// that one may move away while the map is kept.
     ///
     /// Change it, e.g. count it up, when sets are added, updated or removed. Move
     /// [`Self::center`] in large steps, as each draws the map again. So does a smaller area that

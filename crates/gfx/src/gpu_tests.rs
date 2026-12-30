@@ -2418,6 +2418,33 @@ fn kept_directional_shadow_holds_the_sets() {
     assert!(lit > 30, "no strip left: {lit}");
 }
 
+/// A kept map holds the casters that a finer area shaded alone when it was drawn: that area may
+/// move away without the kept map being drawn again.
+#[test]
+fn kept_directional_shadow_outlives_the_finer_area() {
+    use crate::{DirectionalLight, DirectionalShadow};
+    let Some((mut gfx, [ground, strip])) = lamp_scene(Vec::new()) else {
+        return;
+    };
+    let light = DirectionalLight::new([-0.875, 0.0, 1.0], Color::WHITE, 1.0);
+    let still = [crate::MeshInstance::new(
+        crate::transform::identity(),
+        [1.0; 4],
+    )];
+    let set = gfx.create_instance_set(strip, crate::MaterialId::DEFAULT, &still);
+    gfx.outer_shadows = vec![DirectionalShadow::new([0.0; 3], 6.0).with_keep(1)];
+    // First around the whole strip, then off to the side, both well inside the kept area.
+    let around = DirectionalShadow::new([0.0; 3], 3.0);
+    let aside = DirectionalShadow::new([1.5, 0.0, 0.0], 0.2);
+    for (fine, maps) in [(around, 2), (aside, 1)] {
+        gfx.lights.directional = Some(light.with_shadow(fine));
+        gfx.draw_instance_set(set);
+        let (casts, [dark, open]) = draw_lamp_frame(&mut gfx, [ground, strip], (false, true));
+        assert_eq!(casts, maps, "the kept map is drawn in the first frame only");
+        assert!(dark < 10 && open > 30, "{fine:?}: {dark} and {open}");
+    }
+}
+
 /// An unlit material: the tint as is.
 const UNLIT: &str = "
 @fragment
