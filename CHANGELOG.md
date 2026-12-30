@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.21.7] - 2026-12-30
+
 ### Added
 
 - `DirectionalShadow::keep` (`with_keep`): draw the shadow map of a large outer area once and reuse
@@ -1315,7 +1317,8 @@ the `game-toolkit` umbrella; add one dependency and `use game_toolkit::prelude::
 - Top-level and per-crate `README.md`s, crates.io metadata, and `#![forbid(unsafe_code)]`
   across every crate.
 
-[Unreleased]: https://github.com/sunsided/game-toolkit/compare/v0.21.6...HEAD
+[Unreleased]: https://github.com/sunsided/game-toolkit/compare/v0.21.7...HEAD
+[0.21.7]: https://github.com/sunsided/game-toolkit/compare/v0.21.6...v0.21.7
 [0.21.6]: https://github.com/sunsided/game-toolkit/compare/v0.21.5...v0.21.6
 [0.21.5]: https://github.com/sunsided/game-toolkit/compare/v0.21.4...v0.21.5
 [0.21.4]: https://github.com/sunsided/game-toolkit/compare/v0.21.3...v0.21.4
