@@ -156,6 +156,9 @@ fn cube(device: &wgpu::Device, label: &str, size: u32, levels: u32) -> wgpu::Tex
         format: FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        // Six layers would infer D2Array; this texture is bound as a cube (see cube_view),
+        // which downlevel devices refuse unless the binding view dimension says Cube.
+        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::Cube),
     })
 }
 
@@ -306,6 +309,7 @@ impl Ibl {
                 format: FORMAT,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &texels,
@@ -499,6 +503,7 @@ impl Passes {
                 format: FORMAT,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
         Self {

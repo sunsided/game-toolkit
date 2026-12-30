@@ -92,7 +92,7 @@ bytemuck    = { version = "1.25", features = ["derive"] }
 log         = "0.4"
 env_logger  = "0.11"
 pollster    = "1"
-wgpu        = "30"
+wgpu        = "31"
 winit       = "0.30"
 x11rb       = { version = "0.13", default-features = false }
 image       = { version = "0.25", default-features = false, features = ["png", "hdr"] }
@@ -105,11 +105,14 @@ notify      = "9"
 gilrs       = "0.11"
 # `default_fonts` stopped being a default feature in egui 0.37; without it no text renders.
 # The emoji and icon fonts are a feature of their own; without them egui's icons are boxes.
-egui        = { version = "0.38", features = ["default_fonts", "monochrome_emoji_fonts"] }
-egui-wgpu   = "0.38"
+# Pinned to =0.38.0 so the wgpu-31 fork in [patch.crates-io] wins: crates.io now ships
+# 0.38.0's successor on wgpu 30, which a floating "0.38" would prefer over the fork. Drop
+# the exact pin together with the egui patch once egui releases on wgpu 31.
+egui        = { version = "=0.38.0", features = ["default_fonts", "monochrome_emoji_fonts"] }
+egui-wgpu   = "=0.38.0"
 # Defaults off here so members can choose per target: the default `clipboard` feature pulls
 # arboard, which has no web backend (crates/ui turns defaults back on natively).
-egui-winit  = { version = "0.38", default-features = false }
+egui-winit  = { version = "=0.38.0", default-features = false }
 # The versions egui-winit uses: it takes over the adapter that crates/gfx creates.
 accesskit       = "0.25"
 accesskit_winit = "0.34"
@@ -130,7 +133,16 @@ wasm-bindgen-futures = "0.4"
 js-sys               = "0.3"
 web-sys              = "0.3"
 web-time             = "1"
-# Pin the wgpu track to our wgpu 30 so the texture types match.
-miniscreenshot-wgpu = { version = "0.3.1", default-features = false, features = ["wgpu-30"] }
+# Pin the wgpu track to our wgpu 31 so the texture types match.
+miniscreenshot-wgpu = { version = "0.4.1", default-features = false, features = ["wgpu-31"] }
 # Synthesis only (no `io`, which would pull cpal and fight kira for the audio device).
 synthie     = { version = "0.11", default-features = false, features = ["std"] }
+
+# shortcut: wgpu 31 is not released across the ecosystem yet; drop each patch once its crate
+# ships a wgpu 31 release (glyphon > 0.12, egui-wgpu > 0.38).
+# Unpublishable while these are here.
+[patch.crates-io]
+glyphon             = { git = "https://github.com/grovesNL/glyphon", rev = "8c1c2abdac42b08a4d835022809cd0be13d7fe06" }
+egui                = { git = "https://github.com/M0Rf30/egui", rev = "919318047be52750242306255afcc20126c56cd9" }
+egui-wgpu           = { git = "https://github.com/M0Rf30/egui", rev = "919318047be52750242306255afcc20126c56cd9" }
+egui-winit          = { git = "https://github.com/M0Rf30/egui", rev = "919318047be52750242306255afcc20126c56cd9" }

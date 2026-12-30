@@ -344,6 +344,7 @@ impl Hdr {
                         | wgpu::TextureUsages::COPY_SRC
                         | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
@@ -361,6 +362,7 @@ impl Hdr {
             format: HDR_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let levels: Vec<_> = (0..chain.mip_level_count())
             .map(|level| {
@@ -489,6 +491,7 @@ impl Hdr {
                     format: HDR_FORMAT,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         });
@@ -679,6 +682,7 @@ impl Views {
                     format: HDR_FORMAT,
                     usage,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
@@ -705,6 +709,7 @@ impl Views {
             format: HDR_FORMAT,
             usage: sampled | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let scene = scene_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let mut levels = Vec::new();

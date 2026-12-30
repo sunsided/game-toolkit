@@ -295,6 +295,7 @@ impl Probes {
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         Self {
             view: texture.create_view(&Default::default()),
@@ -512,6 +513,7 @@ impl Capture {
                 format,
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;

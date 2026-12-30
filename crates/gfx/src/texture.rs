@@ -304,7 +304,7 @@ impl TextureRegistry {
     /// Pair `texture` with `normal_map`, for materials that read one; `None` unpairs it.
     pub fn set_normal_map(&mut self, texture: TextureId, normal_map: Option<TextureId>) {
         let map = normal_map.and_then(|map| self.map.get(&map));
-        if map.is_some_and(|map| map.texture.format().is_srgb()) {
+        if map.is_some_and(|map| map.texture.format().has_srgb_suffix()) {
             log::warn!(
                 "the normal map of texture {} is a colour texture: its values are decoded as \
                  sRGB and tilt the normals wrongly; load it with one of the `_linear` functions",
@@ -320,7 +320,7 @@ impl TextureRegistry {
     /// Pair `texture` with `surface_map`, for materials that read one; `None` unpairs it.
     pub fn set_surface_map(&mut self, texture: TextureId, surface_map: Option<TextureId>) {
         let map = surface_map.and_then(|map| self.map.get(&map));
-        if map.is_some_and(|map| map.texture.format().is_srgb()) {
+        if map.is_some_and(|map| map.texture.format().has_srgb_suffix()) {
             log::warn!(
                 "the surface map of texture {} is a colour texture: its values are decoded as \
                  sRGB and come out too dark; load it with one of the `_linear` functions",
@@ -486,6 +486,7 @@ impl TextureRegistry {
             format: texture.format(),
             usage: OWN_USAGES | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         encoder.copy_texture_to_texture(texture.as_image_copy(), leveled.as_image_copy(), size);
@@ -533,6 +534,7 @@ impl TextureRegistry {
             format: if linear { LINEAR_FORMAT } else { RGBA_FORMAT },
             usage: OWN_USAGES | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         for (z, layer) in layers.iter().enumerate() {
             queue.write_texture(
@@ -933,6 +935,7 @@ impl TextureRegistry {
             format: if linear { LINEAR_FORMAT } else { RGBA_FORMAT },
             usage: OWN_USAGES,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {

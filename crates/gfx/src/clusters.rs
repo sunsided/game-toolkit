@@ -194,6 +194,7 @@ fn texture(device: &wgpu::Device, format: wgpu::TextureFormat, rows: usize) -> w
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
