@@ -7,7 +7,10 @@ use wgpu::util::DeviceExt;
 use crate::camera::CameraUniform;
 use crate::casters::ShadowArea;
 use crate::clusters::Clusters;
-use crate::lights::{CUBE_SHADOW_SIZE, CubeKey, DIR_SHADOW_SIZE, MAX_POINT_SHADOWS, ShadowViews};
+use crate::lights::{
+    CUBE_SHADOW_SIZE, CubeKey, DIR_SHADOW_SIZE, MAX_DIRECTIONAL_SHADOWS, MAX_POINT_SHADOWS,
+    ShadowViews,
+};
 use crate::timing::PassTimer;
 use crate::transform::{Mat4, identity};
 
@@ -23,7 +26,7 @@ pub(crate) struct ShadowPass {
     pub view_proj: Mat4,
     /// Edge length of the map this frame, in texels: a corner of the view, or all of it.
     pub texels: u32,
-    /// A face of a cube kept from an earlier frame: nothing draws into it.
+    /// An area or a face of a cube kept from an earlier frame: nothing draws into it.
     pub kept: bool,
 }
 
@@ -219,6 +222,8 @@ pub(crate) struct ShadowMaps {
     shape: (usize, usize),
     /// What each cube was last drawn for, if it may be kept.
     held: [Option<CubeKey>; MAX_POINT_SHADOWS],
+    /// What each layer of `directional` was last drawn for, if it may be kept.
+    held_areas: [Option<ShadowArea>; MAX_DIRECTIONAL_SHADOWS],
 }
 
 /// Where the shadow cubes are in the scene bind group. The third and fourth came later and
@@ -241,6 +246,7 @@ impl ShadowMaps {
             passes: Vec::new(),
             shape: (0, 0),
             held: [None; MAX_POINT_SHADOWS],
+            held_areas: [None; MAX_DIRECTIONAL_SHADOWS],
         }
     }
 
@@ -356,6 +362,7 @@ impl ShadowMaps {
             let is_unused = self.directional.width() == 1;
             if shape.0 > 0 && (is_unused || self.directional.depth_or_array_layers() < layers) {
                 self.directional = depth_texture(device, DIR_SHADOW_SIZE, layers);
+                self.held_areas = [None; MAX_DIRECTIONAL_SHADOWS];
                 reallocated = true;
             }
             for (cube, held) in self.cubes.iter_mut().zip(&mut self.held).take(shape.1) {
@@ -370,8 +377,12 @@ impl ShadowMaps {
         }
         views.slots = self.assign(&views.keys);
         let (areas, faces) = self.passes.split_at_mut(shape.0);
-        for (pass, area) in areas.iter_mut().zip(&views.directional) {
-            pass.aim(queue, (area.view_proj, area.texels), false);
+        let areas = areas.iter_mut().zip(&views.directional);
+        for ((pass, area), held) in areas.zip(&mut self.held_areas) {
+            let key = area.keep.map(|_| *area);
+            let kept = key.is_some() && *held == key;
+            *held = key;
+            pass.aim(queue, (area.view_proj, area.texels), kept);
         }
         let cubes = views.cubes.iter().zip(&views.keys).zip(&views.slots);
         for ((matrices, key), &slot) in cubes {
@@ -409,9 +420,17 @@ impl ShadowMaps {
             .collect()
     }
 
-    /// Forget what the cubes not kept this frame were to be drawn for, when nothing drew into
-    /// the maps after all: they hold something else.
+    /// Forget what the maps not kept this frame were to be drawn for, when nothing drew into
+    /// them after all: they hold something else.
     pub fn forget_undrawn(&mut self) {
+        for (pass, held) in self.passes[..self.areas.len()]
+            .iter()
+            .zip(&mut self.held_areas)
+        {
+            if !pass.kept {
+                *held = None;
+            }
+        }
         let cubes = self.passes.get(self.areas.len()..).unwrap_or_default();
         for (slot, held) in self.held.iter_mut().enumerate() {
             if !cubes.get(slot * 6).is_some_and(|pass| pass.kept) {

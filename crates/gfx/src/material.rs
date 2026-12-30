@@ -1350,6 +1350,7 @@ impl MeshBatcher {
         if areas.is_empty() {
             return Vec::new();
         }
+        let with_movers = casters::areas_with_movers(areas);
         // One entry for each instance in `flat`, which the runs do not follow in order.
         let mut needed = vec![0; self.flat.len()];
         // The instances of a set are not in `flat`: its run says which areas draw it.
@@ -1368,7 +1369,7 @@ impl MeshBatcher {
                     }
                     (Some(_), None) => u8::MAX,
                     (None, _) => 0,
-                };
+                } & with_movers;
             }
         }
         needed

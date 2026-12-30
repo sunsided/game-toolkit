@@ -15,6 +15,8 @@ pub(crate) struct ShadowArea {
     pub radius: f32,
     /// Edge length of the map, in texels: a corner of its layer, which has `DIR_SHADOW_SIZE`.
     pub texels: u32,
+    /// `DirectionalShadow::keep`: while the whole area stays equal, its map is not drawn again.
+    pub keep: Option<u64>,
 }
 
 /// Lowest and highest place across the light, along the x and y axes of the maps. In world
@@ -68,7 +70,8 @@ impl ShadowArea {
 }
 
 /// Which of `areas`, the finest first, have to draw the instance at `model`, whose vertex stage
-/// moves no vertex by more than `margin`: a bit for each, the lowest for the first.
+/// moves no vertex by more than `margin`: a bit for each, the lowest for the first. Areas that
+/// keep their map draw all they touch: the finer ones may have moved on when it is read.
 pub(crate) fn areas_to_draw(
     areas: &[ShadowArea],
     model: &Mat4,
@@ -82,11 +85,17 @@ pub(crate) fn areas_to_draw(
     let mut bits = 0;
     for (i, area) in areas.iter().enumerate() {
         let is_shaded = || areas[..i].iter().any(|f| f.shades_alone(&patch, area));
-        if area.touches(&patch) && !is_shaded() {
+        if area.touches(&patch) && (area.keep.is_some() || !is_shaded()) {
             bits |= 1 << i;
         }
     }
     bits
+}
+
+/// The bits of those of `areas` that take casters which may move: all but the kept ones.
+pub(crate) fn areas_with_movers(areas: &[ShadowArea]) -> u8 {
+    let movers = areas.iter().enumerate().filter(|(_, a)| a.keep.is_none());
+    movers.fold(0, |bits, (i, _)| bits | 1 << i)
 }
 
 #[cfg(test)]
@@ -125,6 +134,20 @@ mod tests {
         assert_eq!(drawn_in([9.0, 0.0, 0.0], 0.0), [true, true]);
         assert_eq!(drawn_in([40.0, 0.0, 0.0], 0.0), [false, true]);
         assert_eq!(drawn_in([0.0, 0.0, 140.0], 0.0), [false, false]);
+    }
+
+    #[test]
+    fn a_kept_area_draws_what_a_finer_one_shades() {
+        let mut areas = areas();
+        areas[1].keep = Some(1);
+        let cube = Bounds {
+            center: [0.0; 3],
+            half: [0.5; 3],
+        };
+        let bits = |at| areas_to_draw(&areas, &translation(at), &cube, 0.0);
+        assert_eq!(bits([0.0; 3]), 0b11);
+        assert_eq!(bits([0.0, 0.0, 140.0]), 0);
+        assert_eq!(areas_with_movers(&areas), 0b01);
     }
 
     #[test]

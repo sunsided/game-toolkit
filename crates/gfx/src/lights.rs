@@ -78,6 +78,24 @@ pub struct DirectionalShadow {
     /// draws a quarter of the texels, with shadows half as sharp. Large outer areas need fewer,
     /// and drawing their casters, often many and wide, takes less. 1 by default.
     pub resolution: f32,
+    /// Keep the map from frame to frame: while this is the same `Some` and the light's direction
+    /// and the area stay the same, the map is drawn once and reused. For the large outer areas,
+    /// whose casters are many and mostly stand still.
+    ///
+    /// A kept map holds only what stands still: instance sets
+    /// ([`Graphics::create_instance_set`](crate::Graphics::create_instance_set)) and what
+    /// [`Frame::cast_shadows`](crate::Frame::cast_shadows) draws. Meshes queued one by one, as
+    /// with [`Painter::mesh`](crate::Painter::mesh), cast no shadow into it, as it would stay
+    /// behind when they move; they still cast into the areas that are not kept. Sets drawn
+    /// indirectly are kept as their records were in the frame that drew the map.
+    /// Drawing it takes all the sets it touches, also those a smaller area shades by itself, as
+    /// that one may move away while the map is kept.
+    ///
+    /// Change it, e.g. count it up, when sets are added, updated or removed. Move
+    /// [`Self::center`] in large steps, as each draws the map again. So does a smaller area that
+    /// leaves this one's ball, or a larger one that moves: all areas share their depth range.
+    /// `None`, the default, draws the map every frame.
+    pub keep: Option<u64>,
 }
 
 impl DirectionalShadow {
@@ -87,6 +105,7 @@ impl DirectionalShadow {
             center,
             radius,
             resolution: 1.0,
+            keep: None,
         }
     }
 
@@ -105,6 +124,7 @@ crate::with_setters!(DirectionalShadow {
     with_center(center): [f32; 3],
     with_radius(radius): f32,
     with_resolution(resolution): f32,
+    with_keep(keep): Some(u64),
 });
 
 /// A light at a point, shining in all directions, e.g. a torch or a lamp.
@@ -569,6 +589,7 @@ fn directional_areas(direction: [f32; 3], shadows: &[DirectionalShadow]) -> Vec<
             view_proj: directional_view(direction, *shadow, range),
             radius: shadow.radius,
             texels: shadow.texels(),
+            keep: shadow.keep,
         }
     };
     shadows.iter().map(area).collect()
