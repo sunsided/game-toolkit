@@ -88,8 +88,8 @@ pub(crate) fn create_window(
 }
 
 /// The environment variable that makes [`crate::run`] draw offscreen: frames go into a
-/// texture, never onto the window, so they don't wait for a compositor that is not showing
-/// the window. `request_screenshot` saves them as usual.
+/// texture and the window stays hidden, so they don't wait for a compositor to show it.
+/// `request_screenshot` saves them as usual.
 pub(crate) const OFFSCREEN_VAR: &str = "GAME_TOOLKIT_OFFSCREEN";
 
 /// Whether [`OFFSCREEN_VAR`] is set to something other than empty, `0` or `false`. Always
@@ -109,7 +109,7 @@ pub(crate) async fn init_parts(
 ) -> Result<Parts> {
     let graphics = config.graphics_config();
     let gfx = if offscreen {
-        log::info!("{OFFSCREEN_VAR} is set: drawing offscreen, the window stays blank");
+        log::info!("{OFFSCREEN_VAR} is set: drawing offscreen, the window stays hidden");
         game_toolkit_gfx::Graphics::offscreen_window(window, &graphics).await?
     } else {
         game_toolkit_gfx::Graphics::new(window, &graphics).await?
@@ -190,11 +190,17 @@ impl Context {
     /// The browser only allows it in response to a click or key press, and takes it back on
     /// Escape without telling: check `document.pointerLockElement` there.
     ///
+    /// With `GAME_TOOLKIT_OFFSCREEN` set it does nothing and succeeds.
+    ///
     /// # Errors
     ///
     /// When the platform refuses both modes; the cursor is then visible and free.
     pub fn capture_mouse(&self, on: bool) -> Result<()> {
         use winit::window::CursorGrabMode;
+        // X11 refuses to grab the cursor for a hidden window, which would fail the game.
+        if self.gfx.output_texture().is_some() {
+            return Ok(());
+        }
         let grabbed = if on {
             self.window
                 .set_cursor_grab(CursorGrabMode::Locked)

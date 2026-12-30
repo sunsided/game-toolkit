@@ -404,8 +404,8 @@ struct AppRunner<G: Game> {
     /// The window last reported a 0 x 0 size (minimized on Windows). The loop sleeps until
     /// the next event instead of spinning `update` with nothing to present.
     minimized: bool,
-    /// Frames go into a texture, not onto the window (`GAME_TOOLKIT_OFFSCREEN`): nothing
-    /// paces them but the GPU.
+    /// Frames go into a texture and the window stays hidden (`GAME_TOOLKIT_OFFSCREEN`):
+    /// nothing paces them but the GPU.
     offscreen: bool,
     /// The window's background until the first frame, on X11.
     #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
@@ -455,12 +455,15 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
         {
             #[cfg(feature = "accesskit")]
             let accesskit = game_toolkit_gfx::AccessKit::new(event_loop, &window);
-            #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
-            {
-                self.backdrop = crate::x11::Backdrop::new(&window);
+            // Offscreen, the window stays hidden: it would only be blank.
+            if !self.offscreen {
+                #[cfg(all(unix, not(any(target_vendor = "apple", target_os = "android"))))]
+                {
+                    self.backdrop = crate::x11::Backdrop::new(&window);
+                }
+                // Before the GPU init, which may take a while, so the window comes up at once.
+                window.set_visible(true);
             }
-            // Before the GPU init, which may take a while, so the window comes up at once.
-            window.set_visible(true);
             #[cfg_attr(not(feature = "accesskit"), allow(unused_mut))]
             let mut parts = pollster::block_on(context::init_parts(
                 window.clone(),
@@ -551,8 +554,11 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
                     .event(&mut state.ctx, &GameEvent::FocusChanged(focused));
             }
             WindowEvent::Occluded(false) => state.ctx.window.request_redraw(),
+            // Offscreen, `about_to_wait` runs the frames.
             WindowEvent::RedrawRequested => {
-                self.frame(event_loop);
+                if !self.offscreen {
+                    self.frame(event_loop);
+                }
             }
             // Releases always reach `Input`, so a key or button pressed in the game and
             // released over an egui panel doesn't stay held.
@@ -576,12 +582,18 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         use winit::event_loop::ControlFlow;
+        // Windows sends a hidden window no redraws, so offscreen frames don't wait for one.
+        if self.offscreen && self.state.is_some() {
+            event_loop.set_control_flow(ControlFlow::Poll);
+            self.frame(event_loop);
+            return;
+        }
         // Each frame asks for the next (`frame`), and the loop sleeps in between: the
         // windowing system paces the frames, and stops them when it doesn't show the window
         // (a compositor sends a hidden window no frame callbacks, so the game pauses as in a
         // background tab, without spinning). Minimized, no frame is asked for at all until
         // the restoring resize.
-        if self.minimized || self.offscreen || self.paused_logged || self.state.is_none() {
+        if self.minimized || self.paused_logged || self.state.is_none() {
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
         }
@@ -733,8 +745,8 @@ impl<G: Game> AppRunner<G> {
             state.ctx.time.skip_next_delta();
         }
         // Ask for the next frame now: it comes when the windowing system wants one. Not while
-        // minimized, where the restoring resize asks.
-        if !self.minimized {
+        // minimized, where the restoring resize asks, nor offscreen, where none is needed.
+        if !self.minimized && !self.offscreen {
             state.ctx.window.request_redraw();
         }
         // Before the tick, so a reattach zeroes this frame's delta.

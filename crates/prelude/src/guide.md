@@ -398,9 +398,9 @@ that draws the same frames (`begin_frame`, `frame.painter(&mut gfx)`, `present`)
 
 A window the compositor doesn't show (another workspace, covered, minimized) gets no frames: the
 game pauses until it is shown, and logs so after a second. For scripted runs that take
-screenshots, run the game with `GAME_TOOLKIT_OFFSCREEN=1` (native): it still opens its window, but
-draws every frame into a texture as fast as the GPU allows, so `request_screenshot` works whether
-the window is shown or not.
+screenshots, run the game with `GAME_TOOLKIT_OFFSCREEN=1` (native): its window stays
+hidden and every frame goes into a texture as fast as the GPU allows; `request_screenshot` works
+as usual.
 
 `MeshVertex::new(pos, normal)` takes optional `.with_uv(..)`, `.with_color(..)` (sRGB tint) and
 `.with_data(..)` (four free floats for your own shaders); `MeshInstance` has free `params` the
