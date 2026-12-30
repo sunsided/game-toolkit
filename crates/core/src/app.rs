@@ -554,11 +554,8 @@ impl<G: Game> ApplicationHandler<InitDone> for AppRunner<G> {
                     .event(&mut state.ctx, &GameEvent::FocusChanged(focused));
             }
             WindowEvent::Occluded(false) => state.ctx.window.request_redraw(),
-            // Offscreen, `about_to_wait` runs the frames.
             WindowEvent::RedrawRequested => {
-                if !self.offscreen {
-                    self.frame(event_loop);
-                }
+                self.frame(event_loop);
             }
             // Releases always reach `Input`, so a key or button pressed in the game and
             // released over an egui panel doesn't stay held.
