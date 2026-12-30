@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- `GAME_TOOLKIT_OFFSCREEN=1` no longer shows a blank window: it stays hidden. `Context::capture_mouse`
+  does nothing in such a run, and succeeds.
+
 ## [0.21.5] - 2026-12-29
 
 ### Fixed
